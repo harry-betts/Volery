@@ -5,10 +5,12 @@ pub mod conn;
 pub mod db;
 pub mod state;
 
+use std::net::{IpAddr, SocketAddr};
+
 use axum::{
     Router,
-    extract::{State, WebSocketUpgrade},
-    http::{HeaderMap, StatusCode},
+    extract::{ConnectInfo, State, WebSocketUpgrade},
+    http::{Extensions, HeaderMap, StatusCode},
     response::IntoResponse,
     routing::get,
 };
@@ -18,12 +20,38 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// The client's network, for limits on anonymous requests: the peer address,
+/// or, from a proxy on this machine, the address the proxy appended last to
+/// `X-Forwarded-For` (the one it saw; earlier entries are the client's own
+/// claims). IPv6 addresses count per /64. `None` without connection info.
+pub fn source_key(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<String> {
+    let mut ip = peer?.ip();
+    if ip.is_loopback()
+        && let Some(fwd) = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).next_back()
+        && let Some(last) = fwd.rsplit(',').next().and_then(|s| s.trim().parse::<IpAddr>().ok())
+    {
+        ip = last;
+    }
+    Some(match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+    })
+}
+
 /// Router with only the API (no static files); used by tests.
 pub fn api(st: state::Shared) -> Router {
-    async fn ws(upgrade: WebSocketUpgrade, State(st): State<state::Shared>) -> impl IntoResponse {
+    async fn ws(upgrade: WebSocketUpgrade, headers: HeaderMap, ext: Extensions, State(st): State<state::Shared>) -> impl IntoResponse {
+        // Served with connection info (the binary does), the client's network limits its anonymous requests.
+        let source = source_key(ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0), &headers);
         // Larger than an envelope may be, so oversized ones get a `too_large` reply.
         let max = volery_protocol::wire::MAX_MESSAGE;
-        upgrade.max_message_size(max).max_frame_size(max).on_upgrade(move |s| conn::handle(s, st))
+        upgrade.max_message_size(max).max_frame_size(max).on_upgrade(move |s| conn::handle_from(s, st, source))
     }
     // Healthy when the database answers.
     async fn health(State(st): State<state::Shared>) -> impl IntoResponse {
@@ -56,4 +84,24 @@ pub fn api(st: state::Shared) -> Router {
         (StatusCode::OK, body)
     }
     Router::new().route("/v1/ws", get(ws)).route("/healthz", get(health)).route("/metrics", get(metrics)).with_state(st)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_keys() {
+        let h = HeaderMap::new();
+        assert_eq!(source_key(None, &h), None);
+        assert_eq!(source_key(Some("203.0.113.7:5000".parse().unwrap()), &h).as_deref(), Some("203.0.113.7"));
+        assert_eq!(source_key(Some("[2001:db8:1:2:3:4:5:6]:5000".parse().unwrap()), &h).as_deref(), Some("2001:db8:1:2::/64"));
+        assert_eq!(source_key(Some("[::ffff:198.51.100.1]:5000".parse().unwrap()), &h).as_deref(), Some("198.51.100.1"));
+        let mut fwd = HeaderMap::new();
+        fwd.insert("x-forwarded-for", "1.2.3.4, 198.51.100.9".parse().unwrap());
+        // From a local proxy: the address it appended. From anyone else: ignored.
+        assert_eq!(source_key(Some("127.0.0.1:5000".parse().unwrap()), &fwd).as_deref(), Some("198.51.100.9"));
+        assert_eq!(source_key(Some("203.0.113.7:5000".parse().unwrap()), &fwd).as_deref(), Some("203.0.113.7"));
+        assert_eq!(source_key(Some("127.0.0.1:5000".parse().unwrap()), &h).as_deref(), Some("127.0.0.1"));
+    }
 }

@@ -52,7 +52,7 @@ enum JsResponse {
     LinkOffer { endpoint: String, #[serde(with = "serde_bytes")] sig_pk: Vec<u8>, #[serde(with = "serde_bytes")] kem_pk: Vec<u8>, #[serde(with = "serde_bytes")] mac: Vec<u8> },
     LinkResult { account: Option<String>, wrapped_keyring: Option<serde_bytes::ByteBuf> },
     Presence { online: Vec<String> },
-    Sessions { sessions: Vec<JsSessionMeta> },
+    Sessions { sessions: Vec<JsSessionMeta>, more: Option<bool> },
     Records { records: Vec<JsRecord>, keys: Vec<serde_bytes::ByteBuf>, count: u64 },
     Slots { slots: Vec<serde_bytes::ByteBuf> },
     Other,
@@ -114,7 +114,8 @@ pub fn decode_server_frame(data: &[u8]) -> Result<JsValue, JsError> {
                 Response::LinkOffer { endpoint, sig_pk, kem_pk, mac } => JsResponse::LinkOffer { endpoint: h(&endpoint), sig_pk, kem_pk, mac },
                 Response::LinkResult { account, wrapped_keyring } => JsResponse::LinkResult { account: account.as_ref().map(h), wrapped_keyring: wrapped_keyring.map(bytes) },
                 Response::Presence { online } => JsResponse::Presence { online: online.iter().map(h).collect() },
-                Response::Sessions { sessions } => JsResponse::Sessions {
+                Response::Sessions { sessions, more } => JsResponse::Sessions {
+                    more,
                     sessions: sessions
                         .into_iter()
                         .map(|m| JsSessionMeta { session: h(&m.session), device: m.device.as_ref().map(h), created: m.created, updated: m.updated, count: m.count, open: m.open.to_cbor() })

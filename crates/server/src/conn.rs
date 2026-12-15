@@ -1,7 +1,11 @@
 //! One WebSocket connection: authentication, then request handling.
 
 use std::{
-    sync::Arc,
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -29,7 +33,7 @@ const REPLIES: usize = 64;
 /// Rows per replay batch, and the bytes a page (history, session index, replay
 /// batch) aims to stay under. A page always holds at least one row.
 const REPLAY_BATCH: u32 = 200;
-const PAGE_BUDGET: usize = 8 * 1024 * 1024;
+const PAGE_BUDGET: usize = 1024 * 1024;
 /// Server pings this often; browsers and voleryd answer (browsers automatically).
 const PING_EVERY: Duration = Duration::from_secs(25);
 /// A connection silent this long (no request, ping or pong) is gone: a sleeping
@@ -124,10 +128,15 @@ struct Conn {
     st: Shared,
     tx: Outbox,
     kill: Arc<Notify>,
+    /// See `hold` in [`handle_from`].
+    hold: Arc<AtomicBool>,
+    /// The client's address, if known.
+    source: Option<String>,
     auth: Auth,
     /// Pushes produced while handling a request, sent before its reply.
     queued: Vec<ServerFrame>,
-    /// Stored envelopes to stream after `queued`, before the reply.
+    /// Stored envelopes to stream after `queued`: before the reply for `Sync`,
+    /// after it for a device's inbox.
     replay: Option<Replay>,
 }
 
@@ -139,42 +148,117 @@ enum Replay {
     Inbox { endpoint: Id },
 }
 
+/// What a connection queues for itself (bounded by `REPLIES`, so the
+/// size difference between variants costs little).
+#[allow(clippy::large_enum_variant)]
+enum Out {
+    Frame(ServerFrame),
+    /// A device's inbox replay is done: release the pushes held during it,
+    /// skipping stored envelopes it already carried (cursor up to `replayed`).
+    Release { replayed: u64 },
+}
+
+/// Skips a held or later push the inbox replay already delivered.
+fn already_replayed(f: &ServerFrame, replayed: u64) -> bool {
+    matches!(f, ServerFrame::Push { push: Push::Deliver { cursor, .. } } if *cursor != 0 && *cursor <= replayed)
+}
+
+/// Time a frame of `len` bytes may take to reach the client: the idle timeout,
+/// plus the time to send it at 64 KiB/s (a slow phone uplink).
+fn write_timeout(len: usize) -> Duration {
+    IDLE_TIMEOUT + Duration::from_secs((len / (64 * 1024)) as u64)
+}
+
 pub async fn handle(socket: WebSocket, st: Shared) {
+    handle_from(socket, st, None).await
+}
+
+/// [`handle`] for a connection from `source` (the client's address, used to
+/// limit anonymous requests that are kept server-wide).
+pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) {
     let (mut sink, mut stream) = socket.split();
     // Pushes from other connections (bounded: a client too slow for them is cut off)…
     let (tx, mut rx) = mpsc::channel::<ServerFrame>(OUTBOX);
     // …and this connection's own replies, which wait for the client instead.
-    let (reply_tx, mut reply_rx) = mpsc::channel::<ServerFrame>(REPLIES);
+    let (reply_tx, mut reply_rx) = mpsc::channel::<Out>(REPLIES);
     let kill = Arc::new(Notify::new());
+    // Set while a device's inbox is replayed: pushes from other connections
+    // wait, so nothing newer overtakes the backlog (a Record before its Open).
+    let hold = Arc::new(AtomicBool::new(false));
 
-    let writer = tokio::spawn(async move {
+    let held_flag = hold.clone();
+    let mut writer = tokio::spawn(async move {
         let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+        let mut held: VecDeque<ServerFrame> = VecDeque::new();
+        let mut replayed = 0u64;
         loop {
-            // Pushes first: a push queued before a reply (e.g. the roster a
-            // request just published) reaches the client before that reply.
-            let msg = tokio::select! {
-                biased;
-                Some(f) = rx.recv() => Message::Binary(f.encode().into()),
-                f = reply_rx.recv() => match f {
-                    Some(f) => Message::Binary(f.encode().into()),
-                    None => break,
-                },
-                _ = ping.tick() => Message::Ping(Vec::new().into()),
+            let frame = if held_flag.load(Ordering::Acquire) {
+                // Only this connection's own frames (the replay) until released.
+                tokio::select! {
+                    f = reply_rx.recv() => match f {
+                        Some(f) => Some(f),
+                        None => break,
+                    },
+                    _ = ping.tick() => None,
+                }
+            } else if let Some(f) = held.pop_front() {
+                if already_replayed(&f, replayed) {
+                    continue;
+                }
+                Some(Out::Frame(f))
+            } else {
+                // Pushes first: a push queued before a reply (e.g. the roster a
+                // request just published) reaches the client before that reply.
+                tokio::select! {
+                    biased;
+                    Some(f) = rx.recv() => {
+                        if held_flag.load(Ordering::Acquire) {
+                            held.push_back(f);
+                            continue;
+                        }
+                        if already_replayed(&f, replayed) {
+                            continue;
+                        }
+                        Some(Out::Frame(f))
+                    }
+                    f = reply_rx.recv() => match f {
+                        Some(f) => Some(f),
+                        None => break,
+                    },
+                    _ = ping.tick() => None,
+                }
             };
-            if sink.send(msg).await.is_err() {
+            let (msg, len) = match frame {
+                Some(Out::Frame(f)) => {
+                    let b = f.encode();
+                    let len = b.len();
+                    (Message::Binary(b.into()), len)
+                }
+                Some(Out::Release { replayed: r }) => {
+                    replayed = r;
+                    held_flag.store(false, Ordering::Release);
+                    continue;
+                }
+                None => (Message::Ping(Vec::new().into()), 0),
+            };
+            // A client that stops reading (a sleeping laptop, a dead network
+            // without a FIN) closes the connection instead of stalling it.
+            let limit = write_timeout(len);
+            if !matches!(tokio::time::timeout(limit, sink.send(msg)).await, Ok(Ok(()))) {
                 break;
             }
         }
-        let _ = sink.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
     });
 
-    let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), auth: Auth::None, queued: Vec::new(), replay: None };
+    let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), hold, source, auth: Auth::None, queued: Vec::new(), replay: None };
     let mut bucket = Bucket { tokens: RATE_ANON.1, at: Instant::now() };
     let mut rejected = 0u32;
     let mut last_rx = Instant::now();
     loop {
         tokio::select! {
             _ = kill.notified() => break,
+            _ = reply_tx.closed() => break,
             _ = tokio::time::sleep_until((last_rx + IDLE_TIMEOUT).into()) => {
                 tracing::debug!("connection silent for {}s, closing", IDLE_TIMEOUT.as_secs());
                 break;
@@ -197,7 +281,7 @@ pub async fn handle(socket: WebSocket, st: Shared) {
                     Err(e) => { tracing::debug!("undecodable frame, closing: {e}"); break }
                 };
                 let rate = if matches!(c.auth, Auth::Done { .. }) { RATE_AUTHED } else { RATE_ANON };
-                let mut result = if bytes.len() > MAX_FRAME {
+                let result = if bytes.len() > MAX_FRAME {
                     Err(err("too_large", format!("message too large ({} MB); the limit is {} MB", bytes.len() / (1024 * 1024), MAX_FRAME / (1024 * 1024))))
                 } else if bucket.take(rate) {
                     rejected = 0;
@@ -211,23 +295,13 @@ pub async fn handle(socket: WebSocket, st: Shared) {
                     Err(err("rate_limited", "too many requests; slow down"))
                 };
                 drop(bytes);
-                // Waiting here (not dropping) applies backpressure to this client only.
-                let mut closed = false;
-                for f in c.queued.drain(..) {
-                    closed |= reply_tx.send(f).await.is_err();
-                }
-                if let Some(r) = c.replay.take() && !closed {
-                    match c.stream_replay(r, &reply_tx).await {
-                        None => closed = true,
-                        Some(Ok(last)) => {
-                            if let Ok(Response::SyncDone { cursor }) = &mut result {
-                                *cursor = last;
-                            }
-                        }
-                        Some(Err(e)) => result = Err(e),
-                    }
-                }
-                if closed || reply_tx.send(ServerFrame::Reply { rid: frame.rid, result }).await.is_err() {
+                // Waiting here (not dropping) applies backpressure to this client
+                // only; a kick (revocation, too slow, shutdown) still ends it.
+                let delivered = tokio::select! {
+                    ok = c.deliver(frame.rid, result, &reply_tx) => ok,
+                    _ = kill.notified() => false,
+                };
+                if !delivered {
                     break;
                 }
                 // Time spent handling (and replaying) isn't the client's silence.
@@ -242,7 +316,10 @@ pub async fn handle(socket: WebSocket, st: Shared) {
     drop(c);
     drop(tx);
     drop(reply_tx);
-    let _ = writer.await;
+    // The writer flushes what's queued, unless the client stopped reading.
+    if tokio::time::timeout(Duration::from_secs(5), &mut writer).await.is_err() {
+        writer.abort();
+    }
 }
 
 impl Conn {
@@ -264,10 +341,47 @@ impl Conn {
         self.queued.push(ServerFrame::Push { push });
     }
 
+    /// Sends what handling a request produced: queued pushes, then the reply
+    /// and any replay. False if the connection closed.
+    async fn deliver(&mut self, rid: u32, mut result: Reply, out: &mpsc::Sender<Out>) -> bool {
+        for f in self.queued.drain(..) {
+            if out.send(Out::Frame(f)).await.is_err() {
+                return false;
+            }
+        }
+        let reply = |result: Reply| Out::Frame(ServerFrame::Reply { rid, result });
+        match self.replay.take() {
+            None => out.send(reply(result)).await.is_ok(),
+            // Sync: the backlog, then the reply with the last cursor sent.
+            Some(r @ Replay::Directs { .. }) => {
+                let Some((last, e)) = self.stream_replay(r, out).await else { return false };
+                match (e, &mut result) {
+                    (Some(e), _) => result = Err(e),
+                    (None, Ok(Response::SyncDone { cursor })) => *cursor = last,
+                    _ => {}
+                }
+                out.send(reply(result)).await.is_ok()
+            }
+            // A device's inbox: the Auth reply first (a long backlog mustn't time
+            // out the login), then the backlog as pushes, then the held pushes.
+            Some(r @ Replay::Inbox { .. }) => {
+                if out.send(reply(result)).await.is_err() {
+                    return false;
+                }
+                let Some((last, e)) = self.stream_replay(r, out).await else { return false };
+                if let Some(e) = e {
+                    // What wasn't sent is replayed on the next connection.
+                    tracing::warn!("inbox replay stopped: {}", e.message);
+                }
+                out.send(Out::Release { replayed: last }).await.is_ok()
+            }
+        }
+    }
+
     /// Streams a backlog in batches through `out`, waiting for the client as it
-    /// goes. Returns the last cursor sent (`Some(Err)` on a database error),
-    /// or `None` if the connection closed.
-    async fn stream_replay(&self, replay: Replay, out: &mpsc::Sender<ServerFrame>) -> Option<Result<u64, WireError>> {
+    /// goes. Returns the last cursor sent and the database error that stopped
+    /// it, if any, or `None` if the connection closed.
+    async fn stream_replay(&self, replay: Replay, out: &mpsc::Sender<Out>) -> Option<(u64, Option<WireError>)> {
         let mut after = match replay {
             Replay::Directs { after, .. } => after,
             Replay::Inbox { .. } => 0,
@@ -279,15 +393,15 @@ impl Conn {
             });
             let batch = match batch {
                 Ok(b) => b,
-                Err(e) => return Some(Err(internal(e))),
+                Err(e) => return Some((after, Some(internal(e)))),
             };
             if batch.is_empty() {
-                return Some(Ok(after));
+                return Some((after, None));
             }
             for (cursor, bytes) in batch {
                 after = cursor;
                 if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    out.send(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } }).await.ok()?;
+                    out.send(Out::Frame(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } })).await.ok()?;
                 }
             }
         }
@@ -346,8 +460,14 @@ impl Conn {
                 if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() || mac.len() != MAC_LEN {
                     return Err(err("invalid", "bad keys"));
                 }
-                if !self.st.db.create_link(&link_id, &endpoint, &sig_pk, &kem_pk, &mac, MAX_LIVE_LINKS).map_err(|_| err("conflict", "link id in use"))? {
-                    return Err(err("rate_limited", "too many browsers are being linked right now; try again in a few minutes"));
+                // Offers are anonymous and kept server-wide: limit each network too.
+                if let Some(src) = &self.source
+                    && !self.st.link_offer_allowed(src, LINK_TTL as u64)
+                {
+                    return Err(err("rate_limited", "too many browsers were linked from this network recently; try again in 15 minutes"));
+                }
+                if !self.st.db.create_link(&link_id, &endpoint, &sig_pk, &kem_pk, &mac, MAX_LIVE_LINKS, LINK_TTL).map_err(|_| err("conflict", "link id in use"))? {
+                    return Err(err("rate_limited", "too many browsers are being linked right now; try again in 15 minutes"));
                 }
                 Ok(Response::Ok)
             }
@@ -539,8 +659,11 @@ impl Conn {
             .map_err(|_| err("unauthorized", "bad signature"))?;
         let role = entry.role;
         self.auth = Auth::Done { account, endpoint, role };
+        // A device's pushes wait behind its inbox replay (set before it can get any).
+        self.hold.store(role == Role::Device, Ordering::Release);
         if !self.st.register(endpoint, Online { account, role, tx: self.tx.clone(), kill: self.kill.clone() }) {
             self.auth = Auth::None;
+            self.hold.store(false, Ordering::Release);
             return Err(err("too_many_connections", "this endpoint has too many open connections"));
         }
         tracing::debug!(endpoint = %hex::encode(endpoint), ?role, "authenticated");
@@ -730,14 +853,14 @@ impl Conn {
 
     fn list_sessions(&self, before: Option<u64>, limit: u32) -> Reply {
         let (account, _) = self.client()?;
-        let rows = self.st.db.list_sessions(&account, before, limit.clamp(1, 500), PAGE_BUDGET).map_err(internal)?;
+        let (rows, more) = self.st.db.list_sessions(&account, before, limit.clamp(1, 500), PAGE_BUDGET).map_err(internal)?;
         let sessions = rows
             .into_iter()
             .filter_map(|r| {
                 Some(SessionMeta { session: r.id, device: r.device, created: r.created, updated: r.updated, count: r.count, open: Envelope::from_cbor(&r.open).ok()? })
             })
             .collect();
-        Ok(Response::Sessions { sessions })
+        Ok(Response::Sessions { sessions, more: Some(more) })
     }
 
     fn get_records(&self, session: Id, before: Option<u64>, limit: u32) -> Reply {

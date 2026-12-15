@@ -311,6 +311,11 @@ pub enum Response {
     Sessions {
         /// Sessions, newest activity first.
         sessions: Vec<SessionMeta>,
+        /// Whether older sessions remain. A page can be shorter than the limit
+        /// asked for (the server caps a page's size), so only this says when
+        /// the index ends. Missing from older servers: then a short page is the end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        more: Option<bool>,
     },
     /// A page of records.
     Records {
