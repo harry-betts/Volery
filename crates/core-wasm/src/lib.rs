@@ -108,6 +108,9 @@ pub struct Client {
     /// The keyring slot and the backup still have to be sent (after a rotation
     /// or a recovery that upgraded the backup). Retried on every connect.
     handoff: bool,
+    /// Bumped whenever `handoff` is set: a handoff that started before a newer
+    /// rotation doesn't clear the flag for it (see `handoffDone`).
+    handoff_seq: u32,
     /// Set right after account creation until the server confirms.
     genesis: Option<(Vec<u8>, Vec<u8>, SignedRoster)>,
     recovery_kit: Option<String>,
@@ -137,6 +140,10 @@ struct RosterView {
     i_am_admin: bool,
     /// False while another browser rotated the account keys and we haven't got them yet.
     keys_current: bool,
+    /// The account predates recovery KEM keys: its backup is sealed with a key
+    /// every browser holds, so removing a browser doesn't lock it out until
+    /// the recovery key upgrades it (`upgradeRecovery`).
+    recovery_upgrade_needed: bool,
 }
 
 #[derive(Serialize)]
@@ -183,6 +190,7 @@ impl Client {
             recovery_kem: None,
             roster_mark: Some((a.roster.version, a.signed.digest())),
             handoff: false,
+            handoff_seq: 0,
         })
     }
 
@@ -208,6 +216,7 @@ impl Client {
             recovery_kem: None,
             roster_mark,
             handoff: s.handoff,
+            handoff_seq: 0,
             genesis: None,
             recovery_kit: None,
         })
@@ -394,10 +403,23 @@ impl Client {
         let Some(k) = &self.pending_keyring else { return };
         if k.akk_pk.as_bytes().as_slice() == r.akk_pk.as_slice() {
             self.keyring = self.pending_keyring.take().expect("checked");
-            self.handoff = true;
+            self.start_handoff();
         } else if r.version >= self.pending_version {
             // That version went out with a different key: ours was never published.
             self.pending_keyring = None;
+        }
+    }
+
+    /// Call right after `applyChain` on a new connection, with no roster change
+    /// in flight: the server's current roster is known then, so a removal it
+    /// doesn't include never reached it. Drops that removal's proposal and
+    /// rotated keys (otherwise they'd block every later roster change).
+    #[wasm_bindgen(js_name = dropUnpublishedRemoval)]
+    pub fn drop_unpublished_removal(&mut self) {
+        let Some(r) = &self.roster else { return };
+        if self.pending_keyring.is_some() && r.version < self.pending_version {
+            self.pending_keyring = None;
+            self.pending = None;
         }
     }
 
@@ -408,16 +430,42 @@ impl Client {
         self.roster_mark.map_or(0.0, |(v, _)| v as f64)
     }
 
-    /// The other browsers and the recovery backup still need this browser's
-    /// keyring: send `sealKeyringSlot` and `frameUpdateBackup`, then `handoffDone`.
-    #[wasm_bindgen(js_name = handoffPending)]
-    pub fn handoff_pending(&self) -> bool {
-        self.handoff
+    fn start_handoff(&mut self) {
+        self.handoff = true;
+        self.handoff_seq = self.handoff_seq.wrapping_add(1);
     }
 
+    /// The other browsers and the recovery backup still need this browser's
+    /// keyring: note `handoffSeq`, send `sealKeyringSlot` and
+    /// `frameUpdateBackup`, then `handoffDone(seq)`. False while this browser
+    /// isn't an admin: the others refuse its keyring and the server its backup
+    /// (the flag stays, in case it's made an admin again).
+    #[wasm_bindgen(js_name = handoffPending)]
+    pub fn handoff_pending(&self) -> bool {
+        self.handoff && self.roster.as_ref().is_none_or(|r| r.is_admin(&self.me.id))
+    }
+
+    /// Identifies the keyring a handoff is about to deliver.
+    #[wasm_bindgen(js_name = handoffSeq)]
+    pub fn handoff_seq(&self) -> u32 {
+        self.handoff_seq
+    }
+
+    /// Marks the handoff that started at `seq` delivered. Returns false (and
+    /// keeps the flag) if the keys rotated again meanwhile: hand off again.
     #[wasm_bindgen(js_name = handoffDone)]
-    pub fn handoff_done(&mut self) {
+    pub fn handoff_done(&mut self, seq: u32) -> bool {
+        if seq != self.handoff_seq {
+            return false;
+        }
         self.handoff = false;
+        true
+    }
+
+    /// The roster has been loaded (after a page load, not until the first connect).
+    #[wasm_bindgen(js_name = hasRoster)]
+    pub fn has_roster(&self) -> bool {
+        self.roster.is_some()
     }
 
     /// Adopts a single pushed roster update.
@@ -463,10 +511,22 @@ impl Client {
             endpoints,
             i_am_admin: r.is_admin(&self.me.id),
             keys_current: r.akk_pk == self.keyring.akk_pk.as_bytes().to_vec(),
+            recovery_upgrade_needed: r.live(Role::Recovery).next().is_some_and(|e| e.kem_pk.is_empty()),
         })
     }
 
+    /// A browser removal whose outcome the server hasn't confirmed yet holds
+    /// the only copy of the rotated keys: nothing may replace it until the
+    /// next roster from the server settles it.
+    fn check_no_unsettled_removal(&self) -> Result<(), JsError> {
+        if self.pending_keyring.is_some() {
+            return Err(JsError::new("the last browser removal hasn't been confirmed by the server yet; wait until Volery is connected, then try again"));
+        }
+        Ok(())
+    }
+
     fn propose(&mut self, rid: u32, edit: impl FnOnce(&mut Roster)) -> Result<Vec<u8>, JsError> {
+        self.check_no_unsettled_removal()?;
         let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
         let (signer, key) = match &self.recovery {
             Some((rid_, k)) => (*rid_, k),
@@ -485,17 +545,46 @@ impl Client {
             self.roster = Some(r);
             self.chain.push(s);
         }
-        if let Some(k) = self.pending_keyring.take() {
-            self.keyring = k;
-            self.handoff = true;
+        if let Some(r) = &self.roster {
+            // Only the roster that names the rotated key installs it.
+            let rotated = self.pending_keyring.as_ref().is_some_and(|k| k.akk_pk.as_bytes().as_slice() == r.akk_pk.as_slice());
+            let upgraded = r.recovery_kem_key().is_some();
+            if rotated {
+                self.keyring = self.pending_keyring.take().expect("checked");
+                self.start_handoff();
+            }
+            if upgraded && self.keyring.backup_key.is_some() {
+                // The account was just upgraded (a recovery, or `upgradeRecovery`):
+                // re-seal the backup to the kit and hand the others a keyring
+                // without the legacy key.
+                self.keyring.backup_key = None;
+                self.start_handoff();
+            }
         }
         self.roster_view()
     }
 
+    /// Upgrades an account from before recovery KEM keys with the recovery
+    /// kit (without recovering): publish, then `commitRoster`, which starts
+    /// the handoff that re-seals the backup to the kit.
+    #[wasm_bindgen(js_name = frameUpgradeRecovery)]
+    pub fn frame_upgrade_recovery(&mut self, rid: u32, kit: &str) -> Result<Vec<u8>, JsError> {
+        self.check_no_unsettled_removal()?;
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        let (r, s) = account::upgrade_recovery(kit, prev_s, prev).map_err(js)?;
+        self.pending = Some((r, s.clone()));
+        Ok(frame(rid, Request::PublishRoster { roster: s }))
+    }
+
+    /// The server refused the last proposal (or it was never sent): forget it,
+    /// and the rotated keys if it was the roster carrying them.
     #[wasm_bindgen(js_name = discardRoster)]
     pub fn discard_roster(&mut self) {
-        self.pending = None;
-        self.pending_keyring = None;
+        if let Some((r, _)) = self.pending.take()
+            && self.pending_keyring.as_ref().is_some_and(|k| k.akk_pk.as_bytes().as_slice() == r.akk_pk.as_slice())
+        {
+            self.pending_keyring = None;
+        }
     }
 
     #[wasm_bindgen(js_name = frameRename)]
@@ -524,6 +613,7 @@ impl Client {
         if prev.entry(&eid).map(|e| e.role) != Some(Role::Client) {
             return Err(JsError::new("that isn't a browser in this account"));
         }
+        self.check_no_unsettled_removal()?;
         let (r, s, kr) = account::remove_client(&self.me, &self.keyring, prev_s, prev, &eid).map_err(js)?;
         self.pending_version = r.version;
         self.pending = Some((r, s));
@@ -922,6 +1012,7 @@ impl LinkRequest {
             recovery_kem: None,
             roster_mark: None,
             handoff: false,
+            handoff_seq: 0,
             genesis: None,
             recovery_kit: None,
         })
@@ -953,6 +1044,7 @@ pub fn recover_client(kit: &str, backup: &[u8]) -> Result<Client, JsError> {
         recovery_kem: Some(rec.kem_pk),
         roster_mark: None,
         handoff: false,
+        handoff_seq: 0,
         genesis: None,
         recovery_kit: None,
     })
@@ -968,11 +1060,21 @@ impl Client {
     /// Recovery: add this (new) browser to the roster without logging in.
     #[wasm_bindgen(js_name = frameAddSelf)]
     pub fn frame_add_self(&mut self, rid: u32, name: &str) -> Result<Vec<u8>, JsError> {
+        // The backup is only refreshed after a key rotation's handoff: if that
+        // never happened, it holds keys the account no longer uses, and this
+        // browser would join unable to read anything new.
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        if roster.akk_pk != self.keyring.akk_pk.as_bytes().as_slice() {
+            return Err(JsError::new(
+                "The recovery backup is older than the account's current keys, so it can't restore access. Open Volery on another browser of this account: it brings the backup up to date.",
+            ));
+        }
         let entry = account::entry_for(&self.keyring, Role::Client, self.me.id, self.me.sig_pk(), self.me.kem_pk_bytes(), name).map_err(js)?;
         // An account from before recovery KEM keys gets one now (only the
         // recovery key may set it), so the backup can be re-sealed to the kit.
+        // (`commitRoster` then re-seals the backup to the kit and hands the
+        // keyring, without the legacy backup key, to the others.)
         let kem = self.recovery_kem.take();
-        let upgrade = self.roster.as_ref().is_some_and(|r| r.recovery_kem_key().is_none()) && kem.is_some();
         // Signed by the recovery key from the kit; afterwards this browser is an admin.
         self.propose(rid, |r| {
             r.entries.push(entry);
@@ -981,12 +1083,6 @@ impl Client {
             }
         })?;
         self.recovery = None;
-        if upgrade {
-            // Re-seal the backup under the kit's KEM key once connected (and
-            // hand the keyring, now without the legacy backup key, to the others).
-            self.keyring.backup_key = None;
-            self.handoff = true;
-        }
         let Some((_, s)) = &self.pending else { return Err(JsError::new("no roster")) };
         Ok(frame(rid, Request::PublishRosterFor { account: self.keyring.account, roster: s.clone() }))
     }

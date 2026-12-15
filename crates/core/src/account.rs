@@ -269,6 +269,23 @@ pub fn set_recovery_kem(r: &mut Roster, kem_pk: &[u8]) {
     }
 }
 
+/// Upgrades an account from before recovery KEM keys without a full
+/// recovery: the kit signs a roster that records its KEM key, so the backup
+/// can be sealed to the kit instead of the symmetric key every browser holds
+/// (a removed browser could otherwise read the re-sealed keyring).
+pub fn upgrade_recovery(kit: &str, prev_signed: &SignedRoster, prev: &Roster) -> Result<(Roster, SignedRoster)> {
+    let rk = recovery_keys(&*decode_kit(kit)?)?;
+    let entry = prev.live(Role::Recovery).next().ok_or_else(|| Error::Invalid("this account has no recovery key".into()))?;
+    if entry.id != rk.id {
+        return Err(Error::Invalid("that recovery key belongs to a different account".into()));
+    }
+    if !entry.kem_pk.is_empty() {
+        return Err(Error::Invalid("the recovery backup is already up to date".into()));
+    }
+    let kem_pk = rk.kem_pk.as_bytes().to_vec();
+    next_roster(rk.id, &rk.sig, prev_signed, prev, |r| set_recovery_kem(r, &kem_pk))
+}
+
 // ---- linking a new client ------------------------------------------------
 
 /// What a new client shows (as text/QR) to an existing client.
@@ -443,5 +460,38 @@ mod tests {
         // The legacy key every old browser holds no longer opens it; the kit does.
         assert!(aead::open(keyring.backup_key.as_ref().unwrap(), BACKUP_CONTEXT, &upgraded).is_err());
         assert!(open_backup(&kit, &upgraded).is_ok());
+    }
+
+    #[test]
+    fn the_kit_upgrades_a_legacy_account_in_place() {
+        let rs = Zeroizing::new(rng::random_array::<32>().unwrap());
+        let rk = recovery_keys(&rs).unwrap();
+        let kit = encode_kit(&rs);
+        let mut keyring = Keyring::generate(crate::new_id().unwrap(), rk.backup_id.clone()).unwrap();
+        keyring.backup_key = Some(aead::Key::from_bytes(*rk.backup_key));
+        let admin = Identity::generate().unwrap();
+        let mut recovery = entry_for(&keyring, Role::Recovery, rk.id, rk.sig.verifying_key().as_bytes().to_vec(), vec![], "Recovery key").unwrap();
+        recovery.admin = false;
+        let roster = Roster {
+            account: keyring.account,
+            version: 1,
+            prev: [0; 32],
+            akk_pk: keyring.akk_pk.as_bytes().to_vec(),
+            entries: vec![entry_for(&keyring, Role::Client, admin.id, admin.sig_pk(), admin.kem_pk_bytes(), "old").unwrap(), recovery],
+        };
+        let signed = roster.sign(admin.id, &admin.sig).unwrap();
+        // Another account's kit is refused.
+        let other = create_account("other").unwrap();
+        assert!(upgrade_recovery(&other.recovery_kit, &signed, &roster).is_err());
+        let (r2, s2) = upgrade_recovery(&kit, &signed, &roster).unwrap();
+        assert!(r2.recovery_kem_key().is_some());
+        assert_eq!(r2.live(Role::Client).count(), 1);
+        // Once is enough.
+        assert!(upgrade_recovery(&kit, &s2, &r2).is_err());
+        // From now on a removal seals the backup to the kit, not the legacy key.
+        keyring.backup_key = None;
+        let backup = seal_backup(&keyring, &r2).unwrap();
+        assert!(aead::open(&aead::Key::from_bytes(*rk.backup_key), BACKUP_CONTEXT, &backup).is_err());
+        assert_eq!(open_backup(&kit, &backup).unwrap().keyring.akk_pk.as_bytes(), keyring.akk_pk.as_bytes());
     }
 }

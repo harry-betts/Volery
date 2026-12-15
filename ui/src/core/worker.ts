@@ -194,6 +194,14 @@ const rpcWaiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: 
 let presence: Set<string> | null = null;
 const PAGE = 200;
 const REQUEST_TIMEOUT = 30_000;
+/** A request may wait this long in all while earlier replies are still arriving. */
+const REQUEST_TIMEOUT_MAX = 5 * 60_000;
+/** Opening the socket (a dead route can otherwise hang for minutes). */
+const OPEN_TIMEOUT = 12_000;
+/** A connect attempt still opening after this long is replaced by `wake`. */
+const OPEN_STALE = 5_000;
+/** History reloads after a reconnect run this many at a time. */
+const RELOAD_PARALLEL = 3;
 const HEARTBEAT_EVERY = 25_000;
 const HEARTBEAT_TIMEOUT = 10_000;
 /** How long a member request waits for the connection to come (back). */
@@ -207,6 +215,10 @@ let wantConnection = false;
 /** Bumped by every connect attempt: an attempt that's been superseded stops. */
 let generation = 0;
 let connecting = false;
+/** When the current connect attempt started (0: none). */
+let attemptAt = 0;
+/** The socket is still being opened (no reply can be late yet). */
+let opening = false;
 const readyWaiters = new Set<{ ok: (s: WebSocket) => void; fail: (e: Error) => void }>();
 const STALE = new Error("superseded by a newer connection");
 const NOT_CONNECTED = "Not connected to the server. Check your connection and try again.";
@@ -225,9 +237,25 @@ function openSocket(): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     const s = new WebSocket(wsUrl(serverUrl));
     s.binaryType = "arraybuffer";
-    s.onopen = () => resolve(s);
-    s.onerror = () => reject(new Error(`Can't reach the server at ${serverUrl}`));
+    const timer = setTimeout(() => {
+      s.onopen = s.onerror = s.onclose = s.onmessage = null;
+      try {
+        s.close();
+      } catch {
+        // never opened
+      }
+      reject(new Error(`Can't reach the server at ${serverUrl} (no answer)`));
+    }, OPEN_TIMEOUT);
+    s.onopen = () => {
+      clearTimeout(timer);
+      resolve(s);
+    };
+    s.onerror = () => {
+      clearTimeout(timer);
+      reject(new Error(`Can't reach the server at ${serverUrl}`));
+    };
     s.onclose = () => {
+      clearTimeout(timer);
       reject(new Error(`Can't reach the server at ${serverUrl}`));
       lost(s, "connection lost", ws === s);
     };
@@ -271,6 +299,11 @@ function lost(s: WebSocket, message: string, reconnect: boolean) {
   ws = null;
   authed = false;
   stopHeartbeat();
+  // Nobody is known to be online until the next connect asks again.
+  if (presence) {
+    presence = null;
+    emit({ type: "presence-all", online: [] });
+  }
   // Device replies sent while we're away are lost (they aren't stored).
   for (const [id, w] of rpcWaiting) {
     rpcWaiting.delete(id);
@@ -289,12 +322,22 @@ function requestOn(s: WebSocket, build: (rid: number) => Uint8Array, timeoutMs =
   if (s.readyState !== WebSocket.OPEN) return Promise.reject(new ServerError("closed", NOT_CONNECTED));
   const id = rid++;
   const bytes = build(id);
+  const sentAt = Date.now();
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      if (!pending.delete(id)) return;
+    // The server answers a connection's requests in order: while earlier
+    // (large) replies are still arriving, this one is queued, not lost.
+    const check = () => {
+      if (!pending.has(id)) return;
+      const quiet = Date.now() - (ws === s ? lastHeard : sentAt);
+      if (quiet < timeoutMs && Date.now() - sentAt < REQUEST_TIMEOUT_MAX) {
+        timer = setTimeout(check, timeoutMs - quiet);
+        return;
+      }
+      pending.delete(id);
       reject(new ServerError("timeout", "The server didn't answer in time. Reconnecting…"));
       abandon(s, "the server stopped answering", ws === s);
-    }, timeoutMs);
+    };
+    let timer = setTimeout(check, timeoutMs);
     pending.set(id, {
       sock: s,
       done: (r) => {
@@ -326,8 +369,9 @@ function memberSocket(): Promise<WebSocket> {
     };
     const timer = setTimeout(() => w.fail(new Error(NOT_CONNECTED)), READY_TIMEOUT);
     readyWaiters.add(w);
-    // Waiting out a long backoff helps nobody: try now.
-    reconnectNow();
+    // Someone is waiting: try before the scheduled attempt, but at most once
+    // per backoff period (keystrokes during an outage mustn't hammer the server).
+    reconnectEarly();
   });
 }
 
@@ -396,15 +440,26 @@ function onFrame(bytes: Uint8Array) {
   }
 }
 
+/** Pushes that arrived before the roster was loaded (after a page load the
+ * server forwards traffic as soon as we're authenticated): replayed once it is. */
+let held: [number, number | null, Uint8Array][] = [];
+
 function deliver(cursor: number, index: number | null, env: Uint8Array) {
   if (!client) return;
-  if (index === null) lastCursor = Math.max(lastCursor, cursor);
+  if (!client.hasRoster()) {
+    // Nothing can be verified yet; keep it (bounded) for `releaseHeld`.
+    if (held.length < 1000) held.push([cursor, index, env]);
+    return;
+  }
   let ev: CoreEvent | null;
   try {
     ev = client.receive(env, index ?? undefined) as CoreEvent | null;
   } catch (e) {
     emit({ type: "warning", message: `Rejected a message that failed verification: ${String(e)}` });
     return;
+  } finally {
+    // Only once it was processed, so a later Sync doesn't skip what came before it.
+    if (index === null) lastCursor = Math.max(lastCursor, cursor);
   }
   if (!ev) return;
   switch (ev.kind) {
@@ -476,33 +531,69 @@ async function ensureSession(session: string) {
 
 const SESSIONS_PAGE = 50;
 
+/** A row of the session index, with its opening envelope. */
+type SessionRow = SessionMeta & { open: Uint8Array };
+
+async function sessionsPage(before: number | null, limit: number): Promise<SessionRow[]> {
+  const r = await request((id) => Client.frameListSessions(id, before ?? undefined, limit));
+  return (r.sessions as SessionRow[]) ?? [];
+}
+
+/** Where the page after `metas` (asked for with `before`) starts. `before` is
+ * exclusive: ask again from the last time shown (duplicates are harmless) so
+ * sessions that share it aren't skipped, unless a whole page shares it: then
+ * move past it. */
+function nextBefore(before: number | null, metas: SessionRow[]): number {
+  const last = metas[metas.length - 1].updated;
+  return before === last + 1 ? last : last + 1;
+}
+
 /** Loads the newest page of the session index (`before` null) or the next older one. */
 async function loadSessions(before: number | null) {
-  const r = await request((id) => Client.frameListSessions(id, before ?? undefined, SESSIONS_PAGE));
-  const metas = (r.sessions as (SessionMeta & { open: Uint8Array })[]) ?? [];
+  let metas = await sessionsPage(before, SESSIONS_PAGE);
+  // After a reconnect, keep the paging position of the older pages already shown.
+  const paging = before !== null || sessionsBefore === null;
+  if (paging) {
+    sessionsMore = false;
+    if (metas.length) sessionsBefore = nextBefore(before, metas);
+    if (metas.length === SESSIONS_PAGE) sessionsMore = true;
+    else if (metas.length) {
+      // The server also ends a page early when the openings add up to a lot of
+      // bytes: look one row further to know whether older chats exist (past
+      // the rows that share the last time, which the next page asks for again).
+      const last = metas[metas.length - 1].updated;
+      const probe = await sessionsPage(sessionsBefore, metas.filter((m) => m.updated === last).length + 1);
+      const fresh = probe.filter((p) => !metas.some((m) => m.session === p.session));
+      if (fresh.length) {
+        metas = metas.concat(fresh);
+        sessionsBefore = nextBefore(sessionsBefore, probe);
+        sessionsMore = true;
+      }
+    }
+  }
   // Decrypt each session's opening message (title, agent, task). No index: it
   // says nothing about which records are loaded (that's for history pages).
   for (const m of metas) deliver(0, null, m.open);
-  // After a reconnect, keep the paging position of the older pages already shown.
-  if (before !== null || sessionsBefore === null) {
-    sessionsMore = metas.length === SESSIONS_PAGE;
-    if (metas.length) {
-      // `before` is exclusive. Ask again from the last time shown (duplicates
-      // are harmless) so sessions that share it aren't skipped, unless a whole
-      // page shares it: then move past it.
-      const last = metas[metas.length - 1].updated;
-      sessionsBefore = before === last + 1 ? last : last + 1;
-    }
-  }
   emit({ type: "sessions", metas: metas.map(({ open: _, ...m }) => m), more: sessionsMore });
 }
 
-async function refreshRoster() {
+/** Fetches and adopts the server's roster chain. `settle` (on a new
+ * connection, holding the roster lock): a removal whose publish was cut off
+ * and that the server doesn't have never happened. */
+async function refreshRoster(settle = false) {
   const r = await request((id) => Client.frameSimple(id, "get_roster"));
   emit({ type: "roster", roster: client!.applyChain(r.chain as Uint8Array[]) });
+  if (settle) client!.dropUnpublishedRemoval();
+  releaseHeld();
   // Keeps the newest roster seen (rollback protection), and keys settled from an interrupted removal.
   await saveClient();
   if (client!.handoffPending()) void handoff().catch(() => {});
+}
+
+function releaseHeld() {
+  const h = held;
+  held = [];
+  for (const [cursor, index, env] of h) deliver(cursor, index, env);
 }
 
 let handingOff: Promise<void> | null = null;
@@ -514,14 +605,48 @@ let handingOff: Promise<void> | null = null;
 function handoff(): Promise<void> {
   return (handingOff ??= (async () => {
     try {
-      await send(client!.sealKeyringSlot());
-      await request((id) => client!.frameUpdateBackup(id));
-      client!.handoffDone();
-      await saveClient();
+      // Runs until the keyring it delivered is still the current one: keys that
+      // rotate again meanwhile get their own round. (Not while this browser
+      // isn't an admin: the core says nothing is pending then.)
+      while (client?.handoffPending()) {
+        const seq = client.handoffSeq();
+        await send(client.sealKeyringSlot());
+        await request((id) => client!.frameUpdateBackup(id));
+        if (client.handoffDone(seq)) await saveClient();
+      }
     } finally {
       handingOff = null;
     }
   })());
+}
+
+/** Roster changes share one pending slot in the core: run them one at a time,
+ * each from proposing through publishing to committing. */
+let rosterQueue: Promise<unknown> = Promise.resolve();
+function rosterChange<T>(f: () => Promise<T>): Promise<T> {
+  const run = rosterQueue.then(f, f);
+  rosterQueue = run.catch(() => {});
+  return run;
+}
+
+/** Publishes the roster the core just proposed (`build` makes the frame), then
+ * commits it. Whether the server took it is unknown when the connection
+ * dropped or timed out after sending: the proposal is kept then, and the next
+ * roster from the server decides (it may carry rotated keys that exist only
+ * here). Anything refused before sending, or by the server, is dropped. */
+async function publishRoster(build: (rid: number) => Uint8Array) {
+  try {
+    await request(build);
+  } catch (e) {
+    const unknown = e instanceof ServerError && (e.code === "closed" || e.code === "timeout" || e.code === "internal");
+    if (!unknown) {
+      client!.discardRoster();
+      await saveClient();
+    }
+    throw e;
+  }
+  emit({ type: "roster", roster: client!.commitRoster() });
+  await saveClient();
 }
 
 function setPresence(online: string[]) {
@@ -539,6 +664,7 @@ async function connect() {
   if (reconnectTimer) clearTimeout(reconnectTimer);
   reconnectTimer = null;
   connecting = true;
+  attemptAt = Date.now();
   emit({ type: "connection", state: "connecting" });
   let s: WebSocket | null = null;
   let step: "open" | "auth" | "sync" = "open";
@@ -550,7 +676,15 @@ async function connect() {
   };
   try {
     if (ws) abandon(ws, "reconnecting", false);
-    s = await at(openSocket());
+    opening = true;
+    const opened = await openSocket().finally(() => {
+      if (!stale()) opening = false;
+    });
+    if (stale()) {
+      abandon(opened, "superseded", false);
+      throw STALE;
+    }
+    s = opened;
     const on = s;
     adopt(on);
     step = "auth";
@@ -563,7 +697,7 @@ async function connect() {
     const info = await at(requestOn(on, (id) => Client.frameSimple(id, "info")));
     releaseKey = (info.releaseKey as string | null) ?? null;
     setPushKey((info.pushKey as string | null) ?? null);
-    await at(refreshRoster());
+    await at(rosterChange(() => refreshRoster(true)));
     const p = await at(requestOn(on, (id) => Client.frameSimple(id, "presence")));
     setPresence(p.online as string[]);
     emit({ type: "connection", state: "syncing" });
@@ -571,16 +705,18 @@ async function connect() {
     const slots = await at(requestOn(on, (id) => Client.frameSimple(id, "get_slots")));
     for (const env of slots.slots as Uint8Array[]) deliver(0, null, env);
     await at(loadSessions(null));
-    // Reload the chats we've been looking at: what happened while we were away.
-    // One that fails stays wanted and is tried again on the next connect.
-    for (const sid of wanted) void loadHistory(sid).catch(() => {});
     await at(requestOn(on, (id) => Client.frameSync(id, lastCursor)));
     connecting = false;
     emit({ type: "connection", state: "online" });
     startHeartbeat(on);
     void syncPush().catch(() => {});
+    // Reload the chats we've been looking at: what happened while we were away.
+    // A few at a time, most recent first (replies come back in order, so a burst
+    // would queue everything else behind it). One that fails stays wanted and
+    // is tried again on the next connect.
+    void reloadWanted(on);
   } catch (e) {
-    if (e === STALE) {
+    if (e === STALE || stale()) {
       // A newer attempt owns the connection now; just make sure this one's socket is gone.
       if (s && s !== ws) abandon(s, "superseded", false);
       return;
@@ -600,6 +736,14 @@ async function connect() {
   }
 }
 
+async function reloadWanted(on: WebSocket) {
+  const queue = [...wanted].reverse();
+  const worker = async () => {
+    for (let sid = queue.shift(); sid !== undefined && ws === on; sid = queue.shift()) await loadHistory(sid).catch(() => {});
+  };
+  await Promise.all(Array.from({ length: RELOAD_PARALLEL }, worker));
+}
+
 function scheduleReconnect() {
   if (!wantConnection || reconnectTimer || connecting) return;
   // Jitter, so many tabs don't all come back at the same instant.
@@ -611,10 +755,20 @@ function scheduleReconnect() {
   backoff = Math.min(backoff * 2, 30_000);
 }
 
-/** Reconnects at once (the network is back, or someone is waiting). */
+/** Reconnects at once (the network is back, or the page is visible again). */
 function reconnectNow() {
   if (!client || !wantConnection || connecting) return;
   backoff = 1000;
+  void connect();
+}
+
+/** Someone is waiting for the connection: try ahead of the scheduled attempt,
+ * at most once per backoff period, and keep the backoff (only a successful
+ * connect resets it). */
+function reconnectEarly() {
+  if (!client || !wantConnection || connecting) return;
+  // `backoff` already doubled for the next attempt: half of it is the last wait.
+  if (Date.now() - attemptAt < backoff / 2) return;
   void connect();
 }
 
@@ -631,6 +785,9 @@ function stopHeartbeat() {
 /** A cheap request to prove the connection still works; a timeout drops it (and reconnects). */
 async function beat(s: WebSocket) {
   if (ws !== s || !authed) return;
+  // Replies are still coming in for other requests: the connection is alive,
+  // and a heartbeat would only queue behind them.
+  if (Date.now() - lastHeard < HEARTBEAT_TIMEOUT && [...pending.values()].some((w) => w.sock === s)) return;
   try {
     const p = await requestOn(s, (id) => Client.frameSimple(id, "presence"), HEARTBEAT_TIMEOUT);
     if (ws === s) setPresence(p.online as string[]);
@@ -644,6 +801,11 @@ function wake() {
   if (!client || !wantConnection) return;
   if (ws && authed) {
     if (Date.now() - lastHeard > 5000) void beat(ws);
+  } else if (connecting && opening && Date.now() - attemptAt > OPEN_STALE) {
+    // Still opening over a route that may be gone (e.g. after waking on
+    // another network): a fresh attempt supersedes it.
+    backoff = 1000;
+    void connect();
   } else reconnectNow();
 }
 
@@ -684,19 +846,7 @@ async function send(env: Uint8Array): Promise<number> {
 async function removeBrowser(endpoint: string) {
   client!.prepareRemoveBrowser(endpoint);
   await saveClient();
-  try {
-    await request((id) => client!.framePendingRoster(id));
-  } catch (e) {
-    // Lost connection after sending: the server may have taken it; keep the keys
-    // until the roster says. Anything else means nothing changed.
-    if (!(e instanceof ServerError && e.code === "closed")) {
-      client!.discardRoster();
-      await saveClient();
-    }
-    throw e;
-  }
-  emit({ type: "roster", roster: client!.commitRoster() });
-  await saveClient();
+  await publishRoster((id) => client!.framePendingRoster(id));
   // If this fails it's retried on every connect until it goes through.
   await handoff().catch(() => {});
 }
@@ -800,15 +950,11 @@ const methods: RpcMethods = {
 
   async linkApprove(code, name, admin) {
     const offer = await request((id) => Client.frameLinkGet(id, code));
-    try {
-      await request((id) =>
+    await rosterChange(() =>
+      publishRoster((id) =>
         client!.frameApproveLink(id, code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array, name, admin),
-      );
-    } catch (e) {
-      client!.discardRoster();
-      throw e;
-    }
-    emit({ type: "roster", roster: client!.commitRoster() });
+      ),
+    );
     // The new browser is in the roster now; it still needs the account keys.
     let error: unknown;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -837,13 +983,7 @@ const methods: RpcMethods = {
   },
 
   async approveDevice(p, name) {
-    try {
-      await request((id) => client!.frameApproveDevice(id, p.token, p.endpoint, p.sigPk, p.kemPk, p.mac, p.infoCt, name));
-    } catch (e) {
-      client!.discardRoster();
-      throw e;
-    }
-    emit({ type: "roster", roster: client!.commitRoster() });
+    await rosterChange(() => publishRoster((id) => client!.frameApproveDevice(id, p.token, p.endpoint, p.sigPk, p.kemPk, p.mac, p.infoCt, name)));
     // The new device should know where to send notifications.
     const sub = await kvGet<PushSub>("push");
     if (sub) void publishPush(sub).catch(() => {});
@@ -851,14 +991,11 @@ const methods: RpcMethods = {
   },
 
   async rosterEdit(op, endpoint, name) {
-    const view = client!.rosterView() as { endpoints: { id: string; role: string }[] };
-    const isBrowser = op === "revoke" && view.endpoints.some((e) => e.id === endpoint && e.role === "client");
-    if (isBrowser) {
-      await removeBrowser(endpoint);
-      return { ok: true };
-    }
-    try {
-      await request((id) =>
+    await rosterChange(async () => {
+      const view = client!.rosterView() as { endpoints: { id: string; role: string }[] };
+      const isBrowser = op === "revoke" && view.endpoints.some((e) => e.id === endpoint && e.role === "client");
+      if (isBrowser) return removeBrowser(endpoint);
+      await publishRoster((id) =>
         op === "rename"
           ? client!.frameRename(id, endpoint, name ?? "")
           : op === "revoke"
@@ -867,11 +1004,15 @@ const methods: RpcMethods = {
               ? client!.frameSetAdmin(id, endpoint, name === "on")
               : client!.frameSetOrchestrator(id, endpoint, name === "on"),
       );
-    } catch (e) {
-      client!.discardRoster();
-      throw e;
-    }
-    emit({ type: "roster", roster: client!.commitRoster() });
+    });
+    return { ok: true };
+  },
+
+  async upgradeRecovery(kit) {
+    await rosterChange(() => publishRoster((id) => client!.frameUpgradeRecovery(id, kit)));
+    // Re-seals the backup to the recovery key and gives the other browsers a
+    // keyring without the old backup key; retried on every connect if it fails.
+    await handoff().catch(() => {});
     return { ok: true };
   },
 
@@ -1052,6 +1193,7 @@ const methods: RpcMethods = {
     client = null;
     loaded.clear();
     wanted.clear();
+    held = [];
     // Everything this browser kept: keys (and set-aside old ones), push, history cache.
     await tx("kv", "readwrite", (t) => void t.objectStore("kv").clear());
     await cacheDel();
