@@ -2,7 +2,7 @@
 
 > **Status:** v0.4, 2026-12-15. Redesign after the [independent review](docs/reviews/2026-12-15-independent-design-review.md). The code implements v0.3 ([archived](docs/archive/DESIGN-v0.3.md)) plus the fixes in [ADR 0005](docs/decisions/0005-review-fixes.md). This document is the target; §15 lists what's built.
 >
-> **Decisions waiting on the owner are in §14.** Where this document depends on one, it says so and assumes the recommended option.
+> **Owner decisions (§14) are all settled:** full PQ signatures on everything, both fleet/sysadmin and coding as first-class, direct tailnet mode later, cloud device as the main paid feature.
 
 ## 0. What changed from v0.3, in one page
 
@@ -213,7 +213,7 @@ Sysadmin work uses plain-folder workspaces and gets the same terminal, diff (for
 - **⌘K palette**, keyboard-first; mobile-friendly web; Tauri apps in R5.
 - Keep the current visual language: Inter/JetBrains Mono, 15.5 px chat text at 72 ch, calm dark default.
 
-## 12. Hosted business v2
+## 12. Hosted business v2 (cloud device decided 2026-12-15)
 - **Free:** self-hosted, unlimited. Hosted free tier as generous as Tailscale's personal plan (e.g. up to 10 devices), short retention.
 - **Paid (personal):** the **cloud device** (always-on orchestrator and runner), reliable push, long retention, more storage.
 - **Teams:** per-user pricing, roles, shared fleets, audit export, SSO.
@@ -232,7 +232,9 @@ Sysadmin work uses plain-folder workspaces and gets the same terminal, diff (for
 1. ~~Per-message PQ signatures~~ **Decided:** full post-quantum composite signatures on everything (§5.4).
 2. ~~Positioning~~ **Decided:** both, first-class for fleet/sysadmin and for coding, on shared foundations (§1.3).
 3. ~~Direct mode over a tailnet~~ **Decided:** yes, later (R5), as an optional transport. Same protocol and encryption; the browser connects straight to a device over Tailscale/Headscale, nothing is stored on the server for that connection, and the server stays the default path and the source of history.
-4. **Cloud device as the main paid feature.** Recommended: yes.
+4. ~~Cloud device as the main paid feature~~ **Decided:** yes (§12). Enrolled and revocable like any device; the server never gets its keys.
+
+All §14 decisions are settled as of 2026-12-15.
 
 ## 15. Roadmap
 | Phase | Contents | Status |
