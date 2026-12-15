@@ -46,6 +46,13 @@ pub enum Payload {
         /// ACP `AvailableCommand`s (`{ name, description, input? }`).
         commands: Option<serde_json::Value>,
     },
+    /// Browser → browsers (slot `notes`): this browser's notes about devices,
+    /// shared with the account's other browsers (and given to the orchestrator
+    /// as context). The newest edit per device wins.
+    DeviceNotes {
+        /// Notes.
+        notes: Vec<NoteEntry>,
+    },
     /// Browser → devices (slot `push`): where to send this browser's
     /// notifications (`PushSubscription`); an empty endpoint means none.
     PushSubscription {
@@ -234,6 +241,19 @@ pub struct FileDiff {
     pub old_text: Option<String>,
     /// New text.
     pub new_text: String,
+}
+
+/// A note about a device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct NoteEntry {
+    /// Device id (hex).
+    pub device: String,
+    /// Note text.
+    pub text: String,
+    /// When it was last edited (Unix ms).
+    #[ts(type = "number")]
+    pub at: u64,
 }
 
 /// An image sent with a prompt.

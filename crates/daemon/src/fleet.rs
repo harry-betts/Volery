@@ -114,7 +114,7 @@ fn tools() -> Value {
         },
         {
             "name": "fleet_wait",
-            "description": "Wait until the given sessions finish their current turn (or the timeout passes). Returns each session's status and latest output.",
+            "description": "Wait until the given sessions finish their current turn (or the timeout passes). Returns, for each session, a structured result (status: working | waiting_for_approval | finished | ended; final_message; tool_summaries; files_changed; approvals_pending) and its latest output.",
             "inputSchema": {"type": "object", "required": ["sessions"], "properties": {
                 "sessions": {"type": "array", "items": {"type": "string"}},
                 "timeout_secs": {"type": "integer", "minimum": 1, "maximum": 1800, "default": 300}

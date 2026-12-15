@@ -8,7 +8,7 @@
 // Device status, running sessions and pending approvals come from **slots**.
 
 import { useRef, useSyncExternalStore } from "react";
-import { type ConnectionState, type CoreEvent, type EnrolPending, type Me, type RosterView, onCoreEvent } from "../core";
+import { type ConnectionState, type CoreEvent, type EnrolPending, type Me, type RosterView, core, onCoreEvent } from "../core";
 import type { AgentInfo } from "../generated/AgentInfo";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { Load } from "../generated/Load";
@@ -103,8 +103,10 @@ export interface State {
   enrolPending: EnrolPending[];
   toasts: { id: number; text: string; tone: "info" | "error" }[];
   removed: boolean;
-  /** Notes per device, kept in this browser only (v1). */
+  /** Notes per device, synced between your browsers (encrypted). */
   notes: Record<string, string>;
+  /** When each note was last edited (Unix ms), for merging. */
+  noteAt: Record<string, number>;
   /** Per session: the activity time last seen in this browser (for unread). */
   seen: Record<string, number>;
 }
@@ -125,6 +127,7 @@ let state: State = {
   toasts: [],
   removed: false,
   notes: JSON.parse(localStorage.getItem("volery-notes") ?? "{}"),
+  noteAt: JSON.parse(localStorage.getItem("volery-notes-at") ?? "{}"),
   seen: JSON.parse(localStorage.getItem("volery-seen") ?? "{}"),
 };
 
@@ -193,12 +196,30 @@ export function forgetSession(id: string) {
   });
 }
 
+function saveNotes(notes: Record<string, string>, noteAt: Record<string, number>) {
+  localStorage.setItem("volery-notes", JSON.stringify(notes));
+  localStorage.setItem("volery-notes-at", JSON.stringify(noteAt));
+}
+
+let notesTimer: ReturnType<typeof setTimeout> | null = null;
+/** Shares this browser's notes with your other browsers (debounced). */
+function publishNotes() {
+  if (notesTimer) clearTimeout(notesTimer);
+  notesTimer = setTimeout(() => {
+    const s = getState();
+    const notes = Object.entries(s.notes).map(([device, text]) => ({ device, text, at: s.noteAt[device] ?? 0 }));
+    void core.publishNotes(notes).catch(() => {});
+  }, 1200);
+}
+
 export function setNote(device: string, text: string) {
   setState((s) => {
     const notes = { ...s.notes, [device]: text };
-    localStorage.setItem("volery-notes", JSON.stringify(notes));
-    return { notes };
+    const noteAt = { ...s.noteAt, [device]: Date.now() };
+    saveNotes(notes, noteAt);
+    return { notes, noteAt };
   });
+  publishNotes();
 }
 
 /** Marks a session as read up to its latest activity. */
@@ -409,6 +430,25 @@ function newSession(id: string, ev: CoreEvent): SessionState {
 
 function onSlot(ev: CoreEvent) {
   const p = ev.payload as Payload;
+  if (p.type === "device_notes" && ev.fromRole === "client") {
+    // Another browser's notes: keep the newest edit of each.
+    setState((s) => {
+      let changed = false;
+      const notes = { ...s.notes };
+      const noteAt = { ...s.noteAt };
+      for (const n of p.notes) {
+        if (n.at > (noteAt[n.device] ?? 0)) {
+          notes[n.device] = n.text;
+          noteAt[n.device] = n.at;
+          changed = true;
+        }
+      }
+      if (!changed) return {};
+      saveNotes(notes, noteAt);
+      return { notes, noteAt };
+    });
+    return;
+  }
   if (ev.fromRole !== "device") return;
   const dev = ev.from;
   if (p.type === "device_info") {

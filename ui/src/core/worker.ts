@@ -512,7 +512,7 @@ const methods: RpcMethods = {
     const isBrowser = op === "revoke" && view.endpoints.some((e) => e.id === endpoint && e.role === "client");
     try {
       await request((id) =>
-        op === "rename" ? client!.frameRename(id, endpoint, name ?? "") : op === "revoke" ? client!.frameRevoke(id, endpoint) : client!.frameSetOrchestrator(id, endpoint),
+        op === "rename" ? client!.frameRename(id, endpoint, name ?? "") : op === "revoke" ? client!.frameRevoke(id, endpoint) : client!.frameSetOrchestrator(id, endpoint, name === "on"),
       );
     } catch (e) {
       client!.discardRoster();
@@ -536,6 +536,11 @@ const methods: RpcMethods = {
 
   async loadHistory(session, before) {
     await loadHistory(session, before);
+    return { ok: true };
+  },
+
+  async publishNotes(notes) {
+    await send(client!.sealNotesSlot(notes));
     return { ok: true };
   },
 

@@ -274,6 +274,16 @@ impl Client {
         Ok(env.to_cbor())
     }
 
+    /// This browser's device notes for the account's other browsers (slot `notes`).
+    #[wasm_bindgen(js_name = sealNotesSlot)]
+    pub fn seal_notes_slot(&self, notes: JsValue) -> Result<Vec<u8>, JsError> {
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let notes: Vec<volery_protocol::payload::NoteEntry> = serde_wasm_bindgen::from_value(notes)?;
+        let p = Payload::DeviceNotes { notes };
+        let env = session::seal_slot(self.keyring.account, &self.me, Recipients::clients(), "notes", &session::targets(roster, &[]).map_err(js)?, &p).map_err(js)?;
+        Ok(env.to_cbor())
+    }
+
     #[wasm_bindgen(js_name = frameSetRetention)]
     pub fn frame_set_retention(rid: u32, days: u32) -> Vec<u8> {
         frame(rid, Request::SetRetention { days })
@@ -419,13 +429,14 @@ impl Client {
         })
     }
 
-    /// Makes `endpoint` the only orchestrator host (empty string: none).
+    /// Lets `endpoint` host tasks (run orchestrators), or stops it. Several
+    /// devices may; each task picks one.
     #[wasm_bindgen(js_name = frameSetOrchestrator)]
-    pub fn frame_set_orchestrator(&mut self, rid: u32, endpoint: &str) -> Result<Vec<u8>, JsError> {
-        let eid = if endpoint.is_empty() { None } else { Some(id(endpoint)?) };
+    pub fn frame_set_orchestrator(&mut self, rid: u32, endpoint: &str, on: bool) -> Result<Vec<u8>, JsError> {
+        let eid = id(endpoint)?;
         self.propose(rid, |r| {
-            for e in r.entries.iter_mut() {
-                e.orchestrator_host = Some(e.id) == eid && e.role == Role::Device && !e.revoked;
+            if let Some(e) = r.entries.iter_mut().find(|e| e.id == eid && e.role == Role::Device && !e.revoked) {
+                e.orchestrator_host = on;
             }
         })
     }

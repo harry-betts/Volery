@@ -136,6 +136,7 @@ export interface RpcMethods {
   createEnrolToken(): Promise<{ token: string; code: string; expiresAt: number }>;
   verifyEnrolment(p: EnrolPending): Promise<{ hostname: string; os: string; safetyCode: string }>;
   approveDevice(p: EnrolPending, name: string): Promise<{ ok: true }>;
+  /** `orchestrator`: `name` is "on" or "off" (can this device host tasks). */
   rosterEdit(op: "rename" | "revoke" | "orchestrator", endpoint: string, name?: string): Promise<{ ok: true }>;
   /** Loads the next page of the session index (older than what's loaded). */
   moreSessions(): Promise<{ ok: true }>;
@@ -145,6 +146,7 @@ export interface RpcMethods {
   sendInSession(session: string, payload: Payload): Promise<{ ok: true }>;
   deleteSession(session: string): Promise<{ ok: true }>;
   getSettings(): Promise<{ retentionDays: number }>;
+  publishNotes(notes: { device: string; text: string; at: number }[]): Promise<{ ok: true }>;
   /** The server's VAPID key, or null if it doesn't offer push. */
   pushKey(): Promise<string | null>;
   /** Hand this browser's push subscription to its devices (null: stop). */

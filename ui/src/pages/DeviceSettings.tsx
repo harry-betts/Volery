@@ -284,7 +284,7 @@ export function DeviceSettings({ id }: { id: string }) {
   const edit = async (op: "rename" | "revoke" | "orchestrator", arg?: string) => {
     setBusy(true);
     try {
-      await core.rosterEdit(op, op === "orchestrator" ? (arg ?? "") : id, arg);
+      await core.rosterEdit(op, id, arg);
       if (op === "revoke") navigate("/");
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
@@ -325,18 +325,18 @@ export function DeviceSettings({ id }: { id: string }) {
         <PolicyEditor id={id} />
       </Section>
 
-      <Section title="Orchestration" hint="One always-on device runs the orchestrator for multi-device tasks.">
+      <Section title="Orchestration" hint="Devices that may host tasks: run the orchestrator that coordinates other devices. Each task picks one.">
         {d.orchestratorHost ? (
           <div className="flex items-center gap-3">
             <Sparkles className="size-5 text-accent" />
-            <span className="flex-1 text-[14.5px]">This device is your orchestrator host.</span>
-            <Button disabled={busy} onClick={() => void edit("orchestrator", "")}>
-              Stop being host
+            <span className="flex-1 text-[14.5px]">This device can host tasks.</span>
+            <Button disabled={busy} onClick={() => void edit("orchestrator", "off")}>
+              Stop hosting
             </Button>
           </div>
         ) : (
-          <Button disabled={busy} onClick={() => void edit("orchestrator", id)}>
-            <Sparkles className="size-4" /> Make this the orchestrator host
+          <Button disabled={busy} onClick={() => void edit("orchestrator", "on")}>
+            <Sparkles className="size-4" /> Let this device host tasks
           </Button>
         )}
       </Section>

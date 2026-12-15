@@ -45,7 +45,15 @@ export function TaskList() {
 
 export function NewTask() {
   const devices = useStore(liveDevices);
-  const host = useStore((s) => s.roster?.endpoints.find((e) => e.orchestratorHost && !e.revoked));
+  // Devices that may host tasks; default to an online one that's least busy.
+  const hosts = useStore((s) =>
+    (s.roster?.endpoints ?? [])
+      .filter((e) => e.role === "device" && e.orchestratorHost && !e.revoked)
+      .map((e) => ({ id: e.id, name: e.name, online: s.online.has(e.id), busy: Object.values(s.deviceLive[e.id] ?? {}).length }))
+      .sort((a, b) => Number(b.online) - Number(a.online) || a.busy - b.busy),
+  );
+  const [hostId, setHostId] = useState("");
+  const host = hosts.find((h) => h.id === hostId) ?? hosts[0];
   const hostInfo = useStore((s) => (host ? s.info[host.id] : undefined));
   const info = useStore((s) => s.info);
   const notes = useStore((s) => s.notes);
@@ -57,14 +65,15 @@ export function NewTask() {
 
   const candidates = devices.filter((d) => d.id !== host?.id);
   const hostAgents = hostInfo?.agents ?? [];
-  const chosenAgent = agent || hostAgents[0]?.id || "";
+  // The built-in orchestrator is the natural choice when it's set up.
+  const chosenAgent = (hostAgents.some((a) => a.id === agent) ? agent : "") || hostAgents.find((a) => a.id === "volery-orchestrator")?.id || hostAgents[0]?.id || "";
 
   if (!host) {
     return (
       <div className="mx-auto max-w-3xl px-8 py-8">
         <PageHeader title="New task" />
-        <Empty title="Choose an orchestrator host first">
-          Tasks are coordinated by an agent on one always-on device. Open a device's settings and choose “Make this the orchestrator host”.
+        <Empty title="Let a device host tasks first">
+          Tasks are coordinated by an orchestrator on one of your devices (ideally always on). Open a device's settings and choose “Let this device host tasks”.
         </Empty>
       </div>
     );
@@ -72,7 +81,7 @@ export function NewTask() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 px-8 py-8">
-      <PageHeader title="New task" subtitle={`Coordinated by ${host.name}.`} />
+      <PageHeader title="New task" subtitle={`Coordinated by ${host.name}${host.online ? "" : " (offline: it starts when the device is back)"}.`} />
       <div>
         <div className="text-[13.5px] font-medium">Devices it may use</div>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -101,7 +110,19 @@ export function NewTask() {
           {candidates.length === 0 && <p className="text-[14px] text-muted">Add another device to give the orchestrator something to coordinate.</p>}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        {hosts.length > 1 && (
+          <Field label="Coordinated by">
+            <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
+              {hosts.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                  {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label={`Orchestrator agent on ${host.name}`}>
           <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)}>
             {hostAgents.map((a) => (
@@ -119,12 +140,12 @@ export function NewTask() {
         </Field>
       </div>
       <Composer
-        disabled={picked.size === 0 || !chosenAgent}
+        disabled={![...picked].some((id) => id !== host.id) || !chosenAgent}
         placeholder={picked.size === 0 ? "Pick at least one device first" : "Describe the task…"}
         onSend={async (text) => {
           const task: TaskSpec = {
             task_id: crypto.randomUUID(),
-            devices: [...picked].map((id) => ({
+            devices: [...picked].filter((id) => id !== host.id).map((id) => ({
               id,
               name: devices.find((d) => d.id === id)?.name ?? id,
               notes: notes[id] ?? "",

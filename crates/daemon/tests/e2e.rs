@@ -461,7 +461,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let osid2 = b.open(homelab, "volery-orchestrator", "check the disks on my NAS", Some(task)).await;
     b.until(60, is_turn_end(osid2)).await;
     let report = b.text_of(osid2);
-    assert!(report.contains("NAS checked") && report.contains("check the disk"), "orchestrator report: {report}");
+    assert!(report.contains("NAS checked") && report.contains("\"status\": \"finished\""), "orchestrator report: {report}");
     let calls = seen.lock().unwrap().clone();
     assert_eq!(calls.len(), 4, "list, start, wait, report: {calls:#?}");
     assert!(calls.iter().all(|c| c.contains("key=test-key") && c.contains("version=2026-10-21") && c.contains("beta=server-side-fallback-2026-07-01")), "{calls:#?}");

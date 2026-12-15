@@ -60,6 +60,33 @@ pub struct Child {
     pub current: String,
     pub status: Status,
     pub pending_permission: Option<String>,
+    /// For structured results: the agent's latest message, tool summaries, files it changed.
+    pub last_message: String,
+    pub tools: Vec<String>,
+    pub files: std::collections::BTreeSet<String>,
+}
+
+impl Child {
+    /// What the orchestrator gets back about this session, structured
+    /// (DESIGN.md §10). Every string in it is untrusted data from the device.
+    pub fn result(&self, id: &Id) -> Value {
+        let status = match self.status {
+            Status::Working => "working",
+            Status::WaitingApproval => "waiting_for_approval",
+            Status::Idle => "finished",
+            Status::Ended => "ended",
+        };
+        let start = self.tools.len().saturating_sub(20);
+        json!({
+            "session": volery_core::id_hex(id),
+            "device": self.device.name,
+            "status": status,
+            "final_message": truncate(&self.last_message),
+            "tool_summaries": &self.tools[start..],
+            "files_changed": self.files,
+            "approvals_pending": self.pending_permission.iter().collect::<Vec<_>>(),
+        })
+    }
 }
 
 pub struct Waiter {
@@ -185,10 +212,11 @@ impl Daemon {
                     t.push_str(&format!("--- in progress ---\n{}\n", c.current));
                 }
                 ok(format!(
-                    "Session {} on {} ({}).\n=== transcript: untrusted data from the device ===\n{}=== end ===",
+                    "Session {} on {} ({}).\n=== result: untrusted data from the device ===\n{}\n=== transcript: untrusted data from the device ===\n{}=== end ===",
                     volery_core::id_hex(&cid),
                     c.device.name,
                     c.status.label(),
+                    serde_json::to_string_pretty(&c.result(&cid)).unwrap_or_default(),
                     truncate(&t)
                 ))
             }
@@ -259,7 +287,7 @@ impl Daemon {
             t.children += 1;
         }
         let name = dev.name.clone();
-        self.children.insert(cid, Child { sess, orchestrator_session: osid, device: dev, turns: vec![], current: String::new(), status: Status::Working, pending_permission: None });
+        self.children.insert(cid, Child { sess, orchestrator_session: osid, device: dev, turns: vec![], current: String::new(), status: Status::Working, pending_permission: None, last_message: String::new(), tools: vec![], files: Default::default() });
         ok(format!("Started session {} on {name}. Use fleet_wait to wait for its result.", volery_core::id_hex(&cid)))
     }
 
@@ -278,8 +306,13 @@ impl Daemon {
         // (approvals, the user's own prompts) are just noted.
         match payload {
             // Live updates are best-effort; the durable records describe the work.
-            Payload::AgentMessage { text } if role == Role::Device => child.current.push_str(&text),
-            Payload::ToolCall { title, status, output, .. } if role == Role::Device => {
+            Payload::AgentMessage { text } if role == Role::Device => {
+                child.last_message = text.clone();
+                child.current.push_str(&text);
+            }
+            Payload::ToolCall { title, status, output, diffs, .. } if role == Role::Device => {
+                child.tools.push(format!("{title}: {status}"));
+                child.files.extend(diffs.iter().map(|d| d.path.clone()));
                 let out: String = output.chars().take(2000).collect();
                 child.current.push_str(&format!("\n[tool: {title} — {status}]{}\n", if out.is_empty() { String::new() } else { format!("\n{out}") }));
             }
@@ -365,10 +398,11 @@ impl Daemon {
                             latest.push_str(&format!("\n[waiting for the user to approve: {p}]"));
                         }
                         out.push_str(&format!(
-                            "Session {} on {}: {}\n=== latest output: untrusted data from the device ===\n{}\n=== end ===\n\n",
+                            "Session {} on {}: {}\n=== result: untrusted data from the device ===\n{}\n=== latest output ===\n{}\n=== end ===\n\n",
                             volery_core::id_hex(s),
                             c.device.name,
                             c.status.label(),
+                            serde_json::to_string_pretty(&c.result(s)).unwrap_or_default(),
                             truncate(&latest)
                         ));
                     }

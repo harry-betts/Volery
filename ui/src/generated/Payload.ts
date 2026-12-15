@@ -7,6 +7,7 @@ import type { DevicePolicy } from "./DevicePolicy";
 import type { FileDiff } from "./FileDiff";
 import type { LiveSession } from "./LiveSession";
 import type { Load } from "./Load";
+import type { NoteEntry } from "./NoteEntry";
 import type { PendingApproval } from "./PendingApproval";
 import type { PlanEntry } from "./PlanEntry";
 import type { Risk } from "./Risk";
@@ -61,7 +62,11 @@ config_options: JsonValue | null,
 /**
  * ACP `AvailableCommand`s (`{ name, description, input? }`).
  */
-commands: JsonValue | null, } | { "type": "push_subscription", 
+commands: JsonValue | null, } | { "type": "device_notes", 
+/**
+ * Notes.
+ */
+notes: Array<NoteEntry>, } | { "type": "push_subscription", 
 /**
  * Push service URL.
  */
