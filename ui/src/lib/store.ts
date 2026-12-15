@@ -16,6 +16,7 @@ import type { Payload } from "../generated/Payload";
 import type { PendingApproval } from "../generated/PendingApproval";
 import type { TaskOrigin } from "../generated/TaskOrigin";
 import type { TaskSpec } from "../generated/TaskSpec";
+import type { Controls } from "../components/Chat";
 
 export interface DeviceInfo {
   hostname: string;
@@ -30,7 +31,7 @@ export interface DeviceInfo {
 type Diff = { path: string; oldText: string | null; newText: string };
 
 export type Item =
-  | { kind: "user"; id: string; text: string; author: string; mine: boolean; at: number }
+  | { kind: "user"; id: string; text: string; author: string; mine: boolean; at: number; images?: { mime_type: string; data: string }[] }
   | { kind: "agent"; id: string; text: string; done: boolean; at: number }
   | { kind: "thought"; id: string; text: string }
   | { kind: "tool"; id: string; toolCallId: string; title: string; toolKind: string; status: string; input: unknown; output: string; diffs: Diff[] }
@@ -77,6 +78,9 @@ export interface SessionState {
   loaded: boolean;
   /** Status from the session's own records (the device's live list overrides it). */
   recordStatus: "working" | "idle" | "ended";
+  /** The agent's modes, options (model…) and slash commands. */
+  controls: Controls | null;
+  controlsIdx: number;
   /** Resolutions seen before their request (paging can split them). */
   resolutions: Record<string, { allowed: boolean; reason?: string }>;
 }
@@ -397,6 +401,8 @@ function newSession(id: string, ev: CoreEvent): SessionState {
     oldest: null,
     loaded: !!ev.local && ev.isOpen,
     recordStatus: ev.mine && ev.isOpen ? "working" : "idle",
+    controls: null,
+    controlsIdx: -1,
     resolutions: {},
   };
 }
@@ -460,8 +466,14 @@ function onSessionEnvelope(ev: CoreEvent) {
         place(sess, idx, { kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at });
         break;
       case "prompt":
-        place(sess, idx, { kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at });
+        place(sess, idx, { kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at, images: p.images?.length ? p.images : undefined });
         if (isNew) sess.recordStatus = "working";
+        break;
+      case "session_controls":
+        if (idx >= sess.controlsIdx) {
+          sess.controlsIdx = idx;
+          sess.controls = { modes: (p.modes as Controls["modes"]) ?? null, configOptions: (p.config_options as Controls["configOptions"]) ?? null, commands: (p.commands as Controls["commands"]) ?? null };
+        }
         break;
       case "agent_message":
         place(sess, idx, { kind: "agent", id: nid(), text: p.text, done: true, at });

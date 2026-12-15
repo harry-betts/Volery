@@ -304,7 +304,7 @@ mod tests {
     }
 
     fn prompt() -> Payload {
-        Payload::Prompt { text: "df -h on the NAS please".into() }
+        Payload::Prompt { text: "df -h on the NAS please".into(), images: vec![] }
     }
 
     #[test]

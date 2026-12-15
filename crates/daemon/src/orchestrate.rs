@@ -144,7 +144,7 @@ impl Daemon {
                 let Some(cid) = self.child_arg(osid, &args) else { return fail("unknown session id") };
                 let payload = if tool == "fleet_send" {
                     let Some(m) = args.get("message").and_then(Value::as_str) else { return fail("message is required") };
-                    Payload::Prompt { text: m.to_owned() }
+                    Payload::Prompt { text: m.to_owned(), images: vec![] }
                 } else {
                     Payload::Cancel
                 };

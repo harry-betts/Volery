@@ -15,7 +15,7 @@ use std::{collections::HashMap, path::Path, process::Stdio, sync::Arc};
 use agent_client_protocol_schema::{
     ProtocolVersion,
     v1::{
-        ClientCapabilities, ContentBlock, Implementation, InitializeRequest, McpServer, NewSessionRequest, NewSessionResponse,
+        ClientCapabilities, ContentBlock, ImageContent, Implementation, InitializeRequest, McpServer, NewSessionRequest, NewSessionResponse,
         PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
         SelectedPermissionOutcome, SessionId, TextContent,
     },
@@ -71,6 +71,16 @@ fn route(routes: &SharedRoutes, session: &str, ev: AgentEvent) {
 struct Init {
     name: Option<String>,
     can_resume: bool,
+    images: bool,
+}
+
+/// A started (or resumed) session: its id, the agent's name, and its
+/// controls as the agent first described them.
+pub struct Started {
+    pub id: SessionId,
+    pub name: Option<String>,
+    pub modes: Option<Value>,
+    pub config_options: Option<Value>,
 }
 
 /// A running agent process (possibly shared by several sessions).
@@ -187,6 +197,7 @@ impl Agent {
         let i = Init {
             name: resp.pointer("/agentInfo/title").or_else(|| resp.pointer("/agentInfo/name")).and_then(Value::as_str).map(str::to_owned),
             can_resume: resp.pointer("/agentCapabilities/sessionCapabilities/resume").is_some(),
+            images: resp.pointer("/agentCapabilities/promptCapabilities/image").and_then(Value::as_bool).unwrap_or(false),
         };
         *g = Some(i.clone());
         Ok(i)
@@ -206,36 +217,66 @@ impl Agent {
         write_line(&self.stdin, &json!({"jsonrpc": "2.0", "method": method, "params": params})).await.map_err(|e| format!("write to agent: {e}"))
     }
 
-    /// `session/new`; its events go to `events`. Returns the session id and agent name.
-    pub async fn start_session(&self, cwd: &Path, mcp_servers: Vec<McpServer>, events: mpsc::UnboundedSender<AgentEvent>) -> Result<(SessionId, Option<String>), String> {
+    /// `session/new`; its events go to `events`.
+    pub async fn start_session(&self, cwd: &Path, mcp_servers: Vec<McpServer>, events: mpsc::UnboundedSender<AgentEvent>) -> Result<Started, String> {
         let init = self.initialize().await?;
         let new = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(mcp_servers);
         let resp = self.request("session/new", serde_json::to_value(new).map_err(|e| e.to_string())?).await?;
-        let r: NewSessionResponse = serde_json::from_value(resp).map_err(|e| format!("bad session/new response: {e}"))?;
+        let r: NewSessionResponse = serde_json::from_value(resp.clone()).map_err(|e| format!("bad session/new response: {e}"))?;
         self.subscribe(&r.session_id.to_string(), events);
-        Ok((r.session_id, init.name))
+        Ok(Started { id: r.session_id, name: init.name, modes: resp.get("modes").filter(|v| !v.is_null()).cloned(), config_options: resp.get("configOptions").filter(|v| !v.is_null()).cloned() })
     }
 
     /// `session/resume` (ACP), for continuing a session after the supervisor
     /// restarted. Fails if the agent doesn't support resuming (we don't use
     /// `session/load`: it replays history we've already recorded).
-    pub async fn resume_session(&self, cwd: &Path, mcp_servers: Vec<McpServer>, session_id: &str, events: mpsc::UnboundedSender<AgentEvent>) -> Result<Option<String>, String> {
+    pub async fn resume_session(&self, cwd: &Path, mcp_servers: Vec<McpServer>, session_id: &str, events: mpsc::UnboundedSender<AgentEvent>) -> Result<Started, String> {
         let init = self.initialize().await?;
         if !init.can_resume {
             return Err("this agent can't resume sessions".into());
         }
         self.subscribe(session_id, events);
         let servers = serde_json::to_value(mcp_servers).map_err(|e| e.to_string())?;
-        if let Err(e) = self.request("session/resume", json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": servers })).await {
-            self.unsubscribe(&SessionId::new(session_id));
-            return Err(e);
-        }
-        Ok(init.name)
+        let resp = match self.request("session/resume", json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": servers })).await {
+            Ok(r) => r,
+            Err(e) => {
+                self.unsubscribe(&SessionId::new(session_id));
+                return Err(e);
+            }
+        };
+        Ok(Started {
+            id: SessionId::new(session_id),
+            name: init.name,
+            modes: resp.get("modes").filter(|v| !v.is_null()).cloned(),
+            config_options: resp.get("configOptions").filter(|v| !v.is_null()).cloned(),
+        })
+    }
+
+    /// `session/set_mode`.
+    pub async fn set_mode(&self, session: &SessionId, mode_id: &str) -> Result<(), String> {
+        self.request("session/set_mode", json!({ "sessionId": session, "modeId": mode_id })).await.map(|_| ())
+    }
+
+    /// `session/set_config_option`. Returns the agent's updated options, if it sent them.
+    pub async fn set_config_option(&self, session: &SessionId, config_id: &str, value: &Value) -> Result<Option<Value>, String> {
+        let params = match value {
+            Value::Bool(b) => json!({ "sessionId": session, "configId": config_id, "type": "boolean", "value": b }),
+            v => json!({ "sessionId": session, "configId": config_id, "value": v }),
+        };
+        let resp = self.request("session/set_config_option", params).await?;
+        Ok(resp.get("configOptions").filter(|v| !v.is_null()).cloned())
     }
 
     /// `session/prompt`; resolves when the turn ends. Returns the stop reason.
-    pub async fn prompt(&self, session: &SessionId, text: &str) -> Result<String, String> {
-        let req = PromptRequest::new(session.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
+    pub async fn prompt(&self, session: &SessionId, text: &str, images: &[volery_protocol::payload::Attachment]) -> Result<String, String> {
+        let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
+        if !images.is_empty() {
+            if !self.initialize().await?.images {
+                return Err("this agent doesn't accept images".into());
+            }
+            blocks.extend(images.iter().map(|i| ContentBlock::Image(ImageContent::new(i.data.clone(), i.mime_type.clone()))));
+        }
+        let req = PromptRequest::new(session.clone(), blocks);
         let resp = self.request("session/prompt", serde_json::to_value(req).map_err(|e| e.to_string())?).await?;
         let r: PromptResponse = serde_json::from_value(resp).map_err(|e| format!("bad session/prompt response: {e}"))?;
         Ok(serde_json::to_value(r.stop_reason).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "end_turn".into()))

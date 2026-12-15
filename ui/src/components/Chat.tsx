@@ -1,6 +1,7 @@
 import clsx from "clsx";
-import { ArrowUp, Brain, Check, ChevronRight, FileDiff, ListChecks, LoaderCircle, Lock, ShieldAlert, Square, Terminal, X } from "lucide-react";
+import { ArrowUp, Brain, Check, ChevronRight, FileDiff, ImagePlus, ListChecks, LoaderCircle, Lock, ShieldAlert, Square, Terminal, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { Attachment } from "../generated/Attachment";
 import { lineDiff } from "../lib/diff";
 import { core } from "../core";
 import { type Item, type SessionState, toast } from "../lib/store";
@@ -51,7 +52,14 @@ function UserMessage({ it }: { it: Extract<Item, { kind: "user" }> }) {
       <Avatar who={orch ? "orchestrator" : "user"} label={orch ? "◆" : it.author.slice(0, 1).toUpperCase()} />
       <div className="min-w-0 flex-1">
         <Meta name={it.author} at={it.at} />
-        <div className="prose-chat whitespace-pre-wrap">{it.text}</div>
+        {it.text && <div className="prose-chat whitespace-pre-wrap">{it.text}</div>}
+        {it.images && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {it.images.map((im, i) => (
+              <img key={i} src={`data:${im.mime_type};base64,${im.data}`} alt="" className="max-h-40 max-w-60 rounded-lg border border-border object-contain" />
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -307,6 +315,37 @@ export function ChatItems({ session, agentName }: { session: SessionState; agent
   }
 }
 
+export type Controls = {
+  modes: { currentModeId?: string; availableModes?: { id: string; name: string; description?: string }[] } | null;
+  configOptions: ConfigOption[] | null;
+  commands: { name: string; description?: string; input?: { hint?: string } }[] | null;
+};
+type SelectChoice = { value: string; name: string; description?: string };
+type ConfigOption = {
+  id: string;
+  name: string;
+  category?: string;
+  type: "select" | "boolean";
+  currentValue: string | boolean;
+  options?: (SelectChoice | { group: string; name: string; options: SelectChoice[] })[];
+};
+
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024;
+
+function choices(o: ConfigOption): SelectChoice[] {
+  return (o.options ?? []).flatMap((c) => ("options" in c ? c.options : [c]));
+}
+
+async function toAttachment(f: File): Promise<Attachment> {
+  const buf = new Uint8Array(await f.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
+  return { mime_type: f.type || "image/png", data: btoa(bin), name: f.name || null };
+}
+
+const selectClass = "h-7 max-w-[11rem] truncate rounded-md border border-border bg-surface-2 px-1.5 text-[12.5px] text-fg-soft outline-none hover:border-border-strong";
+
 export function Composer({
   onSend,
   disabled,
@@ -314,16 +353,27 @@ export function Composer({
   working,
   onStop,
   autoFocus,
+  controls,
+  onSetMode,
+  onSetConfig,
+  allowImages,
 }: {
-  onSend: (text: string) => Promise<void> | void;
+  onSend: (text: string, images: Attachment[]) => Promise<void> | void;
   disabled?: boolean;
   placeholder: string;
   working?: boolean;
   onStop?: () => void;
   autoFocus?: boolean;
+  controls?: Controls | null;
+  onSetMode?: (id: string) => void;
+  onSetConfig?: (id: string, value: string | boolean) => void;
+  allowImages?: boolean;
 }) {
   const [text, setText] = useState("");
+  const [images, setImages] = useState<Attachment[]>([]);
+  const [slashSel, setSlashSel] = useState(0);
   const ref = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const el = ref.current;
@@ -332,30 +382,132 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
   }, [text]);
 
-  const send = async () => {
+  // Slash commands the agent offers, while typing the command name.
+  const slash = useMemo(() => {
+    const m = /^\/(\S*)$/.exec(text);
+    if (!m || !controls?.commands?.length) return [];
+    return controls.commands.filter((c) => c.name.toLowerCase().startsWith(m[1].toLowerCase())).slice(0, 8);
+  }, [text, controls?.commands]);
+
+  const addFiles = async (files: Iterable<File>) => {
+    const list = [...files].filter((f) => f.type.startsWith("image/"));
+    if (!list.length) return;
+    if (!allowImages) {
+      toast("Images can be attached once the chat has started.", "error");
+      return;
+    }
+    const next = [...images];
+    for (const f of list) {
+      if (next.length >= MAX_IMAGES) {
+        toast(`Up to ${MAX_IMAGES} images per message.`, "error");
+        break;
+      }
+      if (f.size > MAX_IMAGE_BYTES) {
+        toast(`${f.name || "That image"} is over 2.5 MB.`, "error");
+        continue;
+      }
+      next.push(await toAttachment(f));
+    }
+    setImages(next);
+  };
+
+  const send = async (steer = false) => {
     const t = text.trim();
-    if (!t || disabled) return;
+    if ((!t && !images.length) || disabled) return;
+    const imgs = images;
     setText("");
+    setImages([]);
     try {
-      await onSend(t);
+      // Steer: stop the current turn, then send (the device keeps the order).
+      if (steer && onStop) onStop();
+      await onSend(t, imgs);
     } catch (e) {
       setText(t);
+      setImages(imgs);
       toast(e instanceof Error ? e.message : String(e), "error");
     }
   };
 
+  const pickSlash = (name: string) => {
+    setText(`/${name} `);
+    setSlashSel(0);
+    ref.current?.focus();
+  };
+
+  const modes = controls?.modes?.availableModes ?? [];
+  const selects = (controls?.configOptions ?? []).filter((o) => o.type === "select" && choices(o).length > 1);
+  const hasText = !!text.trim() || images.length > 0;
+
   return (
-    <div className="rounded-2xl border border-border bg-surface p-2 shadow-card focus-within:border-border-strong">
+    <div className="relative rounded-2xl border border-border bg-surface p-2 shadow-card focus-within:border-border-strong">
+      {slash.length > 0 && (
+        <ul className="absolute inset-x-2 bottom-full mb-2 overflow-hidden rounded-xl border border-border bg-surface p-1 shadow-card" role="listbox" aria-label="Commands">
+          {slash.map((c, i) => (
+            <li key={c.name}>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  pickSlash(c.name);
+                }}
+                className={clsx("flex w-full items-baseline gap-3 rounded-lg px-3 py-2 text-left", i === slashSel ? "bg-surface-3" : "hover:bg-surface-2")}
+              >
+                <code className="shrink-0 text-[13.5px] text-fg">/{c.name}</code>
+                <span className="truncate text-[13px] text-muted">{c.description}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {images.length > 0 && (
+        <div className="flex flex-wrap gap-2 px-2 pt-1.5">
+          {images.map((im, i) => (
+            <div key={i} className="relative">
+              <img src={`data:${im.mime_type};base64,${im.data}`} alt={im.name ?? "attachment"} className="size-16 rounded-lg border border-border object-cover" />
+              <button
+                type="button"
+                onClick={() => setImages(images.filter((_, j) => j !== i))}
+                className="absolute -right-1.5 -top-1.5 grid size-5 place-items-center rounded-full border border-border bg-surface text-muted hover:text-fg"
+                aria-label="Remove image"
+              >
+                <X className="size-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <textarea
         ref={ref}
         value={text}
         disabled={disabled}
         autoFocus={autoFocus}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          setSlashSel(0);
+        }}
+        onPaste={(e) => {
+          const files = [...e.clipboardData.files];
+          if (files.some((f) => f.type.startsWith("image/"))) {
+            e.preventDefault();
+            void addFiles(files);
+          }
+        }}
         onKeyDown={(e) => {
+          if (slash.length) {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setSlashSel((i) => (e.key === "ArrowDown" ? Math.min(i + 1, slash.length - 1) : Math.max(i - 1, 0)));
+              return;
+            }
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+              e.preventDefault();
+              pickSlash(slash[slashSel].name);
+              return;
+            }
+          }
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            void send();
+            void send(e.altKey);
           }
         }}
         rows={1}
@@ -363,17 +515,49 @@ export function Composer({
         className="block w-full resize-none bg-transparent px-2.5 py-2 text-[15.5px] leading-[1.6] text-fg outline-none placeholder:text-muted disabled:cursor-not-allowed"
       />
       <div className="flex items-center gap-2 px-1 pt-1">
-        <span className="flex items-center gap-1.5 text-[12px] text-muted">
-          <Lock className="size-3.5" /> End-to-end encrypted
-        </span>
+        {allowImages && (
+          <>
+            <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files).then(() => (e.target.value = ""))} />
+            <Button size="sm" variant="ghost" className="size-8 px-0" onClick={() => file.current?.click()} disabled={disabled} title="Attach images (or paste them)" aria-label="Attach images">
+              <ImagePlus className="size-4" />
+            </Button>
+          </>
+        )}
+        {modes.length > 1 && onSetMode && (
+          <select className={selectClass} value={controls?.modes?.currentModeId ?? ""} onChange={(e) => onSetMode(e.target.value)} title="Agent mode" aria-label="Agent mode">
+            {modes.map((m) => (
+              <option key={m.id} value={m.id} title={m.description}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        )}
+        {onSetConfig &&
+          selects.map((o) => (
+            <select key={o.id} className={selectClass} value={String(o.currentValue)} onChange={(e) => onSetConfig(o.id, e.target.value)} title={o.name} aria-label={o.name}>
+              {choices(o).map((c) => (
+                <option key={c.value} value={c.value} title={c.description}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          ))}
+        {!modes.length && !selects.length && (
+          <span className="flex items-center gap-1.5 text-[12px] text-muted">
+            <Lock className="size-3.5" /> End-to-end encrypted
+          </span>
+        )}
         <span className="flex-1" />
-        <span className="hidden text-[12px] text-muted sm:inline">Enter to send · Shift+Enter for a new line</span>
-        {working && onStop ? (
+        <span className={clsx("hidden text-[12px] text-muted", modes.length || selects.length ? "2xl:inline" : "md:inline")}>
+          {working ? (hasText ? "Enter: send after this turn · Alt+Enter: stop and send" : "The agent is working") : "Enter to send · Shift+Enter for a new line"}
+        </span>
+        {working && onStop && (
           <Button size="sm" onClick={onStop} aria-label="Stop" className="size-8 px-0" title="Stop">
             <Square className="size-3.5 fill-current" />
           </Button>
-        ) : (
-          <Button variant="primary" size="sm" onClick={() => void send()} disabled={disabled || !text.trim()} aria-label="Send" className="size-8 px-0">
+        )}
+        {(!working || hasText) && (
+          <Button variant="primary" size="sm" onClick={() => void send()} disabled={disabled || !hasText} aria-label="Send" className="size-8 px-0" title={working ? "Send after this turn" : "Send"}>
             <ArrowUp className="size-4" strokeWidth={2.4} />
           </Button>
         )}

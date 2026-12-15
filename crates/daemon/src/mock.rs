@@ -213,6 +213,8 @@ pub async fn main() {
     let next = Arc::new(AtomicU64::new(0));
     // Several sessions can share this process (ACP allows it; voleryd does it).
     let mut sessions: HashMap<String, (Arc<AtomicBool>, Option<Value>)> = HashMap::new();
+    // Per session: (mode, model), to show that controls reach the agent.
+    let mut settings: HashMap<String, (String, String)> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
 
     while let Ok(Some(line)) = lines.next_line().await {
@@ -230,7 +232,7 @@ pub async fn main() {
         match method.as_str() {
             "initialize" => {
                 send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}},
+                    "protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}, "promptCapabilities": {"image": true}},
                     "agentInfo": {"name": "mock", "title": "Mock agent", "version": env!("CARGO_PKG_VERSION")}, "authMethods": []
                 }})).await;
             }
@@ -244,12 +246,43 @@ pub async fn main() {
                     None => format!("mock-{}", next.fetch_add(1, Ordering::Relaxed)),
                 };
                 sessions.insert(sid.clone(), (Arc::new(AtomicBool::new(false)), fleet));
-                let result = if method == "session/new" { json!({"sessionId": sid}) } else { json!({}) };
-                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": result})).await
+                let (mode, model) = settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into())).clone();
+                let mut result = json!({"modes": mock_modes(&mode), "configOptions": mock_options(&model)});
+                if method == "session/new" {
+                    result["sessionId"] = json!(sid);
+                }
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": result})).await;
+                update(&out, &sid, json!({"sessionUpdate": "available_commands_update", "availableCommands": [
+                    {"name": "status", "description": "Summarise what's running on this machine"},
+                    {"name": "review", "description": "Review the current changes", "input": {"hint": "what to focus on"}}
+                ]})).await;
+            }
+            "session/set_mode" => {
+                let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let mode = msg.pointer("/params/modeId").and_then(Value::as_str).unwrap_or("default").to_owned();
+                settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into())).0 = mode.clone();
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await;
+                update(&out, &sid, json!({"sessionUpdate": "current_mode_update", "currentModeId": mode})).await;
+            }
+            "session/set_config_option" => {
+                let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let value = msg.pointer("/params/value").and_then(Value::as_str).unwrap_or("mock-small").to_owned();
+                let s = settings.entry(sid).or_insert_with(|| ("default".into(), "mock-small".into()));
+                s.1 = value.clone();
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": mock_options(&value)}})).await;
             }
             "session/prompt" => {
-                let text = msg.pointer("/params/prompt/0/text").and_then(Value::as_str).unwrap_or("").to_owned();
+                let mut text = msg.pointer("/params/prompt/0/text").and_then(Value::as_str).unwrap_or("").to_owned();
                 let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let images = msg.pointer("/params/prompt").and_then(Value::as_array).map_or(0, |a| a.iter().filter(|b| b.get("type").and_then(Value::as_str) == Some("image")).count());
+                if images > 0 {
+                    text.push_str(&format!(" [{images} image(s) attached]"));
+                }
+                if let Some((mode, model)) = settings.get(&sid)
+                    && (mode != "default" || model != "mock-small")
+                {
+                    text.push_str(&format!(" [mode: {mode}, model: {model}]"));
+                }
                 let (cancelled, fleet) = sessions.entry(sid.clone()).or_insert_with(|| (Arc::new(AtomicBool::new(false)), None)).clone();
                 cancelled.store(false, Ordering::Relaxed);
                 let (out, waiters, next) = (out.clone(), waiters.clone(), next.clone());
@@ -278,4 +311,18 @@ pub async fn main() {
             _ => {}
         }
     }
+}
+
+fn mock_modes(current: &str) -> Value {
+    json!({"currentModeId": current, "availableModes": [
+        {"id": "default", "name": "Default", "description": "Ask before risky actions"},
+        {"id": "plan", "name": "Plan", "description": "Describe what you'd do, change nothing"}
+    ]})
+}
+
+fn mock_options(model: &str) -> Value {
+    json!([{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model, "options": [
+        {"value": "mock-small", "name": "Mock Small"},
+        {"value": "mock-large", "name": "Mock Large", "description": "Slower, smarter (pretend)"}
+    ]}])
 }

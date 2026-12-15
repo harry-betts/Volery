@@ -244,7 +244,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
 
     // ---- read-only tool is auto-approved by default policy (no approval noise) ----
     let before = b.log.len();
-    b.say(sid, Payload::Prompt { text: "check the disk".into() }).await;
+    b.say(sid, Payload::Prompt { text: "check the disk".into(), images: vec![] }).await;
     b.until(20, is_turn_end(sid)).await;
     assert!(
         !b.log[before..].iter().any(|(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })),
@@ -253,13 +253,13 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     assert!(b.text_of(sid).contains("You said: \"check the disk\""));
 
     // ---- "allow for this session" covers that exact command only ----------
-    b.say(sid, Payload::Prompt { text: "run it once more".into() }).await;
+    b.say(sid, Payload::Prompt { text: "run it once more".into(), images: vec![] }).await;
     let (_, _, req) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })).await;
     let Payload::PermissionRequest { request_id, .. } = req else { unreachable!() };
     b.say(sid, Payload::PermissionResponse { request_id, decision: Decision::Allow, scope: Scope::Session }).await;
     b.until(20, is_turn_end(sid)).await;
     let before = b.log.len();
-    b.say(sid, Payload::Prompt { text: "and run that again".into() }).await;
+    b.say(sid, Payload::Prompt { text: "and run that again".into(), images: vec![] }).await;
     b.until(20, is_turn_end(sid)).await;
     assert!(
         !b.log[before..].iter().any(|(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })),
@@ -270,7 +270,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let policy = DevicePolicy { auto_allow_kinds: vec![], default_permission: PermissionDefault::Deny, ..Default::default() };
     b.set_policy(nas, policy).await;
     b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission == PermissionDefault::Deny)).await;
-    b.say(sid, Payload::Prompt { text: "run it again".into() }).await;
+    b.say(sid, Payload::Prompt { text: "run it again".into(), images: vec![] }).await;
     let (_, _, r) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionResolved { .. } )).await;
     assert!(matches!(&r, Payload::PermissionResolved { decision: Decision::Deny, .. }), "{r:?}");
     b.until(20, is_turn_end(sid)).await;
@@ -280,7 +280,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission != PermissionDefault::Deny)).await;
     drop(nas_proc);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    b.say(sid, Payload::Prompt { text: "are you still there".into() }).await;
+    b.say(sid, Payload::Prompt { text: "are you still there".into(), images: vec![] }).await;
     let _nas_proc = run_device(&nas_home);
     b.until(30, is_turn_end(sid)).await;
     assert!(b.text_of(sid).contains("You said: \"are you still there\""), "same agent session continued: {}", b.text_of(sid));
@@ -296,6 +296,26 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let pid = std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap();
     let kids = std::process::Command::new("pgrep").args(["-P", pid.trim(), "-f", "mock-agent"]).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&kids.stdout).lines().count(), 1, "both chats use one agent process");
+
+    // ---- agent controls: modes, model, slash commands, images -------------
+    // Sent when the session started (already in the log by now).
+    let ctl = b.log.iter().rev().find(|(s, _, p)| *s == Some(sid2) && matches!(p, Payload::SessionControls { commands: Some(_), .. })).map(|x| x.2.clone()).expect("controls record");
+    match ctl {
+        Payload::SessionControls { modes: Some(m), config_options: Some(o), commands: Some(c) } => {
+            assert_eq!(m["currentModeId"], "default");
+            assert_eq!(o[0]["id"], "model");
+            assert!(c.to_string().contains("review"));
+        }
+        p => panic!("{p:?}"),
+    }
+    b.say(sid2, Payload::SetMode { mode_id: "plan".into() }).await;
+    b.say(sid2, Payload::SetConfigOption { config_id: "model".into(), value: serde_json::json!("mock-large") }).await;
+    b.until(10, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::SessionControls { config_options: Some(o), modes: Some(m), .. } if o[0]["currentValue"] == "mock-large" && m["currentModeId"] == "plan")).await;
+    let png = volery_protocol::payload::Attachment { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), name: Some("x.png".into()) };
+    b.say(sid2, Payload::Prompt { text: "what is in this picture".into(), images: vec![png] }).await;
+    b.until(20, is_turn_end(sid2)).await;
+    let t = b.text_of(sid2);
+    assert!(t.contains("[1 image(s) attached]") && t.contains("[mode: plan, model: mock-large]"), "{t}");
 
     // ---- paging the stored history --------------------------------------
     match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use volery_protocol::{
     Payload,
-    payload::{FileDiff, PlanEntry},
+    payload::{Attachment, FileDiff, PlanEntry},
 };
 
 use crate::{
@@ -44,7 +44,9 @@ pub enum SessEvent {
 
 /// Commands to a running session.
 pub enum Cmd {
-    Prompt(String),
+    Prompt(String, Vec<Attachment>),
+    SetMode(String),
+    SetConfig(String, Value),
     Cancel,
     Close,
     Permission { ask_id: String, allow: bool },
@@ -226,6 +228,63 @@ impl Compactor {
     }
 }
 
+/// The agent's modes, config options and slash commands, kept current from
+/// the session start reply and `session/update`s; sent as a record on change.
+#[derive(Default)]
+struct Controls {
+    modes: Option<Value>,
+    config_options: Option<Value>,
+    commands: Option<Value>,
+}
+
+impl Controls {
+    fn payload(&self) -> Option<Payload> {
+        (self.modes.is_some() || self.config_options.is_some() || self.commands.is_some()).then(|| Payload::SessionControls {
+            modes: self.modes.clone(),
+            config_options: self.config_options.clone(),
+            commands: self.commands.clone(),
+        })
+    }
+
+    /// True if `u` changed the controls.
+    fn on_update(&mut self, u: &Value) -> bool {
+        match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("current_mode_update") => {
+                let id = u.get("currentModeId").cloned().unwrap_or(Value::Null);
+                match self.modes.as_mut().and_then(Value::as_object_mut) {
+                    Some(m) => {
+                        m.insert("currentModeId".into(), id);
+                    }
+                    None => self.modes = Some(serde_json::json!({ "currentModeId": id, "availableModes": [] })),
+                }
+                true
+            }
+            Some("config_option_update") => {
+                self.config_options = u.get("configOptions").cloned();
+                true
+            }
+            Some("available_commands_update") => {
+                self.commands = u.get("availableCommands").cloned();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Records a value we set when the agent didn't echo its options back.
+    fn set_value(&mut self, id: &str, value: &Value) {
+        if let Some(opts) = self.config_options.as_mut().and_then(Value::as_array_mut) {
+            for o in opts {
+                if o.get("id").and_then(Value::as_str) == Some(id)
+                    && let Some(obj) = o.as_object_mut()
+                {
+                    obj.insert("currentValue".into(), value.clone());
+                }
+            }
+        }
+    }
+}
+
 /// How to (re)start a session's agent.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StartSpec {
@@ -303,13 +362,19 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         }
     };
     let started = match &start.resume {
-        Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id, aev_tx).await.map(|n| (SessionId::new(id.as_str()), n)),
+        Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id, aev_tx).await,
         None => agent.start_session(&start.cwd, start.mcp.clone(), aev_tx).await,
     };
+    let mut controls = Controls::default();
     let acp_sid = match started {
-        Ok((s, name)) => {
-            let _ = ev.send(SessEvent::Started { agent_name: name, acp_session: s.to_string() });
-            s
+        Ok(st) => {
+            let _ = ev.send(SessEvent::Started { agent_name: st.name, acp_session: st.id.to_string() });
+            controls.modes = st.modes;
+            controls.config_options = st.config_options;
+            if let Some(p) = controls.payload() {
+                let _ = ev.send(SessEvent::Record { payload: p });
+            }
+            st.id
         }
         Err(e) => {
             let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't resume after a restart: {e}") } } else { SessEvent::Failed { error: e } });
@@ -319,7 +384,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     };
 
     let (turn_tx, mut turn_rx) = mpsc::unbounded_channel::<Result<String, String>>();
-    let mut queue: std::collections::VecDeque<String> = start.prompt.into_iter().collect();
+    let mut queue: std::collections::VecDeque<(String, Vec<Attachment>)> = start.prompt.map(|p| (p, vec![])).into_iter().collect();
     let mut busy = false;
     let mut buf: Vec<Value> = vec![];
     let mut buf_bytes = 0usize;
@@ -342,17 +407,36 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     };
 
     loop {
-        if !busy && let Some(text) = queue.pop_front() {
+        if !busy && let Some((text, images)) = queue.pop_front() {
             busy = true;
             stopped = false;
             let (agent, sid, tx) = (agent.clone(), acp_sid.clone(), turn_tx.clone());
             tokio::spawn(async move {
-                let _ = tx.send(agent.prompt(&sid, &text).await);
+                let _ = tx.send(agent.prompt(&sid, &text, &images).await);
             });
         }
         tokio::select! {
             c = cmd_rx.recv() => match c {
-                Some(Cmd::Prompt(t)) => queue.push_back(t),
+                Some(Cmd::Prompt(t, images)) => queue.push_back((t, images)),
+                Some(Cmd::SetMode(mode)) => match agent.set_mode(&acp_sid, &mode).await {
+                    Ok(()) => {
+                        if let Some(m) = controls.modes.as_mut().and_then(Value::as_object_mut) {
+                            m.insert("currentModeId".into(), Value::String(mode));
+                        }
+                        if let Some(p) = controls.payload() { records(vec![p]); }
+                    }
+                    Err(e) => records(vec![Payload::Error { message: format!("couldn't switch mode: {e}") }]),
+                },
+                Some(Cmd::SetConfig(id, value)) => match agent.set_config_option(&acp_sid, &id, &value).await {
+                    Ok(updated) => {
+                        match updated {
+                            Some(opts) => controls.config_options = Some(opts),
+                            None => controls.set_value(&id, &value),
+                        }
+                        if let Some(p) = controls.payload() { records(vec![p]); }
+                    }
+                    Err(e) => records(vec![Payload::Error { message: format!("couldn't change {id}: {e}") }]),
+                },
                 Some(Cmd::Cancel) => { queue.clear(); stopped = true; let _ = agent.cancel(&acp_sid).await; }
                 Some(Cmd::Permission { ask_id, allow }) => {
                     if let Some((req, reply)) = asks.remove(&ask_id) {
@@ -374,6 +458,11 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             },
             a = aev_rx.recv() => match a {
                 Some(AgentEvent::Update(u)) => {
+                    if controls.on_update(&u)
+                        && let Some(p) = controls.payload()
+                    {
+                        records(vec![p]);
+                    }
                     let rs = compactor.on_update(&u);
                     buf_bytes += u.to_string().len();
                     buf.push(u);

@@ -657,14 +657,17 @@ impl Daemon {
     async fn on_session_payload(&mut self, sid: Id, role: Role, from: Id, payload: Payload) {
         let sh = hex(&sid);
         match payload {
-            Payload::Prompt { text } => {
+            Payload::Prompt { text, images } => {
                 if let Some(l) = self.sessions.get_mut(&sid) {
                     l.state = "working";
                 }
-                self.to_sessiond(ToSessiond::Prompt { sid: sh, text });
+                self.to_sessiond(ToSessiond::Prompt { sid: sh, text, images });
                 self.publish_sessions().await;
             }
             Payload::Cancel => self.to_sessiond(ToSessiond::Cancel { sid: sh }),
+            // Agent controls: from a person's browser only.
+            Payload::SetMode { mode_id } if role == Role::Client => self.to_sessiond(ToSessiond::SetMode { sid: sh, mode_id }),
+            Payload::SetConfigOption { config_id, value } if role == Role::Client => self.to_sessiond(ToSessiond::SetConfig { sid: sh, config_id, value }),
             Payload::SessionClose => self.to_sessiond(ToSessiond::Close { sid: sh }),
             Payload::PermissionResponse { request_id, decision, scope } => {
                 // Only a person's browser can approve. Never the orchestrator.

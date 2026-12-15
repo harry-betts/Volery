@@ -171,7 +171,7 @@ async fn full_flow() {
     drop(dev_conn);
     drop(dev_rx);
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let later = Payload::Prompt { text: "while you were away".into() };
+    let later = Payload::Prompt { text: "while you were away".into(), images: vec![] };
     client.request(Request::Send { env: c_sess.seal(&acct.identity, &later).unwrap() }).await.unwrap();
     let (dev_conn, mut dev_rx) = Connection::connect(&server).await.unwrap();
     dev_conn.authenticate(account_id, &device).await.unwrap();
@@ -286,9 +286,9 @@ async fn rate_limits_and_quota() {
     c.authenticate(acct.keyring.account, &acct.identity).await.unwrap();
     let sid = volery_core::new_id().unwrap();
     let mut sess = Session::create(acct.keyring.account, sid, Recipients::clients()).unwrap();
-    let open = Payload::Prompt { text: "x".into() };
+    let open = Payload::Prompt { text: "x".into(), images: vec![] };
     c.request(Request::Send { env: sess.seal_open(&acct.identity, &open, &targets(&acct.roster, &[]).unwrap()).unwrap() }).await.unwrap();
-    let big = Payload::Prompt { text: "y".repeat(20 * 1024) };
+    let big = Payload::Prompt { text: "y".repeat(20 * 1024), images: vec![] };
     let mut refused = None;
     for i in 0..10 {
         if let Err(e) = c.request(Request::Send { env: sess.seal(&acct.identity, &big).unwrap() }).await {
@@ -312,7 +312,7 @@ async fn retention() {
     c.authenticate(acct.keyring.account, &acct.identity).await.unwrap();
     let sid = volery_core::new_id().unwrap();
     let mut sess = Session::create(acct.keyring.account, sid, Recipients::clients()).unwrap();
-    c.request(Request::Send { env: sess.seal_open(&acct.identity, &Payload::Prompt { text: "x".into() }, &targets(&acct.roster, &[]).unwrap()).unwrap() }).await.unwrap();
+    c.request(Request::Send { env: sess.seal_open(&acct.identity, &Payload::Prompt { text: "x".into(), images: vec![] }, &targets(&acct.roster, &[]).unwrap()).unwrap() }).await.unwrap();
 
     assert!(matches!(c.request(Request::GetSettings).await.unwrap(), Response::Settings { retention_days: 0 }));
     let later = volery_core::now_ms() + 2 * 86_400_000;

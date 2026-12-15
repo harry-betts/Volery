@@ -30,6 +30,34 @@ pub enum Payload {
     Prompt {
         /// Message text.
         text: String,
+        /// Images pasted or attached with the message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<Attachment>>", optional)]
+        images: Vec<Attachment>,
+    },
+    /// Record: the agent's controls as they are now, sent when they change:
+    /// ACP modes (`SessionModeState`), config options (model, effort, …) and
+    /// slash commands, passed through as the agent describes them.
+    SessionControls {
+        /// `{ currentModeId, availableModes: [{ id, name, description? }] }`.
+        modes: Option<serde_json::Value>,
+        /// ACP `SessionConfigOption`s.
+        config_options: Option<serde_json::Value>,
+        /// ACP `AvailableCommand`s (`{ name, description, input? }`).
+        commands: Option<serde_json::Value>,
+    },
+    /// Browser → device: switch the agent's mode (ACP `session/set_mode`).
+    SetMode {
+        /// Mode id from `SessionControls.modes`.
+        mode_id: String,
+    },
+    /// Browser → device: change a config option such as the model
+    /// (ACP `session/set_config_option`).
+    SetConfigOption {
+        /// Option id.
+        config_id: String,
+        /// New value: a select value id (string) or a boolean.
+        value: serde_json::Value,
     },
     /// Live (unstored) agent output: ACP `session/update` bodies, batched
     /// (≤ 250 ms per envelope) and passed through verbatim. Superseded by records.
@@ -196,6 +224,19 @@ pub struct FileDiff {
     pub old_text: Option<String>,
     /// New text.
     pub new_text: String,
+}
+
+/// An image sent with a prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct Attachment {
+    /// MIME type, e.g. `image/png`.
+    pub mime_type: String,
+    /// Base64 data.
+    pub data: String,
+    /// File name, if any.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// One plan entry.

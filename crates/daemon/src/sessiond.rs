@@ -25,7 +25,14 @@ pub enum ToSessiond {
     /// Replays unacknowledged events, then reports running sessions.
     Hello,
     Start { sid: String, start: StartSpec },
-    Prompt { sid: String, text: String },
+    Prompt {
+        sid: String,
+        text: String,
+        #[serde(default)]
+        images: Vec<volery_protocol::payload::Attachment>,
+    },
+    SetMode { sid: String, mode_id: String },
+    SetConfig { sid: String, config_id: String, value: serde_json::Value },
     Cancel { sid: String },
     Close { sid: String },
     Permission { sid: String, ask_id: String, allow: bool },
@@ -212,7 +219,9 @@ async fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                     start_session(&shared, sid, start, &mut me);
                 }
             }
-            ToSessiond::Prompt { sid, text } => send(&me, &sid, Cmd::Prompt(text)),
+            ToSessiond::Prompt { sid, text, images } => send(&me, &sid, Cmd::Prompt(text, images)),
+            ToSessiond::SetMode { sid, mode_id } => send(&me, &sid, Cmd::SetMode(mode_id)),
+            ToSessiond::SetConfig { sid, config_id, value } => send(&me, &sid, Cmd::SetConfig(config_id, value)),
             ToSessiond::Cancel { sid } => send(&me, &sid, Cmd::Cancel),
             ToSessiond::Close { sid } => send(&me, &sid, Cmd::Close),
             ToSessiond::Permission { sid, ask_id, allow } => {

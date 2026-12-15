@@ -253,8 +253,13 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             working={session.status === "working"}
             onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
             placeholder={ended ? "This chat has ended. Start a new one." : `Message ${name} on ${deviceName}…`}
-            onSend={async (text) => {
-              await core.sendInSession(session.id, { type: "prompt", text });
+            controls={session.controls}
+            allowImages
+            onSetMode={(mode_id) => void core.sendInSession(session.id, { type: "set_mode", mode_id }).catch((e) => toast(String(e), "error"))}
+            onSetConfig={(config_id, value) => void core.sendInSession(session.id, { type: "set_config_option", config_id, value }).catch((e) => toast(String(e), "error"))}
+            onSend={async (text, images) => {
+              // Omit `images` when empty: an `undefined` field isn't "missing" to the core.
+              await core.sendInSession(session.id, images.length ? { type: "prompt", text, images } : { type: "prompt", text });
             }}
           />
         </div>

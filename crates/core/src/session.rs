@@ -334,7 +334,7 @@ mod tests {
         let me = &w.a.identity;
         let sid = crate::new_id().unwrap();
         let mut client = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
-        let env = client.seal_open(me, &Payload::Prompt { text: "x".into() }, &targets(&w.roster, &[w.dev.id]).unwrap()).unwrap();
+        let env = client.seal_open(me, &Payload::Prompt { text: "x".into(), images: vec![] }, &targets(&w.roster, &[w.dev.id]).unwrap()).unwrap();
         let dev_unwrap = Unwrapper::Endpoint(w.dev.id, &w.dev.kem);
         let (mut device, _) = Session::join(&env, &dev_unwrap, &w.roster, Recipients::clients()).unwrap();
 
@@ -343,7 +343,7 @@ mod tests {
         let fake = s2.seal(&stranger, &Payload::Cancel).unwrap();
         assert!(device.receive(&fake, &dev_unwrap, &w.roster).is_err());
 
-        let mut m = client.seal(me, &Payload::Prompt { text: "y".into() }).unwrap();
+        let mut m = client.seal(me, &Payload::Prompt { text: "y".into(), images: vec![] }).unwrap();
         m.header.ts += 1;
         assert!(device.receive(&m, &dev_unwrap, &w.roster).is_err(), "tampered header accepted");
     }
@@ -366,7 +366,7 @@ mod tests {
         let w = world();
         let sid = crate::new_id().unwrap();
         let mut device = Session::create(w.a.keyring.account, sid, Recipients::clients()).unwrap();
-        let open = device.seal_open(&w.dev, &Payload::Prompt { text: "x".into() }, &targets(&w.roster, &[]).unwrap()).unwrap();
+        let open = device.seal_open(&w.dev, &Payload::Prompt { text: "x".into(), images: vec![] }, &targets(&w.roster, &[]).unwrap()).unwrap();
         let rec = device.seal(&w.dev, &Payload::AgentMessage { text: "before removal".into() }).unwrap();
         let live = device.seal_live(&w.dev, &Payload::Cancel).unwrap();
         let mut removed = w.roster.clone();
