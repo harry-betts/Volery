@@ -544,8 +544,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             c = cmd_rx.recv() => match c {
                 Some(Cmd::Close) | None => break None,
                 Some(Cmd::Cancel) => {
-                    first_prompt = None;
+                    let had = early.len();
                     early.retain(|c| !matches!(c, Cmd::Prompt(..)));
+                    // Stopped before its turn ran: that turn is over (voleryd and
+                    // sessiond would otherwise think the session works forever).
+                    if first_prompt.take().is_some() || early.len() < had {
+                        let _ = ev.send(SessEvent::TurnEnd { stop: "cancelled".into(), queued: 0 });
+                    }
                 }
                 Some(c) => early.push_back(c),
             },
@@ -641,7 +646,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                     });
                 }
                 Some(Cmd::Cancel) => {
+                    // Prompts waiting for a settings change, with no turn running:
+                    // no turn will end on its own, so end theirs here.
+                    let waiting = !busy && !queue.is_empty();
                     queue.clear();
+                    if waiting {
+                        let _ = ev.send(SessEvent::TurnEnd { stop: "cancelled".into(), queued: 0 });
+                    }
                     stopped = true;
                     let _ = agent.cancel(&acp_sid).await;
                     // ACP: after session/cancel, every open question is answered "cancelled".

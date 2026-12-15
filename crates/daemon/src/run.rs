@@ -85,6 +85,9 @@ pub(crate) struct Live {
     controls_seen: bool,
     /// Its workspace is still being created (the agent hasn't started).
     preparing: bool,
+    /// Commands that arrived while preparing (a first message with images,
+    /// settings, Stop): sent right after the agent's start.
+    held: Vec<ToSessiond>,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -482,6 +485,7 @@ impl Daemon {
                     login_for: None,
                     controls_seen: true,
                     preparing: false,
+                    held: vec![],
                 },
             );
         }
@@ -614,14 +618,38 @@ impl Daemon {
     async fn adopt_chain(&mut self, chain: Vec<SignedRoster>) {
         match SignedRoster::verify_chain(&chain, Some(&fpr_of(&self.state))) {
             Ok(r) if r.version >= self.roster.version => {
-                self.roster = r;
+                // It must extend the roster we hold: a fork (signed by an admin
+                // since removed) could bring back that admin and the old account key.
+                let mark = self.chain.last().map(|s| (self.roster.version, s.digest()));
+                if let Err(e) = volery_core::account::check_chain_extends(&chain, mark) {
+                    tracing::error!("server offered a roster that doesn't extend ours; keeping ours ({e})");
+                    return;
+                }
+                let old = std::mem::replace(&mut self.roster, r);
                 self.chain = chain;
                 let _ = self.paths.save_roster_chain(&self.chain);
-                self.check_revoked().await;
+                self.roster_changed(&old).await;
             }
             Ok(_) => tracing::warn!("server offered an older roster; keeping ours"),
             Err(e) => tracing::error!("server offered an invalid roster chain: {e}"),
         }
+    }
+
+    /// After adopting a newer roster: stop if this device was removed, and
+    /// if the account key rotated (a browser was removed), move every open
+    /// session to a fresh epoch key the removed browser can't read.
+    async fn roster_changed(&mut self, old: &Roster) {
+        self.check_revoked().await;
+        if old.akk_pk == self.roster.akk_pk {
+            return;
+        }
+        tracing::info!("the account key changed; re-keying open sessions");
+        let sids: Vec<Id> = self.sessions.keys().copied().collect();
+        for sid in sids {
+            self.rotate(&sid).await;
+        }
+        self.publish_status().await;
+        self.publish_sessions().await;
     }
 
     async fn check_revoked(&self) {
@@ -635,13 +663,14 @@ impl Daemon {
     /// its agents any more, so end every session (nothing is resumed later),
     /// forget the keys and exit.
     async fn leave(&self, code: i32) -> ! {
-        match self.sessiond.as_ref().filter(|s| s.is_open()) {
+        let stopped = match self.sessiond.as_ref().filter(|s| s.is_open()) {
             Some(sd) => sd.shutdown().await,
             None => sessiond::shutdown_running().await,
+        };
+        if !stopped {
+            tracing::error!("the session supervisor didn't stop; its agents may still be running (see sessiond.pid in {})", self.paths.dir.display());
         }
-        for f in ["identity.cbor", "state.json", "sessions.json"] {
-            let _ = std::fs::remove_file(self.paths.dir.join(f));
-        }
+        self.paths.forget_account();
         std::process::exit(code);
     }
 
@@ -656,7 +685,8 @@ impl Daemon {
         if !resend.is_empty() {
             tracing::info!(count = resend.len(), "re-sending commands to the session supervisor");
         }
-        self.known_at_hello = self.sessions.keys().copied().collect();
+        // Not those still preparing a workspace: sessiond hasn't heard of them yet.
+        self.known_at_hello = self.sessions.iter().filter(|(_, l)| !l.preparing).map(|(id, _)| *id).collect();
         let (tx, mut rx) = mpsc::unbounded_channel();
         match sessiond::Client::connect(tx, resend.clone()).await {
             Ok(c) => {
@@ -756,10 +786,10 @@ impl Daemon {
                 let prev = self.chain.last().cloned();
                 match prev.map(|p| roster.verify_successor(&p, &self.roster)) {
                     Some(Ok(r)) => {
-                        self.roster = r;
+                        let old = std::mem::replace(&mut self.roster, r);
                         self.chain.push(roster);
                         let _ = self.paths.save_roster_chain(&self.chain);
-                        self.check_revoked().await;
+                        self.roster_changed(&old).await;
                     }
                     _ => {
                         if let Some(c) = &self.conn
@@ -858,7 +888,7 @@ impl Daemon {
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
         self.sessions.insert(
             sid,
-            Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false, preparing: false },
+            Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false, preparing: false, held: vec![] },
         );
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, .. } = payload else {
@@ -1017,7 +1047,17 @@ impl Daemon {
         // An empty first prompt (the browser sends a first message with images
         // as a follow-up prompt) starts the agent without a turn.
         let prompt = if terminal || prompt.is_empty() { None } else { Some(prompt) };
+        let held = self.sessions.get_mut(&sid).map(|l| std::mem::take(&mut l.held)).unwrap_or_default();
+        if prompt.is_none()
+            && !held.iter().any(|m| matches!(m, ToSessiond::Prompt { .. }))
+            && let Some(l) = self.sessions.get_mut(&sid)
+        {
+            l.state = "idle"; // no turn to run yet
+        }
         sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start, probe: false } });
+        for m in held {
+            sd.send(m);
+        }
         self.persist_sessions();
         self.publish_sessions().await;
     }
@@ -1030,6 +1070,15 @@ impl Daemon {
         self.fleet_tokens.retain(|_, s| *s != sid);
         self.persist_sessions();
         self.publish_sessions().await;
+    }
+
+    /// A command for one session's agent. While its workspace is still being
+    /// created sessiond doesn't know the session: the command waits for the start.
+    fn send_to_session(&mut self, sid: &Id, m: ToSessiond) {
+        match self.sessions.get_mut(sid).filter(|l| l.preparing) {
+            Some(l) => l.held.push(m),
+            None => self.send_sessiond(m),
+        }
     }
 
     fn send_sessiond(&mut self, m: ToSessiond) {
@@ -1051,10 +1100,10 @@ impl Daemon {
                 if let Some(l) = self.sessions.get_mut(&sid) {
                     l.state = "working";
                 }
-                self.send_sessiond(ToSessiond::Prompt { sid: sh, text, images });
+                self.send_to_session(&sid, ToSessiond::Prompt { sid: sh, text, images });
                 self.publish_sessions().await;
             }
-            Payload::Cancel => self.send_sessiond(ToSessiond::Cancel { sid: sh }),
+            Payload::Cancel => self.send_to_session(&sid, ToSessiond::Cancel { sid: sh }),
             Payload::TerminalInput { data } if role == Role::Client => {
                 use base64::Engine;
                 if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data) {
@@ -1063,8 +1112,8 @@ impl Daemon {
             }
             Payload::TerminalResize { cols, rows } if role == Role::Client => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
             // Agent controls: from a person's browser only.
-            Payload::SetMode { mode_id } if role == Role::Client => self.send_sessiond(ToSessiond::SetMode { sid: sh, mode_id }),
-            Payload::SetConfigOption { config_id, value } if role == Role::Client => self.send_sessiond(ToSessiond::SetConfig { sid: sh, config_id, value }),
+            Payload::SetMode { mode_id } if role == Role::Client => self.send_to_session(&sid, ToSessiond::SetMode { sid: sh, mode_id }),
+            Payload::SetConfigOption { config_id, value } if role == Role::Client => self.send_to_session(&sid, ToSessiond::SetConfig { sid: sh, config_id, value }),
             Payload::SessionClose => {
                 if self.sessions.get(&sid).is_some_and(|l| l.preparing) {
                     // Its agent never started: nothing to stop in sessiond.

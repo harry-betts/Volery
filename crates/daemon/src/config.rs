@@ -39,6 +39,9 @@ pub struct Paths {
     pub dir: PathBuf,
 }
 
+/// The state files that belong to the account this machine joined.
+pub const ACCOUNT_FILES: &[&str] = &["identity.cbor", "state.json", "sessions.json", "roster.cbor", "policy.json", "push.json", "join-pending.json"];
+
 impl Paths {
     pub fn new(dir: PathBuf) -> Self {
         Self { dir }
@@ -64,6 +67,15 @@ impl Paths {
             file.sync_all()?;
         }
         std::fs::rename(tmp, path)
+    }
+
+    /// Deletes everything tied to the account (keys, roster, policy, sessions,
+    /// browsers' push subscriptions): the machine no longer belongs to it.
+    /// `voleryd leave` and a removed device both use this one list.
+    pub fn forget_account(&self) {
+        for f in ACCOUNT_FILES {
+            let _ = std::fs::remove_file(self.p(f));
+        }
     }
 
     pub fn identity(&self) -> Option<Identity> {

@@ -177,14 +177,7 @@ async fn cli() {
                 println!("{:<16} {:<24} {}", a.id, a.name, a.command.join(" "));
             }
         }
-        Some("leave") => {
-            // End this machine's agent sessions first: nobody could watch or stop them afterwards.
-            sessiond::shutdown_running().await;
-            for f in ["identity.cbor", "state.json", "roster.cbor", "policy.json"] {
-                let _ = std::fs::remove_file(paths.dir.join(f));
-            }
-            println!("Removed this machine's Volery keys. Also remove it in the web app (Device → Remove).");
-        }
+        Some("leave") => leave_cmd(&paths).await,
         Some(other) => {
             eprintln!("error: unknown command {other:?}\nRun `voleryd help` to see the commands.");
             std::process::exit(2)
@@ -204,6 +197,79 @@ async fn run_cmd(paths: Paths) {
     d.fleet_mcp = Some(fleet::provider());
     fleet::serve_local(&d).await;
     d.run(ev_rx).await;
+}
+
+/// `voleryd leave`: ends this machine's agent sessions (nobody could watch or
+/// stop them afterwards) and forgets its account keys.
+async fn leave_cmd(paths: &Paths) {
+    // A running `voleryd run` would start sessiond again and keep serving with
+    // the keys it holds in memory: stop it first.
+    let mut stopped_service = false;
+    if daemon_running().await {
+        stop_service();
+        for _ in 0..50 {
+            if !daemon_running().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if daemon_running().await {
+            eprintln!("error: voleryd is still running on this machine. Stop it first (systemctl --user stop voleryd, or Ctrl-C where `voleryd run` runs), then run `voleryd leave` again.");
+            std::process::exit(1);
+        }
+        stopped_service = true;
+    }
+    if !sessiond::shutdown_running().await {
+        eprintln!(
+            "error: couldn't stop voleryd's session supervisor, so agents may still be running. Its process id is in {}. Stop that process, then run `voleryd leave` again.",
+            paths.dir.join("sessiond.pid").display()
+        );
+        std::process::exit(1);
+    }
+    paths.forget_account();
+    println!("Ended this machine's sessions and removed its Volery keys. Also remove it in the web app (Device → Remove).");
+    if stopped_service {
+        if cfg!(target_os = "macos") {
+            println!("The voleryd service is stopped. To keep it from starting at login, delete ~/Library/LaunchAgents/dev.volery.voleryd.plist.");
+        } else {
+            println!("The voleryd service is stopped. To keep it from starting again: systemctl --user disable voleryd");
+        }
+    }
+}
+
+/// Whether a `voleryd run` serves this state folder (it listens on the fleet socket).
+async fn daemon_running() -> bool {
+    tokio::net::UnixStream::connect(fleet::socket_path()).await.is_ok()
+}
+
+/// Asks the service manager to stop the voleryd service (installed by
+/// deploy/install.sh), if that service uses this state folder.
+fn stop_service() {
+    let home = config::home();
+    let quiet = |c: &mut std::process::Command| {
+        let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    };
+    if cfg!(target_os = "macos") {
+        let Some(user) = std::env::var_os("HOME") else { return };
+        let plist = std::path::Path::new(&user).join("Library/LaunchAgents/dev.volery.voleryd.plist");
+        let text = std::fs::read_to_string(&plist).unwrap_or_default();
+        let ours = format!("<string>{}</string>", home.display().to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
+        if text.contains(&ours) {
+            quiet(std::process::Command::new("launchctl").arg("unload").arg(plist));
+        }
+    } else {
+        let env = std::process::Command::new("systemctl").args(["--user", "show", "voleryd.service", "--property=Environment", "--value"]).stderr(std::process::Stdio::null()).output();
+        let env = env.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        if service_uses_home(&env, &home.display().to_string()) {
+            quiet(std::process::Command::new("systemctl").args(["--user", "stop", "voleryd.service"]));
+        }
+    }
+}
+
+/// Whether a systemd unit's `Environment` (as `systemctl show` prints it) sets `VOLERY_HOME` to `home`.
+fn service_uses_home(env: &str, home: &str) -> bool {
+    let home = home.trim_end_matches('/');
+    env.split_whitespace().any(|kv| kv.trim_matches('"').strip_prefix("VOLERY_HOME=").is_some_and(|v| v.trim_end_matches('/') == home))
 }
 
 /// Plain words for the server's answers to a join attempt.
@@ -369,6 +435,15 @@ fn mock_login(status: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leave_stops_only_the_service_for_this_state_folder() {
+        let env = "PATH=/usr/bin:/bin VOLERY_HOME=/home/me/.local/share/volery RUST_LOG=info";
+        assert!(service_uses_home(env, "/home/me/.local/share/volery"));
+        assert!(service_uses_home(env, "/home/me/.local/share/volery/"));
+        assert!(!service_uses_home(env, "/tmp/scratch/nas"));
+        assert!(!service_uses_home("", "/home/me/.local/share/volery"));
+    }
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
