@@ -5,6 +5,7 @@ import clsx from "clsx";
 import { FolderGit2, FolderOpen, GitBranch, Plus, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { AddDevice } from "../components/AddDevice";
 import { FolderPicker } from "../components/DeviceTools";
 import { Composer } from "../components/Chat";
 import { type WorkspaceRow, errText, listWorkspaces } from "../components/Workspace";
@@ -84,7 +85,14 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
           disabled={!repo.trim() || !branch.trim() || !chosen}
           placeholder={!repo.trim() || !branch.trim() ? "Choose a repository and a branch first" : "What should the agent do?"}
           onSend={async (text) => {
-            const { session } = await core.openSession({ device, agent: chosen, cwd: repo.trim(), title: text.split("\n")[0].slice(0, 80), prompt: text, workspace: { id: "", branch: branch.trim() } });
+            const { session } = await core.openSession({
+              device,
+              agent: chosen,
+              cwd: repo.trim(),
+              title: text.split("\n")[0].slice(0, 80),
+              prompt: text,
+              workspace: { id: "", branch: branch.trim() },
+            });
             onClose();
             navigate(`/device/${device}/s/${session}`);
           }}
@@ -114,13 +122,29 @@ export function Workspaces() {
   const [items, setItems] = useState<Item[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const offline = devices.filter((d) => !online.has(d.id)).map((d) => d.name);
 
-  const onlineIds = devices.filter((d) => online.has(d.id)).map((d) => d.id).join(",");
+  const onlineIds = devices
+    .filter((d) => online.has(d.id))
+    .map((d) => d.id)
+    .join(",");
   const load = useCallback(() => {
     const ids = onlineIds ? onlineIds.split(",") : [];
     setBusy(true);
-    Promise.all(ids.map((d) => listWorkspaces(d).then((rows) => rows.map((r) => ({ ...r, device: d })), () => [] as Item[])))
-      .then((all) => setItems(all.flat()), (e) => toast(errText(e), "error"))
+    Promise.all(
+      ids.map((d) =>
+        listWorkspaces(d).then(
+          (rows) => rows.map((r) => ({ ...r, device: d })),
+          () => [] as Item[],
+        ),
+      ),
+    )
+      .then(
+        (all) => setItems(all.flat()),
+        (e) => toast(errText(e), "error"),
+      )
       .finally(() => setBusy(false));
   }, [onlineIds]);
   useEffect(load, [load]);
@@ -134,26 +158,55 @@ export function Workspaces() {
   };
 
   return (
-    <div className="flex h-full flex-col px-8 py-8">
+    <div className="flex h-full flex-col px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Workspaces"
         subtitle="Coding work on your devices, each on its own branch."
         actions={
-          <div className="flex gap-2">
-            <Button size="sm" variant="ghost" onClick={load} disabled={busy} title="Refresh">
-              <RefreshCw className={clsx("size-4", busy && "animate-spin")} />
-            </Button>
-            <Button size="sm" variant="primary" onClick={() => setCreating(true)} disabled={!onlineIds}>
-              <Plus className="size-4" /> New workspace
-            </Button>
-          </div>
+          onlineIds && (
+            <div className="flex gap-2">
+              <Button size="sm" variant="ghost" onClick={load} disabled={busy} title="Refresh" aria-label="Refresh">
+                <RefreshCw className={clsx("size-4", busy && "animate-spin")} />
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
+                <Plus className="size-4" /> New workspace
+              </Button>
+            </div>
+          )
         }
       />
-      {items === null ? (
+      {onlineIds && offline.length > 0 && items !== null && items.length > 0 && (
+        <p className="mb-3 text-[13px] text-muted">Not shown: workspaces on {offline.join(", ")} (offline).</p>
+      )}
+      {devices.length === 0 ? (
+        <Empty
+          title="No devices yet"
+          action={
+            admin && (
+              <Button variant="primary" onClick={() => setAdding(true)}>
+                <Plus className="size-4" /> Add a device
+              </Button>
+            )
+          }
+        >
+          Workspaces are git branches on your devices where agents work. Add a device first.
+        </Empty>
+      ) : items === null ? (
         <Spinner />
       ) : items.length === 0 ? (
-        <Empty title="No workspaces yet" action={<Button onClick={() => setCreating(true)} disabled={!onlineIds}>New workspace</Button>}>
-          {onlineIds ? "Start one to have an agent work on a branch of a repository." : "Workspaces show up here when their devices are online."}
+        <Empty
+          title="No workspaces yet"
+          action={
+            onlineIds && (
+              <Button onClick={() => setCreating(true)}>
+                <Plus className="size-4" /> New workspace
+              </Button>
+            )
+          }
+        >
+          {onlineIds
+            ? `Start one to have an agent work on a branch of a repository.${offline.length ? ` Workspaces on ${offline.join(", ")} show when ${offline.length === 1 ? "it's" : "they're"} online.` : ""}`
+            : `Your devices are offline. Their workspaces show up here when they're back.`}
         </Empty>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -172,7 +225,11 @@ export function Workspaces() {
                     const last = it.workspace.sessions[it.workspace.sessions.length - 1];
                     const s = last ? sessions[last] : undefined;
                     return (
-                      <Link key={it.workspace.id} to={last ? `/device/${it.device}/s/${last}` : `/device/${it.device}`} className="rounded-lg border border-border bg-bg/40 p-3 transition-colors hover:border-border-strong">
+                      <Link
+                        key={it.workspace.id}
+                        to={last ? `/device/${it.device}/s/${last}` : `/device/${it.device}`}
+                        className="rounded-lg border border-border bg-bg/40 p-3 transition-colors hover:border-border-strong"
+                      >
                         <div className="flex items-center gap-2">
                           <FolderGit2 className="size-4 shrink-0 text-muted" />
                           <span className="min-w-0 flex-1 truncate text-[14px] font-medium">{basename(it.workspace.repo)}</span>
@@ -198,6 +255,7 @@ export function Workspaces() {
           })}
         </div>
       )}
+      {adding && <AddDevice onClose={() => setAdding(false)} />}
       {creating && (
         <NewWorkspace
           onClose={() => {

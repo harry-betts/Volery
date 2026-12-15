@@ -2,14 +2,13 @@ import "./styles.css";
 import { Bird } from "lucide-react";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, RouterProvider } from "react-router";
+import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
 import { Layout } from "./components/Layout";
 import { Button } from "./components/ui";
 import { core } from "./core";
 import { getState, setState, useStore } from "./lib/store";
-import { Approvals } from "./pages/Approvals";
 import { DevicePage } from "./pages/DevicePage";
-import { Fleet } from "./pages/Fleet";
+import { Devices } from "./pages/Fleet";
 import { Inbox } from "./pages/Inbox";
 import { Workspaces } from "./pages/Workspaces";
 import { Onboarding } from "./pages/Onboarding";
@@ -24,12 +23,13 @@ const router = createBrowserRouter([
     element: <Layout />,
     children: [
       { path: "/", element: <Inbox /> },
-      { path: "/devices", element: <Fleet /> },
+      { path: "/devices", element: <Devices /> },
       { path: "/workspaces", element: <Workspaces /> },
       { path: "/device/:id", element: <DevicePage /> },
       { path: "/device/:id/s/:sid", element: <DevicePage /> },
       { path: "/device/:id/:tab", element: <DevicePage /> },
-      { path: "/approvals", element: <Approvals /> },
+      // Approvals live in the Inbox; old links land there.
+      { path: "/approvals", element: <Navigate to="/" replace /> },
       { path: "/tasks", element: <TaskList /> },
       { path: "/tasks/new", element: <NewTask /> },
       { path: "/tasks/:sid", element: <TaskView /> },

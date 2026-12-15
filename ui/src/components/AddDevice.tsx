@@ -1,14 +1,29 @@
-import { CheckCircle2, ShieldCheck } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, RefreshCw, ShieldCheck } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { core } from "../core";
 import { setState, toast, useStore } from "../lib/store";
 import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "./ui";
 
 type Verified = { hostname: string; os: string; safetyCode: string };
 
+const CODE_TTL_MS = 15 * 60_000;
+
+/** When a code stops working, on this browser's clock. The server gives Unix
+ * seconds; if this clock disagrees wildly, assume the usual 15 minutes. */
+function deadline(expiresAt: number) {
+  const now = Date.now();
+  const t = expiresAt * 1000;
+  return t > now && t <= now + 2 * CODE_TTL_MS ? t : now + CODE_TTL_MS;
+}
+
+function errText(e: unknown) {
+  return e instanceof Error ? e.message : String(e);
+}
+
 /** Add-device flow: install command → wait → compare safety code → name → approve. */
 export function AddDevice({ onClose }: { onClose: () => void }) {
-  const [code, setCode] = useState<{ token: string; code: string; expiresAt: number } | null>(null);
+  const [code, setCode] = useState<{ token: string; code: string; until: number } | null>(null);
+  const [expired, setExpired] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [verified, setVerified] = useState<Verified | null>(null);
   const [name, setName] = useState("");
@@ -16,9 +31,23 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
   const [done, setDone] = useState(false);
   const pending = useStore((s) => (code ? s.enrolPending.find((p) => p.token === code.token) : undefined));
 
-  useEffect(() => {
-    core.createEnrolToken().then(setCode, (e) => setError(e instanceof Error ? e.message : String(e)));
+  const newCode = useCallback(() => {
+    setCode(null);
+    setError(null);
+    setExpired(false);
+    core.createEnrolToken().then(
+      (c) => setCode({ token: c.token, code: c.code, until: deadline(c.expiresAt) }),
+      (e) => setError(errText(e)),
+    );
   }, []);
+  useEffect(newCode, [newCode]);
+
+  // The code works for 15 minutes; after that, offer a fresh one.
+  useEffect(() => {
+    if (!code) return;
+    const t = setTimeout(() => setExpired(true), Math.max(0, code.until - Date.now()));
+    return () => clearTimeout(t);
+  }, [code]);
 
   useEffect(() => {
     if (!pending || verified) return;
@@ -27,7 +56,11 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
         setVerified(v);
         setName(v.hostname);
       },
-      (e) => setError(`A device tried to join but failed verification: ${e instanceof Error ? e.message : e}`),
+      (e) => {
+        // The code is used up: drop the failed attempt and offer a new code.
+        setState((s) => ({ enrolPending: s.enrolPending.filter((p) => p.token !== pending.token) }));
+        setError(`A device tried to join but failed verification: ${errText(e)}. Don't use that machine's join request; get a new code to try again.`);
+      },
     );
   }, [pending, verified]);
 
@@ -44,10 +77,10 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
   );
 
   const approve = async () => {
-    if (!pending) return;
+    if (!pending || !verified) return;
     setBusy(true);
     try {
-      await core.approveDevice(pending, name.trim() || verified!.hostname);
+      await core.approveDevice(pending, name.trim() || verified.hostname);
       setState((s) => ({ enrolPending: s.enrolPending.filter((p) => p.token !== pending.token) }));
       setDone(true);
     } catch (e) {
@@ -63,7 +96,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       {done ? (
         <div className="flex flex-col items-center py-6 text-center">
           <CheckCircle2 className="size-12 text-ok" />
-          <p className="mt-3 text-[15.5px] text-fg">{name} is now part of your fleet.</p>
+          <p className="mt-3 text-[15.5px] text-fg">{name} is now one of your devices.</p>
           <p className="mt-1 text-[14px] text-muted">It will show as online in a moment.</p>
           <Button variant="primary" className="mt-6" onClick={onClose}>
             Done
@@ -96,20 +129,31 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       ) : (
         <div className="flex flex-col gap-4">
           <p className="text-[14.5px] leading-relaxed text-fg-soft">Run this on the machine you want to add. It installs the Volery daemon and asks to join your account.</p>
-          {commands ? (
+          {commands && !expired ? (
             <>
               <CodeBox label="Install and join (Linux or macOS)" text={commands.install} />
               <CodeBox label="Already have voleryd installed?" text={commands.manual} />
             </>
           ) : (
-            <div className="flex items-center gap-2 text-[14px] text-muted">
-              <Spinner /> Creating a one-time code…
+            !code &&
+            !error && (
+              <div className="flex items-center gap-2 text-[14px] text-muted">
+                <Spinner /> Creating a one-time code…
+              </div>
+            )
+          )}
+          {code && !error && !expired && (
+            <div className="mt-2 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">
+              <Spinner className="text-accent" /> Waiting for the device to check in. The code works once and expires in 15 minutes.
             </div>
           )}
-          <div className="mt-2 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">
-            <Spinner className="text-accent" /> Waiting for the device to check in. The code works once and expires in 15 minutes.
-          </div>
-          <div className="flex justify-end">
+          {expired && !error && <p className="rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired. Get a new one and run the new command.</p>}
+          <div className="flex justify-end gap-2">
+            {(expired || error) && (
+              <Button onClick={newCode}>
+                <RefreshCw className="size-4" /> Get a new code
+              </Button>
+            )}
             <Button onClick={onClose}>Close</Button>
           </div>
         </div>
