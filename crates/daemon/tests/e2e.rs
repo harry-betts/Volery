@@ -12,9 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
     sync::mpsc::UnboundedReceiver,
 };
@@ -26,7 +25,7 @@ use volery_core::{
 use volery_net::Connection;
 use volery_protocol::{
     Id, Kind, Payload, Recipients,
-    payload::{Decision, DevicePolicy, PermissionDefault, Scope, TaskDevice, TaskSpec},
+    payload::{Decision, DevicePolicy, PermissionDefault, Scope, TaskDevice, TaskGrantBody, TaskSpec},
     roster::{Role, Roster, SignedRoster},
     wire::{Push, Request, Response},
 };
@@ -110,9 +109,6 @@ impl Browser {
         }
     }
 
-    fn unwrapper(&self) -> Unwrapper<'_> {
-        Unwrapper::Account(self.acct.keyring.all_akks().collect())
-    }
 
     fn ingest(&mut self, env: volery_protocol::Envelope) {
         let from = env.header.from;
@@ -133,7 +129,7 @@ impl Browser {
                     }
                 } else if env.header.kind == Kind::Open {
                     let to_dev = env.header.to.endpoints.first().copied();
-                    let (s, p) = Session::join(&env, &unwrap, &self.roster, Recipients { endpoints: to_dev.into_iter().collect(), clients: true }).unwrap();
+                    let (s, p) = Session::join(&env, &unwrap, &self.roster, Recipients { endpoints: to_dev.into_iter().collect(), clients: true, ephemeral: false }).unwrap();
                     self.sessions.insert(sid, s);
                     self.log.push((Some(sid), from, p));
                 }
@@ -159,7 +155,7 @@ impl Browser {
                 Ok(None) => panic!("connection closed"),
                 Err(_) => panic!(
                     "timed out waiting; last payloads: {:#?}",
-                    self.log[self.log.len().saturating_sub(10)..].iter().map(|(s, _, p)| (s.map(|s| volery_core::id_hex(&s)[..6].to_owned()), p)).collect::<Vec<_>>()
+                    self.log[self.log.len().saturating_sub(12)..].iter().map(|(s, _, p)| format!("{} {}", s.map(|s| volery_core::id_hex(&s)[..6].to_owned()).unwrap_or_default(), format!("{p:?}").chars().take(110).collect::<String>())).collect::<Vec<_>>()
                 ),
             }
         }
@@ -225,11 +221,29 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(20, is_turn_end(sid)).await;
     assert!(b.text_of(sid).contains("318 GB"), "agent output: {}", b.text_of(sid));
 
-    // ---- read-only tool is auto-approved by default policy ----------------
+    // ---- read-only tool is auto-approved by default policy (no approval noise) ----
+    let before = b.log.len();
     b.say(sid, Payload::Prompt { text: "check the disk".into() }).await;
-    let (_, _, r) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionResolved { .. })).await;
-    assert!(matches!(&r, Payload::PermissionResolved { decision: Decision::Allow, reason, .. } if reason.contains("policy")), "{r:?}");
     b.until(20, is_turn_end(sid)).await;
+    assert!(
+        !b.log[before..].iter().any(|(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })),
+        "policy-allowed reads must not create approval entries"
+    );
+    assert!(b.text_of(sid).contains("You said: \"check the disk\""));
+
+    // ---- "allow for this session" covers that exact command only ----------
+    b.say(sid, Payload::Prompt { text: "run it once more".into() }).await;
+    let (_, _, req) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })).await;
+    let Payload::PermissionRequest { request_id, .. } = req else { unreachable!() };
+    b.say(sid, Payload::PermissionResponse { request_id, decision: Decision::Allow, scope: Scope::Session }).await;
+    b.until(20, is_turn_end(sid)).await;
+    let before = b.log.len();
+    b.say(sid, Payload::Prompt { text: "and run that again".into() }).await;
+    b.until(20, is_turn_end(sid)).await;
+    assert!(
+        !b.log[before..].iter().any(|(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })),
+        "the same command was approved for the session"
+    );
 
     // ---- policy update: deny everything without asking ------------------
     let policy = DevicePolicy { auto_allow_kinds: vec![], default_permission: PermissionDefault::Deny, ..Default::default() };
@@ -266,79 +280,43 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.publish(|r| r.entries.iter_mut().find(|e| e.id == homelab).unwrap().orchestrator_host = true).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
+    let grant = volery_core::grant::sign(
+        &b.acct.identity,
+        &TaskGrantBody { task_id: "t1".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600 },
+    )
+    .unwrap();
     let task = TaskSpec {
         task_id: "t1".into(),
         devices: vec![TaskDevice { id: volery_core::id_hex(&nas), name: "NAS".into(), notes: "pool at /mnt/tank".into(), agents: vec!["mock".into()] }],
         max_sessions: 3,
         max_minutes: 10,
+        grant: Some(grant),
     };
-    let osid = b.open(homelab, "mock", "free up space on the NAS", Some(task)).await;
-    b.until(20, is_turn_end(osid)).await; // the mock orchestrator just echoes
-
-    // Drive the fleet tools exactly as an orchestrator agent would, over MCP.
-    let mut mcp = Command::new(env!("CARGO_BIN_EXE_voleryd"))
-        .args(["fleet-mcp", "--session", &volery_core::id_hex(&osid), "--socket"])
-        .arg(fleet_socket(&b, homelab))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut mcp_in = mcp.stdin.take().unwrap();
-    let mut mcp_out = BufReader::new(mcp.stdout.take().unwrap()).lines();
-    let mut call = async |id: u64, method: &str, params: Value| -> Value {
-        let line = serde_json::to_string(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap() + "\n";
-        mcp_in.write_all(line.as_bytes()).await.unwrap();
-        let resp = tokio::time::timeout(Duration::from_secs(60), mcp_out.next_line()).await.unwrap().unwrap().unwrap();
-        serde_json::from_str(&resp).unwrap()
-    };
-    let init = call(1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}})).await;
-    assert_eq!(init.pointer("/result/serverInfo/name").and_then(Value::as_str), Some("volery-fleet"));
-    let tools = call(2, "tools/list", json!({})).await;
-    assert_eq!(tools.pointer("/result/tools").and_then(Value::as_array).map(|a| a.len()), Some(6));
-    let list = call(3, "tools/call", json!({"name": "fleet_list_devices", "arguments": {}})).await;
-    let list_text = list.pointer("/result/content/0/text").and_then(Value::as_str).unwrap().to_owned();
-    assert!(list_text.contains("NAS") && list_text.contains("online"), "{list_text}");
-
-    let started = call(4, "tools/call", json!({"name": "fleet_start_session", "arguments": {"device": "nas", "prompt": "run the docker cleanup"}})).await;
-    let started_text = started.pointer("/result/content/0/text").and_then(Value::as_str).unwrap().to_owned();
-    let child_hex = started_text.split_whitespace().nth(2).unwrap().to_owned();
-    let child = volery_core::id_from_hex(&child_hex).unwrap();
-
-    // The child session shows up in the browser; its risky step needs *our* approval.
+    // The mock orchestrator really uses the fleet tools: it starts the task on the NAS.
+    let osid = b.open(homelab, "mock", "run the docker cleanup", Some(task)).await;
+    let (child, _, open) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid) && matches!(p, Payload::SessionOpen { .. })).await;
+    let child = child.unwrap();
+    match open {
+        Payload::SessionOpen { origin: Some(o), .. } => assert!(o.grant.is_some(), "child carries the signed grant"),
+        p => panic!("{p:?}"),
+    }
+    // Its risky step needs *our* approval.
     let (_, _, req) = b.until(30, |(s, _, p)| *s == Some(child) && matches!(p, Payload::PermissionRequest { .. })).await;
     let Payload::PermissionRequest { request_id, orchestrated, .. } = req else { unreachable!() };
-    assert!(orchestrated, "child request is marked as orchestrated");
+    assert!(orchestrated);
     b.say(child, Payload::PermissionResponse { request_id, decision: Decision::Allow, scope: Scope::Once }).await;
+    b.until(60, is_turn_end(osid)).await;
+    assert!(b.text_of(osid).contains("318 GB"), "orchestrator reported the result: {}", b.text_of(osid));
 
-    let waited = call(5, "tools/call", json!({"name": "fleet_wait", "arguments": {"sessions": [child_hex], "timeout_secs": 60}})).await;
-    let wait_text = waited.pointer("/result/content/0/text").and_then(Value::as_str).unwrap().to_owned();
-    assert!(wait_text.contains("finished its turn") && wait_text.contains("318 GB") && wait_text.contains("untrusted"), "{wait_text}");
-
-    // Limits and scoping are enforced.
-    let bad = call(6, "tools/call", json!({"name": "fleet_start_session", "arguments": {"device": "laptop", "prompt": "x"}})).await;
-    assert_eq!(bad.pointer("/result/isError"), Some(&json!(true)));
-
-    let _ = b.unwrapper();
+    // A task without a grant is refused by the host.
+    let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None };
+    let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
+    let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(bsid) && matches!(p, Payload::Error { .. })).await;
+    assert!(matches!(e, Payload::Error { message } if message.contains("grant")));
 }
+
 
 fn b_is_new(_p: &Payload) -> bool {
     true
 }
 
-fn fleet_socket(_b: &Browser, _device: Id) -> std::path::PathBuf {
-    // Each test device has its own VOLERY_HOME; find the homelab's socket.
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    for e in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
-        let n = e.file_name().to_string_lossy().to_string();
-        if n.starts_with("volery-e2e-homelab-") {
-            let sock = e.path().join("fleet.sock");
-            if let Ok(m) = std::fs::metadata(&sock).and_then(|m| m.modified())
-                && newest.as_ref().is_none_or(|(t, _)| m > *t)
-            {
-                newest = Some((m, sock));
-            }
-        }
-    }
-    newest.expect("homelab fleet socket").1
-}

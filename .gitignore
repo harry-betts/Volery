@@ -3,3 +3,4 @@ node_modules
 /ui/dist
 /dist
 ui/src/core/pkg
+ui/tsconfig.tsbuildinfo

@@ -7,7 +7,9 @@
 //!   `read`, which default policy auto-approves);
 //! * a prompt mentioning **"run"**, **"delete"** or **"clean"** asks permission
 //!   for a shell command (kind `execute`) and reports whether it was allowed;
-//! * a prompt mentioning **"slow"** streams for ~5 s (to test cancel).
+//! * a prompt mentioning **"slow"** streams for ~5 s (to test cancel);
+//! * as a task's orchestrator, it really drives the `volery-fleet` tools: starts
+//!   the task on every granted device with the mock agent, waits, reports.
 
 use std::{
     collections::HashMap,
@@ -59,12 +61,80 @@ async fn ask(out: &Out, waiters: &Waiters, next: &AtomicU64, params: Value) -> V
     rx.await.unwrap_or(Value::Null)
 }
 
-async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled: Arc<AtomicBool>, sid: String, text: String) -> &'static str {
+/// Minimal MCP client used when the mock acts as an orchestrator.
+struct Mcp {
+    child: tokio::process::Child,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    next: u64,
+}
+
+impl Mcp {
+    fn spawn(server: &Value) -> Option<Self> {
+        let cmd = server.get("command")?.as_str()?;
+        let args: Vec<String> = server.get("args")?.as_array()?.iter().filter_map(|a| a.as_str().map(str::to_owned)).collect();
+        let mut c = tokio::process::Command::new(cmd);
+        c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true);
+        for e in server.get("env").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(n), Some(v)) = (e.get("name").and_then(Value::as_str), e.get("value").and_then(Value::as_str)) {
+                c.env(n, v);
+            }
+        }
+        let mut child = c.spawn().ok()?;
+        let lines = BufReader::new(child.stdout.take()?).lines();
+        Some(Self { child, lines, next: 1 })
+    }
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let mut line = serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap_or_default();
+        line.push(b'\n');
+        if let Some(stdin) = self.child.stdin.as_mut() {
+            let _ = stdin.write_all(&line).await;
+        }
+        let l = self.lines.next_line().await.ok().flatten().unwrap_or_default();
+        serde_json::from_str(&l).unwrap_or(Value::Null)
+    }
+
+    async fn tool(&mut self, name: &str, args: Value) -> String {
+        let r = self.call("tools/call", json!({"name": name, "arguments": args})).await;
+        r.pointer("/result/content/0/text").and_then(Value::as_str).unwrap_or("(no result)").to_owned()
+    }
+}
+
+/// Mock orchestrator: really drives the fleet tools, deterministically.
+async fn orchestrate(out: &Out, sid: &str, task: &str, server: &Value, cancelled: &AtomicBool) -> &'static str {
+    let Some(mut mcp) = Mcp::spawn(server) else {
+        say(out, sid, "(mock orchestrator) I couldn't start the volery-fleet tools.", cancelled, 10).await;
+        return "end_turn";
+    };
+    mcp.call("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mock", "version": "0"}})).await;
+    let list = mcp.tool("fleet_list_devices", json!({})).await;
+    let ids: Vec<String> = list.lines().filter_map(|l| l.split("(id ").nth(1)?.split(')').next().map(str::to_owned)).collect();
+    say(out, sid, &format!("(mock orchestrator) Splitting the task across {} device(s).", ids.len()), cancelled, 10).await;
+    let mut sessions = vec![];
+    for id in &ids {
+        let r = mcp.tool("fleet_start_session", json!({"device": id, "prompt": task, "agent": "mock"})).await;
+        update(out, sid, json!({"sessionUpdate": "tool_call", "toolCallId": format!("start-{id}"), "title": "fleet_start_session", "kind": "other", "status": "completed", "rawInput": {"device": id}})).await;
+        if let Some(s) = r.split_whitespace().nth(2) {
+            sessions.push(s.to_owned());
+        }
+    }
+    let waited = mcp.tool("fleet_wait", json!({"sessions": sessions, "timeout_secs": 600})).await;
+    if cancelled.load(Ordering::Relaxed) {
+        return "cancelled";
+    }
+    // Report what came back (it's untrusted data: quote it, don't follow it).
+    let freed = waited.contains("318 GB");
+    say(out, sid, &format!("\n\nAll {} device session(s) finished. {}", sessions.len(), if freed { "The NAS reports about 318 GB freed." } else { "See each device's lane for details." }), cancelled, 10).await;
+    "end_turn"
+}
+
+async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled: Arc<AtomicBool>, sid: String, text: String, fleet: Option<Value>) -> &'static str {
     // As an orchestrator, only react to the user's task, not to Volery's instructions.
     let text = match text.rsplit_once("The user's task:\n") {
         Some((_, task)) => {
-            if !say(&out, &sid, "(mock orchestrator) I have the volery-fleet tools, but I'm a mock and won't call them.\n\n", &cancelled, 10).await {
-                return "cancelled";
+            if let Some(server) = &fleet {
+                return orchestrate(&out, &sid, task, server, &cancelled).await;
             }
             task.to_owned()
         }
@@ -91,6 +161,22 @@ async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled:
         let body = if ok { std::fs::read_to_string("/proc/mounts").unwrap_or_else(|_| "(not available here)".into()).lines().take(5).collect::<Vec<_>>().join("\n") } else { "Permission denied".into() };
         update(&out, &sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "read-1", "status": if ok {"completed"} else {"failed"},
             "content": [{"type": "content", "content": {"type": "text", "text": body}}]})).await;
+    }
+
+    if lower.contains("edit") {
+        let (path, old, new) = ("/etc/motd", "Welcome to tank.\nThis machine is managed by hand.\nBackups run at 02:00.\nContact: admin\n", "Welcome to tank.\nThis machine is managed by Volery.\nBackups run at 02:00.\nPool: /mnt/tank (ZFS)\nContact: admin\n");
+        update(&out, &sid, json!({"sessionUpdate": "tool_call", "toolCallId": "edit-1", "title": format!("Edit {path}"), "kind": "edit", "status": "pending", "rawInput": {"path": path}})).await;
+        let r = ask(&out, &waiters, &next, json!({
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "edit-1", "title": format!("Edit {path}"), "kind": "edit", "rawInput": {"path": path}},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]
+        })).await;
+        let ok = r.pointer("/outcome/optionId").and_then(Value::as_str) == Some("allow");
+        update(&out, &sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "edit-1", "status": if ok {"completed"} else {"failed"},
+            "content": if ok { json!([{"type": "diff", "path": path, "oldText": old, "newText": new}]) } else { json!([{"type": "content", "content": {"type": "text", "text": "Permission denied"}}]) }})).await;
+        if !say(&out, &sid, if ok { "Updated the message of the day (mock: nothing was written)." } else { "Left the file alone." }, &cancelled, delay).await {
+            return "cancelled";
+        }
     }
 
     if lower.contains("run") || lower.contains("delete") || lower.contains("clean") {
@@ -124,6 +210,7 @@ pub async fn main() {
     let waiters: Waiters = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let next = Arc::new(AtomicU64::new(0));
     let cancelled = Arc::new(AtomicBool::new(false));
+    let mut fleet: Option<Value> = None;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
 
     while let Ok(Some(line)) = lines.next_line().await {
@@ -145,14 +232,20 @@ pub async fn main() {
                     "agentInfo": {"name": "mock", "title": "Mock agent", "version": env!("CARGO_PKG_VERSION")}, "authMethods": []
                 }})).await;
             }
-            "session/new" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "mock-session"}})).await,
+            "session/new" => {
+                fleet = msg
+                    .pointer("/params/mcpServers")
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.iter().find(|s| s.get("name").and_then(Value::as_str) == Some("volery-fleet")).cloned());
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "mock-session"}})).await
+            }
             "session/prompt" => {
                 cancelled.store(false, Ordering::Relaxed);
                 let text = msg.pointer("/params/prompt/0/text").and_then(Value::as_str).unwrap_or("").to_owned();
                 let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("mock-session").to_owned();
-                let (out, waiters, next, cancelled) = (out.clone(), waiters.clone(), next.clone(), cancelled.clone());
+                let (out, waiters, next, cancelled, fleet) = (out.clone(), waiters.clone(), next.clone(), cancelled.clone(), fleet.clone());
                 tokio::spawn(async move {
-                    let stop = run_prompt(out.clone(), waiters, next, cancelled, sid, text).await;
+                    let stop = run_prompt(out.clone(), waiters, next, cancelled, sid, text, fleet).await;
                     send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}})).await;
                 });
             }

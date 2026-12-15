@@ -7,6 +7,7 @@
 
 import init, { Client, LinkRequest, decodeServerFrame, frameFetchBackup, recoverClient, selfTest } from "./pkg/volery_core_wasm.js";
 import type { Payload } from "../generated/Payload";
+import type { TaskSpec } from "../generated/TaskSpec";
 import type { RpcMethods, WorkerEvent } from "./types";
 
 const ready = init();
@@ -368,7 +369,11 @@ const methods: RpcMethods = {
   },
 
   async openSession(p) {
-    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null) as { session: string; envelope: Uint8Array };
+    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null) as {
+      session: string;
+      envelope: Uint8Array;
+      task: TaskSpec | null;
+    };
     emitOwn(r.session, p.device, true, {
       type: "session_open",
       agent: p.agent,
@@ -376,7 +381,7 @@ const methods: RpcMethods = {
       title: p.title ?? null,
       prompt: p.prompt,
       origin: null,
-      task: p.task ?? null,
+      task: r.task,
     });
     await send(r.envelope);
     return { session: r.session };
@@ -426,6 +431,7 @@ function emitOwn(session: string, device: string | null, isOpen: boolean, payloa
       device,
       isOpen,
       mine: true,
+      ts: Date.now(),
       payload,
     },
   });

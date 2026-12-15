@@ -1,6 +1,7 @@
 import clsx from "clsx";
 import { ArrowUp, Brain, Check, ChevronRight, FileDiff, ListChecks, LoaderCircle, Lock, ShieldAlert, Square, Terminal, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { lineDiff } from "../lib/diff";
 import { core } from "../core";
 import { type Item, type SessionState, toast } from "../lib/store";
 import { Markdown } from "./Markdown";
@@ -22,13 +23,34 @@ function Avatar({ who, label }: { who: "user" | "agent" | "orchestrator"; label:
   );
 }
 
+function when(at: number) {
+  if (!at) return "";
+  const d = new Date(at);
+  const today = new Date();
+  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toDateString() === today.toDateString() ? time : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
+}
+
+function Meta({ name, at }: { name: string; at: number }) {
+  return (
+    <div className="mb-1 flex items-baseline gap-2 text-[13px]">
+      <span className="font-semibold text-fg">{name}</span>
+      {at > 0 && (
+        <time className="text-[12px] text-muted" dateTime={new Date(at).toISOString()}>
+          {when(at)}
+        </time>
+      )}
+    </div>
+  );
+}
+
 function UserMessage({ it }: { it: Extract<Item, { kind: "user" }> }) {
   const orch = it.author === "Orchestrator";
   return (
     <div className="flex gap-3.5">
       <Avatar who={orch ? "orchestrator" : "user"} label={orch ? "◆" : it.author.slice(0, 1).toUpperCase()} />
       <div className="min-w-0 flex-1">
-        <div className="mb-1 text-[13px] font-semibold text-fg">{it.author}</div>
+        <Meta name={it.author} at={it.at} />
         <div className="prose-chat whitespace-pre-wrap">{it.text}</div>
       </div>
     </div>
@@ -40,7 +62,7 @@ function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>;
     <div className="flex gap-3.5">
       <Avatar who="agent" label="AI" />
       <div className="min-w-0 flex-1">
-        <div className="mb-1 text-[13px] font-semibold text-fg">{agentName}</div>
+        <Meta name={agentName} at={it.at} />
         <Markdown text={it.text} />
       </div>
     </div>
@@ -89,21 +111,45 @@ function Tool({ it }: { it: Extract<Item, { kind: "tool" }> }) {
       {open && (
         <div className="border-t border-border bg-bg">
           {it.diffs.map((d) => (
-            <div key={d.path} className="border-b border-border last:border-b-0">
-              <div className="px-4 pt-2 text-[12px] text-muted">{d.path}</div>
-              <pre className="max-h-80 overflow-auto px-4 py-2 text-[12.5px] leading-[1.6]">
-                {(d.oldText ?? "").split("\n").filter(Boolean).slice(0, 200).map((l, i) => (
-                  <div key={`o${i}`} className="text-danger">- {l}</div>
-                ))}
-                {d.newText.split("\n").slice(0, 400).map((l, i) => (
-                  <div key={`n${i}`} className="text-ok">+ {l}</div>
-                ))}
-              </pre>
-            </div>
+            <Diff key={d.path} path={d.path} oldText={d.oldText} newText={d.newText} />
           ))}
           {it.output && <pre className="max-h-80 overflow-auto px-4 py-3 text-[13px] leading-[1.6] text-fg-soft">{it.output}</pre>}
         </div>
       )}
+    </div>
+  );
+}
+
+function Diff({ path, oldText, newText }: { path: string; oldText: string | null; newText: string }) {
+  const lines = useMemo(() => lineDiff(oldText, newText), [oldText, newText]);
+  const added = lines.filter((l) => l.kind === "add").length;
+  const removed = lines.filter((l) => l.kind === "del").length;
+  return (
+    <div className="border-b border-border last:border-b-0">
+      <div className="flex items-center gap-2 px-4 pt-2 text-[12px]">
+        <span className="min-w-0 flex-1 truncate text-muted">{path}</span>
+        {oldText === null && <span className="text-ok">new file</span>}
+        <span className="text-ok">+{added}</span>
+        <span className="text-danger">−{removed}</span>
+      </div>
+      <pre className="max-h-96 overflow-auto py-2 text-[12.5px] leading-[1.6]">
+        {lines.map((l, i) =>
+          l.kind === "gap" ? (
+            <div key={i} className="bg-surface-2 px-4 text-muted">
+              ⋯ {l.hidden} unchanged line{l.hidden === 1 ? "" : "s"}
+            </div>
+          ) : (
+            <div key={i} className={clsx("flex", l.kind === "add" && "bg-ok-soft", l.kind === "del" && "bg-danger-soft")}>
+              <span className="w-10 shrink-0 select-none pr-2 text-right text-muted/70">{l.kind === "add" ? "" : l.oldNo}</span>
+              <span className="w-10 shrink-0 select-none pr-2 text-right text-muted/70">{l.kind === "del" ? "" : l.newNo}</span>
+              <span className={clsx("w-4 shrink-0 select-none", l.kind === "add" ? "text-ok" : l.kind === "del" ? "text-danger" : "text-muted")}>
+                {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
+              </span>
+              <span className="whitespace-pre pr-4">{l.text}</span>
+            </div>
+          ),
+        )}
+      </pre>
     </div>
   );
 }
@@ -171,8 +217,8 @@ export function PermissionCard({ it, session, compact }: { it: Extract<Item, { k
         <Button variant="primary" disabled={busy} onClick={() => void answer("allow", "once")}>
           Allow once
         </Button>
-        <Button disabled={busy} onClick={() => void answer("allow", "session")}>
-          Allow this kind for the session
+        <Button disabled={busy} onClick={() => void answer("allow", "session")} title="Approves this exact command again for the rest of this chat. Anything different still asks.">
+          Allow this exact command for the session
         </Button>
         <Button variant="danger" disabled={busy} onClick={() => void answer("deny", "once")}>
           Deny

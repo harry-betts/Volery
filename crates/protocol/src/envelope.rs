@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! header_bytes = lp(version) || lp(suite) || lp(id) || lp(account) || lp(from) || lp(recipients)
-//!             || lp(session) || lp(epoch) || lp(seq) || lp(prev) || lp(kind)
+//!             || lp(session) || lp(epoch) || lp(seq) || lp(prev) || lp(kind) || lp(ts)
 //! wraps_bytes  = lp(lp(target) || lp(data)) ...
 //! ct  = XChaCha20-Poly1305.seal(K, aad = header_bytes, pad(cbor(payload)))
 //! sig = Composite.Sign(sender, "envelope", header_bytes || lp(wraps_bytes) || lp(ct))
@@ -59,16 +59,24 @@ pub struct Recipients {
     pub endpoints: Vec<Id>,
     /// Also every client of the account (and kept as history for them).
     pub clients: bool,
+    /// Deliver only to whoever is online right now; the server doesn't store it
+    /// (status updates and other things with no value as history).
+    #[serde(default)]
+    pub ephemeral: bool,
 }
 
 impl Recipients {
     /// Only the account's clients.
     pub fn clients() -> Self {
-        Self { endpoints: vec![], clients: true }
+        Self { endpoints: vec![], clients: true, ephemeral: false }
     }
     /// One endpoint plus the account's clients.
     pub fn endpoint_and_clients(id: Id) -> Self {
-        Self { endpoints: vec![id], clients: true }
+        Self { endpoints: vec![id], clients: true, ephemeral: false }
+    }
+    /// Online clients only, not stored.
+    pub fn clients_ephemeral() -> Self {
+        Self { endpoints: vec![], clients: true, ephemeral: true }
     }
 }
 
@@ -97,6 +105,10 @@ pub struct Header {
     pub prev: [u8; 32],
     /// Envelope kind.
     pub kind: Kind,
+    /// Sender's clock when sealed, Unix milliseconds (signed, so the server can't
+    /// change it; a sender can lie about its own time).
+    #[serde(default)]
+    pub ts: u64,
 }
 
 /// A payload key wrapped for one recipient.
@@ -129,12 +141,12 @@ impl Header {
     /// Builds a header with the current version and suite.
     #[allow(clippy::too_many_arguments)]
     pub fn new(id: Id, account: Id, from: Id, to: Recipients, session: Option<Id>, epoch: u32, seq: u64, prev: [u8; 32], kind: Kind) -> Self {
-        Self { v: VERSION, suite: volery_crypto::SUITE, id, account, from, to, session, epoch, seq, prev, kind }
+        Self { v: VERSION, suite: volery_crypto::SUITE, id, account, from, to, session, epoch, seq, prev, kind, ts: 0 }
     }
 
     /// Canonical, unambiguous header encoding used as AAD and signed data.
     pub fn bytes(&self) -> Vec<u8> {
-        let mut to = vec![u8::from(self.to.clients)];
+        let mut to = vec![u8::from(self.to.clients), u8::from(self.to.ephemeral)];
         for id in &self.to.endpoints {
             put_lp(&mut to, id);
         }
@@ -154,6 +166,7 @@ impl Header {
             &self.seq.to_be_bytes(),
             &self.prev,
             &[self.kind.tag()],
+            &self.ts.to_be_bytes(),
         ])
     }
 
@@ -345,6 +358,8 @@ mod tests {
             Box::new(|h| h.seq += 1),
             Box::new(|h| h.prev[31] ^= 1),
             Box::new(|h| h.kind = Kind::Policy),
+            Box::new(|h| h.ts += 1),
+            Box::new(|h| h.to.ephemeral = true),
         ];
         for (i, m) in mutations.iter().enumerate() {
             let mut e = env.clone();

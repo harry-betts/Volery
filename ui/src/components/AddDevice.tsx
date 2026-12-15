@@ -107,7 +107,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
             </div>
           )}
           <div className="mt-2 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">
-            <Spinner className="text-accent" /> Waiting for the device to check in. The code works once and expires in an hour.
+            <Spinner className="text-accent" /> Waiting for the device to check in. The code works once and expires in 15 minutes.
           </div>
           <div className="flex justify-end">
             <Button onClick={onClose}>Close</Button>

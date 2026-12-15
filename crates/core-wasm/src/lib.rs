@@ -22,7 +22,7 @@ use volery_core::{
 use volery_crypto::{fingerprint, rng, sig, wrap, xwing};
 use volery_protocol::{
     Envelope, Kind, Payload, Recipients,
-    payload::TaskSpec,
+    payload::{TaskGrantBody, TaskSpec},
     roster::{Role, Roster, SignedRoster},
     wire::{ClientFrame, Request, auth_message},
 };
@@ -117,6 +117,8 @@ struct Event {
     device: Option<String>,
     is_open: bool,
     mine: bool,
+    /// Sender's timestamp, Unix ms.
+    ts: u64,
     payload: Payload,
 }
 
@@ -390,7 +392,17 @@ impl Client {
     pub fn open_session(&mut self, device: &str, agent: &str, cwd: &str, title: Option<String>, prompt: &str, task: JsValue) -> Result<JsValue, JsError> {
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         let dev = id(device)?;
-        let task: Option<TaskSpec> = if task.is_null() || task.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(task)?) };
+        let mut task: Option<TaskSpec> = if task.is_null() || task.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(task)?) };
+        // Sign the task grant: which devices this host may use, until when (ADR 0005).
+        if let Some(t) = task.as_mut() {
+            let body = TaskGrantBody {
+                task_id: t.task_id.clone(),
+                host: hex(&dev),
+                devices: t.devices.iter().map(|d| d.id.clone()).collect(),
+                expires_at: volery_core::now_ms() / 1000 + u64::from(t.max_minutes) * 60,
+            };
+            t.grant = Some(volery_core::grant::sign(&self.me, &body).map_err(js)?);
+        }
         let sid = volery_core::new_id().map_err(js)?;
         let mut s = Session::create(self.keyring.account, sid, Recipients::endpoint_and_clients(dev)).map_err(js)?;
         let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task };
@@ -401,8 +413,14 @@ impl Client {
             session: String,
             #[serde(with = "serde_bytes")]
             envelope: Vec<u8>,
+            /// The task as sent (with its signed grant), for showing locally.
+            task: Option<TaskSpec>,
         }
-        Ok(R { session: hex(&sid), envelope: env.to_cbor() }.serialize(&serde_wasm_bindgen::Serializer::new())?)
+        let task = match &p {
+            Payload::SessionOpen { task, .. } => task.clone(),
+            _ => None,
+        };
+        Ok(R { session: hex(&sid), envelope: env.to_cbor(), task }.serialize(&serde_wasm_bindgen::Serializer::new().serialize_maps_as_objects(true))?)
     }
 
     /// Seals `payload` (a `Payload` object) into an existing session. Returns envelope bytes.
@@ -446,7 +464,7 @@ impl Client {
                         Received::Duplicate => return Ok(JsValue::NULL),
                     }
                 } else if h.kind == Kind::Open {
-                    let recipients = Recipients { endpoints: h.to.endpoints.clone(), clients: true };
+                    let recipients = Recipients { endpoints: h.to.endpoints.clone(), clients: true, ephemeral: false };
                     let (s, p) = Session::join(&env, &unwrap, roster, recipients).map_err(js)?;
                     self.sessions.insert(sid, s);
                     ("session", p, true)
@@ -465,6 +483,7 @@ impl Client {
             device,
             is_open,
             mine,
+            ts: h.ts,
             payload,
         })
     }

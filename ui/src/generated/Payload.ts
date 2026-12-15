@@ -128,7 +128,15 @@ policy: DevicePolicy, } | { "type": "policy_update",
 /**
  * The policy.
  */
-policy: DevicePolicy, } | { "type": "error", 
+policy: DevicePolicy, } | { "type": "sessions_ended", 
+/**
+ * Session ids.
+ */
+sessions: Array<string>, 
+/**
+ * Why.
+ */
+reason: string, } | { "type": "error", 
 /**
  * Message.
  */

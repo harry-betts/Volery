@@ -160,15 +160,17 @@ fn spec(id: &str, name: &str, cmd: &[&str]) -> AgentSpec {
 pub fn detect_agents(paths: &Paths) -> Vec<AgentSpec> {
     let npx = which("npx").is_some();
     let mut v = Vec::new();
+    // npx versions are pinned: a fresh `@latest` on every session would let
+    // whoever controls the package registry change what runs on your machine.
     if which("claude-agent-acp").is_some() {
         v.push(spec("claude-code", "Claude Code", &["claude-agent-acp"]));
     } else if which("claude").is_some() && npx {
-        v.push(spec("claude-code", "Claude Code", &["npx", "-y", "@agentclientprotocol/claude-agent-acp"]));
+        v.push(spec("claude-code", "Claude Code", &["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.117.1"]));
     }
     if which("codex-acp").is_some() {
         v.push(spec("codex", "Codex", &["codex-acp"]));
     } else if which("codex").is_some() && npx {
-        v.push(spec("codex", "Codex", &["npx", "-y", "@agentclientprotocol/codex-acp"]));
+        v.push(spec("codex", "Codex", &["npx", "-y", "@agentclientprotocol/codex-acp@2.15.0"]));
     }
     for (bin, id, name, args) in [
         ("hermes", "hermes", "Hermes", &["acp"][..]),

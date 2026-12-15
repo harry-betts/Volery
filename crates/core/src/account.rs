@@ -28,16 +28,9 @@ pub struct NewAccount {
     pub recovery_kit: Zeroizing<String>,
 }
 
-/// Unix seconds now (0 if unavailable, e.g. some WASM hosts).
+/// Unix seconds now.
 pub fn now() -> u64 {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        0
-    }
+    crate::now_ms() / 1000
 }
 
 /// Seals a display name so only the account's clients (and devices it's sent to) can read it.

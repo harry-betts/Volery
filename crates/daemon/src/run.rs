@@ -54,8 +54,13 @@ pub(crate) enum Ev {
 struct PendingAsk {
     reply: oneshot::Sender<RequestPermissionOutcome>,
     request: Box<RequestPermissionRequest>,
-    kind: String,
+    /// What "allow for this session" remembers: the exact tool kind + command/path.
+    allow_key: String,
     deadline: Instant,
+}
+
+fn allow_key(kind: &str, summary: &str) -> String {
+    format!("{kind}\u{0}{summary}")
 }
 
 pub(crate) struct Live {
@@ -85,6 +90,10 @@ pub(crate) struct Daemon {
     /// Sessions this host started on other devices for its orchestrator sessions.
     pub(crate) children: HashMap<Id, crate::orchestrate::Child>,
     pub(crate) waiters: Vec<crate::orchestrate::Waiter>,
+    /// Device info last stored in history (without load), to avoid repeats.
+    last_info: Option<String>,
+    /// Fleet MCP access tokens → orchestrator session (never on a command line).
+    pub(crate) fleet_tokens: HashMap<String, Id>,
     /// Extra MCP servers offered to orchestrator sessions (M4).
     pub fleet_mcp: Option<crate::fleet::McpProvider>,
 }
@@ -136,6 +145,8 @@ impl Daemon {
                 agents,
                 ev_tx,
                 children: HashMap::new(),
+                last_info: None,
+                fleet_tokens: HashMap::new(),
                 waiters: Vec::new(),
                 fleet_mcp: None,
             },
@@ -192,16 +203,27 @@ impl Daemon {
         self.flush().await;
     }
 
+    /// Sends device info. Stored in history only when something other than the
+    /// load figures changed; otherwise it's ephemeral (online browsers only).
     async fn send_device_info(&mut self) {
-        let p = Payload::DeviceInfo {
+        let mut p = Payload::DeviceInfo {
             hostname: config::hostname(),
             os: config::os_name(),
             agents: config::agent_infos(&self.agents),
             version: env!("CARGO_PKG_VERSION").into(),
-            load: config::load(),
+            load: None,
             policy: self.policy(),
         };
-        match session::seal_direct(self.account, &self.me, Recipients::clients(), Kind::Direct, &self.targets(&[]), &p) {
+        let fingerprint = serde_json::to_string(&p).unwrap_or_default();
+        let changed = self.last_info.as_deref() != Some(fingerprint.as_str());
+        if let Payload::DeviceInfo { load, .. } = &mut p {
+            *load = config::load();
+        }
+        let to = if changed { Recipients::clients() } else { Recipients::clients_ephemeral() };
+        if changed {
+            self.last_info = Some(fingerprint);
+        }
+        match session::seal_direct(self.account, &self.me, to, Kind::Direct, &self.targets(&[]), &p) {
             Ok(env) => self.outbox.push_back(env),
             Err(e) => tracing::error!("device info: {e}"),
         }
@@ -218,7 +240,37 @@ impl Daemon {
         }
         self.conn = Some(conn);
         self.send_device_info().await;
+        self.report_lost_sessions().await;
         Ok(rx)
+    }
+
+    fn save_live_sessions(&self) {
+        let ids: Vec<String> = self.sessions.keys().map(hex).collect();
+        let _ = self.paths.write_secret("sessions.json", &serde_json::to_vec(&ids).unwrap_or_default());
+    }
+
+    /// Sessions that were running when the daemon last stopped can't continue
+    /// (their agent processes are gone). Tell browsers once, so they stop showing them as live.
+    async fn report_lost_sessions(&mut self) {
+        let path = self.paths.dir.join("sessions.json");
+        let Ok(b) = std::fs::read(&path) else { return };
+        let lost: Vec<String> = serde_json::from_slice::<Vec<String>>(&b)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| volery_core::id_from_hex(h).is_ok_and(|id| !self.sessions.contains_key(&id)))
+            .collect();
+        if lost.is_empty() {
+            return;
+        }
+        let p = Payload::SessionsEnded { sessions: lost, reason: "the device's daemon restarted".into() };
+        match session::seal_direct(self.account, &self.me, Recipients::clients(), Kind::Direct, &self.targets(&[]), &p) {
+            Ok(env) => {
+                self.outbox.push_back(env);
+                self.flush().await;
+                self.save_live_sessions();
+            }
+            Err(e) => tracing::error!("sessions-ended notice: {e}"),
+        }
     }
 
     fn adopt_chain(&mut self, chain: Vec<SignedRoster>) {
@@ -286,7 +338,7 @@ impl Daemon {
                     }
                 },
                 Some(ev) = ev_rx.recv() => self.on_event(ev).await,
-                _ = tick.tick() => { self.expire_permissions().await; self.check_waiters(); }
+                _ = tick.tick() => { self.expire_permissions().await; self.enforce_task_limits().await; self.check_waiters(); }
                 _ = info_tick.tick() => if self.conn.is_some() { self.send_device_info().await },
                 _ = tokio::signal::ctrl_c() => {
                     tracing::info!("stopping");
@@ -392,6 +444,7 @@ impl Daemon {
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, payload: Payload) {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         self.sessions.insert(sid, Live { sess, cmd: cmd_tx, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), next_request: 1, task: None });
+        self.save_live_sessions();
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, .. } = payload else {
             self.end_with_error(sid, "first message was not a session request".into()).await;
@@ -403,6 +456,15 @@ impl Daemon {
             Some("this device doesn't allow the orchestrator to start sessions".to_string())
         } else if orchestrator.is_some() && !self.roster.entry(&orchestrator.unwrap()).is_some_and(|e| e.orchestrator_host) {
             Some("that device isn't this account's orchestrator host".to_string())
+        } else if let (Some(host), Some(o)) = (orchestrator, &origin) {
+            // Don't take the host's word for which devices it may use: check the
+            // person's signed grant ourselves (ADR 0005).
+            match &o.grant {
+                None => Some("the orchestrator didn't present a signed task grant".to_string()),
+                Some(g) => volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, volery_core::now_ms() / 1000)
+                    .err()
+                    .map(|e| format!("task grant rejected: {e}")),
+            }
         } else if active > policy.max_sessions {
             Some(format!("this device allows at most {} concurrent sessions", policy.max_sessions))
         } else if !policy.allowed_agents.is_empty() && !policy.allowed_agents.contains(&agent) {
@@ -432,11 +494,33 @@ impl Daemon {
         }
         let mcp = match (&task, &self.fleet_mcp) {
             (Some(spec), Some(f)) => {
+                // The host checks the grant too, and only offers devices it covers.
+                let Some(g) = &spec.grant else {
+                    self.end_with_error(sid, "this task has no signed grant from your browser".into()).await;
+                    return;
+                };
+                let now = volery_core::now_ms() / 1000;
+                let mut spec = spec.clone();
+                let mut granted = vec![];
+                for d in &spec.devices {
+                    if let Ok(id) = volery_core::id_from_hex(&d.id)
+                        && volery_core::grant::verify(g, &self.roster, &spec.task_id, &self.me.id, &id, now).is_ok()
+                    {
+                        granted.push(d.clone());
+                    }
+                }
+                if granted.is_empty() {
+                    self.end_with_error(sid, "the task grant doesn't cover any devices (or has expired)".into()).await;
+                    return;
+                }
+                spec.devices = granted;
                 prompt = format!("{}{prompt}", crate::fleet::orchestrator_preamble(&spec.devices));
                 if let Some(live) = self.sessions.get_mut(&sid) {
-                    live.task = Some(crate::orchestrate::TaskState::new(spec.clone()));
+                    live.task = Some(crate::orchestrate::TaskState::new(spec));
                 }
-                f(&sid)
+                let token = ::hex::encode(volery_crypto::rng::random_array::<32>().unwrap_or_default());
+                self.fleet_tokens.insert(token.clone(), sid);
+                f(&token)
             }
             (Some(_), None) => {
                 self.end_with_error(sid, "orchestration is unavailable on this device".into()).await;
@@ -454,6 +538,7 @@ impl Daemon {
         self.send_in(&sid, Payload::Error { message: message.clone() }).await;
         self.send_in(&sid, Payload::SessionEnd { summary: Some(message) }).await;
         self.sessions.remove(&sid);
+        self.save_live_sessions();
     }
 
     async fn on_session_payload(&mut self, sid: Id, role: Role, from: Id, payload: Payload) {
@@ -477,7 +562,8 @@ impl Daemon {
                 let Some(p) = live.pending.remove(&request_id) else { return };
                 let allow = decision == Decision::Allow;
                 if allow && scope == Scope::Session {
-                    live.session_allow.insert(p.kind.clone());
+                    // Only this exact command/path, never the whole tool kind.
+                    live.session_allow.insert(p.allow_key.clone());
                 }
                 let _ = p.reply.send(acp::choose(&p.request, allow));
                 let who = self.roster.entry(&from).map(|_| "you").unwrap_or("a client");
@@ -501,6 +587,9 @@ impl Daemon {
                         let _ = p.reply.send(RequestPermissionOutcome::Cancelled);
                     }
                 }
+                self.fleet_tokens.retain(|_, s| *s != sid);
+                self.end_children_of(sid, "the task's orchestrator session ended").await;
+                self.save_live_sessions();
             }
             Ev::Permission { sid, request, raw, reply } => self.on_permission(sid, request, raw, reply).await,
             Ev::Fleet { req, reply } => {
@@ -531,30 +620,34 @@ impl Daemon {
         let request_id = format!("p{}", live.next_request);
         live.next_request += 1;
 
+        // Order matters: explicit policy allows, then policy "deny without asking"
+        // (which also overrides earlier session approvals), then session approvals.
         let auto = if policy.auto_allow_kinds.contains(&kind) {
             Some((true, format!("allowed by device policy ({kind})")))
-        } else if live.session_allow.contains(&kind) {
+        } else if default == PermissionDefault::Deny {
+            Some((false, "denied by device policy".into()))
+        } else if live.session_allow.contains(&allow_key(&kind, &summary)) {
             Some((true, "allowed for this session".into()))
+        } else if default == PermissionDefault::Allow {
+            Some((true, "allowed by device policy".into()))
         } else {
-            match default {
-                PermissionDefault::Allow => Some((true, "allowed by device policy".into())),
-                PermissionDefault::Deny => Some((false, "denied by device policy".into())),
-                PermissionDefault::Ask => None,
-            }
+            None
         };
         let tool = raw.get("title").and_then(Value::as_str).unwrap_or("Tool").to_owned();
         match auto {
-            Some((allow, reason)) => {
-                let _ = reply.send(acp::choose(&request, allow));
-                let decision = if allow { Decision::Allow } else { Decision::Deny };
-                // Tell clients what happened (shown inline, collapsed).
+            Some((true, _)) => {
+                // Allowed by policy: the tool call itself already shows in the chat.
+                let _ = reply.send(acp::choose(&request, true));
+            }
+            Some((false, reason)) => {
+                let _ = reply.send(acp::choose(&request, false));
                 self.send_in(&sid, Payload::PermissionRequest { request_id: request_id.clone(), tool, summary, args: raw, risk: risk_for(&kind, ""), orchestrated }).await;
-                self.send_in(&sid, Payload::PermissionResolved { request_id, decision, reason }).await;
+                self.send_in(&sid, Payload::PermissionResolved { request_id, decision: Decision::Deny, reason }).await;
             }
             None => {
                 let risk = risk_for(&kind, &summary);
                 let deadline = Instant::now() + Duration::from_secs(u64::from(policy.approval_timeout_secs).min(7 * 24 * 3600));
-                live.pending.insert(request_id.clone(), PendingAsk { reply, request, kind, deadline });
+                live.pending.insert(request_id.clone(), PendingAsk { reply, request, allow_key: allow_key(&kind, &summary), deadline });
                 self.send_in(&sid, Payload::PermissionRequest { request_id, tool, summary, args: raw, risk, orchestrated }).await;
             }
         }

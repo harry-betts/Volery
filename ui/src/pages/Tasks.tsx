@@ -132,6 +132,7 @@ export function NewTask() {
             })),
             max_sessions: maxSessions,
             max_minutes: maxMinutes,
+            grant: null, // signed by the core when the task is sent
           };
           const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });
           navigate(`/tasks/${session}`);

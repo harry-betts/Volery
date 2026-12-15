@@ -2440,6 +2440,7 @@ dependencies = [
  "base64 0.22.1",
  "ciborium",
  "hex",
+ "js-sys",
  "serde",
  "serde_bytes",
  "serde_json",

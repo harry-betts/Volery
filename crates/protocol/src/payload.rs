@@ -106,6 +106,13 @@ pub enum Payload {
         /// The policy.
         policy: DevicePolicy,
     },
+    /// The daemon restarted and these sessions (hex ids) are gone (Direct, to clients).
+    SessionsEnded {
+        /// Session ids.
+        sessions: Vec<String>,
+        /// Why.
+        reason: String,
+    },
     /// An error to show the user.
     Error {
         /// Message.
@@ -121,6 +128,37 @@ pub struct TaskOrigin {
     pub task_id: String,
     /// The orchestrator session (hex).
     pub orchestrator_session: String,
+    /// The person's signed permission for this task, copied from the task's
+    /// [`TaskSpec`]. Target devices verify it themselves (ADR 0005).
+    pub grant: Option<TaskGrant>,
+}
+
+/// A browser-signed grant: "this orchestrator host may use these devices for
+/// this task until this time". Signature: the client's identity key, purpose
+/// `"task-grant"`, over the UTF-8 bytes of `body`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct TaskGrant {
+    /// Signing client's endpoint id (hex).
+    pub signer: String,
+    /// JSON of [`TaskGrantBody`].
+    pub body: String,
+    /// Composite signature, hex.
+    pub sig: String,
+}
+
+/// What a [`TaskGrant`] allows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct TaskGrantBody {
+    /// Task id.
+    pub task_id: String,
+    /// Orchestrator host endpoint id (hex).
+    pub host: String,
+    /// Devices it may start sessions on (hex ids).
+    pub devices: Vec<String>,
+    /// Unix seconds after which the grant is void.
+    pub expires_at: u64,
 }
 
 /// A multi-device task, carried by its orchestrator session.
@@ -136,6 +174,8 @@ pub struct TaskSpec {
     pub max_sessions: u32,
     /// Max wall time in minutes.
     pub max_minutes: u32,
+    /// Signed by the browser that created the task.
+    pub grant: Option<TaskGrant>,
 }
 
 /// A device the orchestrator may use.
@@ -262,14 +302,22 @@ impl Default for DevicePolicy {
     }
 }
 
+/// Placeholder in a restriction list that matches nothing (see [`DevicePolicy::restrict`]).
+pub const NOTHING: &str = "\u{0}nothing";
+
 impl DevicePolicy {
     /// Combines a remote policy with a local one: the result is at least as strict as both.
     pub fn restrict(&self, local: &DevicePolicy) -> DevicePolicy {
+        // Empty means "no restriction". Two restrictions with nothing in common
+        // must mean "nothing", so return a placeholder no agent id or folder can match.
         fn intersect(a: &[String], b: &[String]) -> Vec<String> {
             match (a.is_empty(), b.is_empty()) {
                 (true, _) => b.to_vec(),
                 (_, true) => a.to_vec(),
-                _ => a.iter().filter(|x| b.contains(x)).cloned().collect(),
+                _ => {
+                    let both: Vec<String> = a.iter().filter(|x| b.contains(x)).cloned().collect();
+                    if both.is_empty() { vec![NOTHING.to_owned()] } else { both }
+                }
             }
         }
         fn stricter(a: PermissionDefault, b: PermissionDefault) -> PermissionDefault {
@@ -311,5 +359,15 @@ mod tests {
         assert_eq!(p.default_permission, PermissionDefault::Ask);
         assert!(!p.orchestrator_may_start);
         assert_eq!(p.auto_allow_kinds, vec!["read".to_string()]);
+    }
+
+    #[test]
+    fn disjoint_restrictions_mean_nothing_not_everything() {
+        let remote = DevicePolicy { allowed_agents: vec!["claude-code".into()], allowed_cwds: vec!["/srv".into()], ..Default::default() };
+        let local = DevicePolicy { allowed_agents: vec!["hermes".into()], allowed_cwds: vec!["/home".into()], ..Default::default() };
+        let p = remote.restrict(&local);
+        assert_eq!(p.allowed_agents, vec![NOTHING.to_string()]);
+        assert_eq!(p.allowed_cwds, vec![NOTHING.to_string()]);
+        assert!(!p.allowed_agents.is_empty(), "must not collapse to 'all'");
     }
 }

@@ -20,11 +20,12 @@ pub struct TaskState {
     pub spec: TaskSpec,
     pub started: Instant,
     pub children: u32,
+    pub expired: bool,
 }
 
 impl TaskState {
     pub fn new(spec: TaskSpec) -> Self {
-        Self { spec, started: Instant::now(), children: 0 }
+        Self { spec, started: Instant::now(), children: 0, expired: false }
     }
 }
 
@@ -102,8 +103,10 @@ fn truncate(s: &str) -> String {
 
 impl Daemon {
     pub(crate) async fn on_fleet(&mut self, req: Value) -> FleetReply {
-        let Some(osid) = req.get("session").and_then(Value::as_str).and_then(|h| volery_core::id_from_hex(h).ok()) else {
-            return fail("bad request");
+        // Callers prove which orchestrator session they serve with a secret token
+        // handed to that session's MCP helper through its environment.
+        let Some(osid) = req.get("token").and_then(Value::as_str).and_then(|t| self.fleet_tokens.get(t).copied()) else {
+            return fail("not authorised: unknown fleet token");
         };
         let tool = req.get("tool").and_then(Value::as_str).unwrap_or("").to_owned();
         let args = req.get("args").cloned().unwrap_or(json!({}));
@@ -218,7 +221,7 @@ impl Daemon {
             if t.children >= spec.max_sessions {
                 return fail(format!("limit reached: this task may start at most {} sessions", spec.max_sessions));
             }
-            if t.started.elapsed() > Duration::from_secs(u64::from(spec.max_minutes) * 60) {
+            if t.expired || t.started.elapsed() > Duration::from_secs(u64::from(spec.max_minutes) * 60) {
                 return fail(format!("time limit reached: this task may run for {} minutes", spec.max_minutes));
             }
         }
@@ -240,7 +243,7 @@ impl Daemon {
             cwd,
             title: Some(title),
             prompt: prompt.to_owned(),
-            origin: Some(TaskOrigin { task_id: spec.task_id.clone(), orchestrator_session: volery_core::id_hex(&osid) }),
+            origin: Some(TaskOrigin { task_id: spec.task_id.clone(), orchestrator_session: volery_core::id_hex(&osid), grant: spec.grant.clone() }),
             task: None,
         };
         let targets = match session::targets(&self.roster, &[dev_id]) {
@@ -331,6 +334,40 @@ impl Daemon {
             _ => {}
         }
         self.check_waiters();
+    }
+
+    /// Cancels and forgets the child sessions of an orchestrator session.
+    pub(crate) async fn end_children_of(&mut self, osid: Id, why: &str) {
+        let ids: Vec<Id> = self.children.iter().filter(|(_, c)| c.orchestrator_session == osid).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(mut c) = self.children.remove(&id)
+                && c.status != Status::Ended
+                && let Ok(env) = c.sess.seal(&self.me, &Payload::Cancel)
+            {
+                self.outbox.push_back(env);
+            }
+        }
+        self.waiters.retain(|w| w.orchestrator_session != osid);
+        if !why.is_empty() {
+            tracing::info!(session = %volery_core::id_hex(&osid), "{why}; child sessions cancelled");
+        }
+        self.flush().await;
+    }
+
+    /// Enforces each task's time limit continuously, not only when starting children.
+    pub(crate) async fn enforce_task_limits(&mut self) {
+        let expired: Vec<Id> = self
+            .sessions
+            .iter()
+            .filter(|(_, l)| l.task.as_ref().is_some_and(|t| !t.expired && t.started.elapsed() > Duration::from_secs(u64::from(t.spec.max_minutes) * 60)))
+            .map(|(id, _)| *id)
+            .collect();
+        for osid in expired {
+            if let Some(t) = self.sessions.get_mut(&osid).and_then(|l| l.task.as_mut()) {
+                t.expired = true;
+            }
+            self.end_children_of(osid, "task time limit reached").await;
+        }
     }
 
     pub(crate) fn check_waiters(&mut self) {

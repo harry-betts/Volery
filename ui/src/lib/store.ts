@@ -22,8 +22,8 @@ export interface DeviceInfo {
 }
 
 export type Item =
-  | { kind: "user"; id: string; text: string; author: string; mine: boolean }
-  | { kind: "agent"; id: string; text: string; done: boolean }
+  | { kind: "user"; id: string; text: string; author: string; mine: boolean; at: number }
+  | { kind: "agent"; id: string; text: string; done: boolean; at: number }
   | { kind: "thought"; id: string; text: string }
   | {
       kind: "tool";
@@ -200,13 +200,13 @@ function toolOutput(content: unknown): { text: string; diffs: Extract<Item, { ki
   return { text, diffs };
 }
 
-function applyUpdate(items: Item[], u: Record<string, unknown>) {
+function applyUpdate(items: Item[], u: Record<string, unknown>, at: number) {
   const last = items[items.length - 1];
   switch (u.sessionUpdate) {
     case "agent_message_chunk": {
       const t = textOf(u.content);
       if (last?.kind === "agent" && !last.done) items[items.length - 1] = { ...last, text: last.text + t };
-      else items.push({ kind: "agent", id: nid(), text: t, done: false });
+      else items.push({ kind: "agent", id: nid(), text: t, done: false, at });
       break;
     }
     case "agent_thought_chunk": {
@@ -268,7 +268,31 @@ function onEnvelope(ev: CoreEvent) {
   const p = ev.payload as Payload;
   if (ev.kind === "direct") {
     if (p.type === "device_info" && ev.fromRole === "device") {
-      setState((s) => ({ info: { ...s.info, [ev.from]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load, policy: p.policy, at: Date.now() } } }));
+      setState((s) => {
+        const prev = s.info[ev.from];
+        // History replays older infos; keep the newest. Stored infos carry no load figures.
+        if (prev && prev.at > ev.ts) return {};
+        return { info: { ...s.info, [ev.from]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load ?? prev?.load ?? null, policy: p.policy, at: ev.ts } } };
+      });
+    }
+    if (p.type === "sessions_ended" && ev.fromRole === "device") {
+      setState((s) => {
+        const sessions = { ...s.sessions };
+        for (const id of p.sessions) {
+          const x = sessions[id];
+          if (x && x.status !== "ended") {
+            sessions[id] = {
+              ...x,
+              status: "ended",
+              items: [
+                ...x.items.map((it) => (it.kind === "permission" && it.state === "pending" ? { ...it, state: "denied" as const, reason: "the device restarted" } : it)),
+                { kind: "note" as const, id: nid(), text: `Session ended: ${p.reason}.`, tone: "muted" as const },
+              ],
+            };
+          }
+        }
+        return { sessions };
+      });
     }
     return;
   }
@@ -276,8 +300,9 @@ function onEnvelope(ev: CoreEvent) {
   setState((s) => {
     const prev = s.sessions[sid];
     if (!prev && !ev.isOpen) return {};
+    const at = ev.ts || Date.now();
     const sess: SessionState = prev
-      ? { ...prev, items: [...prev.items], lastActivity: Date.now() }
+      ? { ...prev, items: [...prev.items], lastActivity: Math.max(prev.lastActivity, at) }
       : {
           id: sid,
           device: ev.device ?? "",
@@ -290,7 +315,7 @@ function onEnvelope(ev: CoreEvent) {
           task: null,
           origin: null,
           openedBy: ev.mine ? "me" : ev.fromRole === "device" ? "orchestrator" : "client",
-          lastActivity: Date.now(),
+          lastActivity: at,
         };
     const author = ev.mine ? "You" : ev.fromRole === "device" ? "Orchestrator" : endpointName(s, ev.from);
     const items = sess.items;
@@ -301,17 +326,17 @@ function onEnvelope(ev: CoreEvent) {
         sess.title = p.title || p.prompt.split("\n")[0].slice(0, 80);
         sess.task = p.task;
         sess.origin = p.origin;
-        items.push({ kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine });
+        items.push({ kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at });
         break;
       case "prompt":
         closeAgent(items);
-        items.push({ kind: "user", id: nid(), text: p.text, author, mine: ev.mine });
+        items.push({ kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at });
         sess.status = "working";
         break;
       case "agent_update":
         // Agents also send housekeeping updates between turns, so this doesn't
         // change status: only prompts start a turn and turn_end finishes it.
-        for (const u of p.updates) applyUpdate(items, u as Record<string, unknown>);
+        for (const u of p.updates) applyUpdate(items, u as Record<string, unknown>, at);
         break;
       case "permission_request":
         closeAgent(items);

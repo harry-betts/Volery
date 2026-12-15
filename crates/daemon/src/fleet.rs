@@ -18,9 +18,10 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::oneshot,
 };
-use volery_protocol::Id;
 
 use crate::run::{Daemon, Ev};
+
+pub const FLEET_TOKEN_ENV: &str = "VOLERY_FLEET_TOKEN";
 
 pub fn socket_path() -> PathBuf {
     crate::config::home().join("fleet.sock")
@@ -28,15 +29,19 @@ pub fn socket_path() -> PathBuf {
 
 /// MCP server definitions handed to orchestrator sessions.
 /// Builds the MCP server list for an orchestrator session.
-pub type McpProvider = Arc<dyn Fn(&Id) -> Vec<McpServer> + Send + Sync>;
+/// Called with the session's secret fleet token.
+pub type McpProvider = Arc<dyn Fn(&str) -> Vec<McpServer> + Send + Sync>;
 
 pub fn provider() -> McpProvider {
-    Arc::new(|sid: &Id| {
+    Arc::new(|token: &str| {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "voleryd".into());
+        // The token goes in the environment, not argv: argv is visible to every
+        // user via `ps`. (Processes of the *same* user can still read it; on a
+        // single-user host that user's agents are inside the trust boundary anyway.)
         vec![McpServer::Stdio(
             McpServerStdio::new("volery-fleet", exe)
-                .args(vec!["fleet-mcp".into(), "--session".into(), volery_core::id_hex(sid), "--socket".into(), socket_path().display().to_string()])
-                .env(Vec::<EnvVariable>::new()),
+                .args(vec!["fleet-mcp".into(), "--socket".into(), socket_path().display().to_string()])
+                .env(vec![EnvVariable::new(FLEET_TOKEN_ENV, token)]),
         )]
     })
 }
@@ -128,11 +133,11 @@ fn tools() -> Value {
     ])
 }
 
-/// `voleryd fleet-mcp --session <hex> --socket <path>`: an MCP stdio server.
+/// `VOLERY_FLEET_TOKEN=… voleryd fleet-mcp --socket <path>`: an MCP stdio server.
 pub async fn mcp_main(args: &[String]) {
     let get = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let (Some(session), Some(socket)) = (get("--session"), get("--socket")) else {
-        eprintln!("usage: voleryd fleet-mcp --session <hex> --socket <path>");
+    let (Ok(token), Some(socket)) = (std::env::var(FLEET_TOKEN_ENV), get("--socket")) else {
+        eprintln!("usage: {FLEET_TOKEN_ENV}=<token> voleryd fleet-mcp --socket <path> (started by voleryd for orchestrator sessions)");
         std::process::exit(2);
     };
     let stream = match tokio::net::UnixStream::connect(&socket).await {
@@ -162,7 +167,7 @@ pub async fn mcp_main(args: &[String]) {
             "tools/call" => {
                 let name = msg.pointer("/params/name").and_then(Value::as_str).unwrap_or("").to_owned();
                 let arguments = msg.pointer("/params/arguments").cloned().unwrap_or(json!({}));
-                let req = json!({"session": session, "tool": name, "args": arguments});
+                let req = json!({"token": token, "tool": name, "args": arguments});
                 let mut out = serde_json::to_vec(&req).unwrap_or_default();
                 out.push(b'\n');
                 let resp = if w.write_all(&out).await.is_ok() {

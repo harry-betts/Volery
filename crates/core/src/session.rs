@@ -59,6 +59,8 @@ pub fn targets(roster: &Roster, endpoints: &[Id]) -> Result<Vec<WrapTarget>> {
 }
 
 /// Result of receiving an envelope.
+// Returned and matched immediately, never stored in bulk, so the size gap is harmless.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub enum Received {
     /// A new message.
@@ -134,7 +136,9 @@ impl Session {
 
     fn header(&mut self, me: &Identity, kind: Kind) -> Result<Header> {
         let c = self.chains.get(&me.id).copied().unwrap_or(Chain { next: 0, prev: [0; 32] });
-        Ok(Header::new(crate::new_id()?, self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, c.next, c.prev, kind))
+        let mut h = Header::new(crate::new_id()?, self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, c.next, c.prev, kind);
+        h.ts = crate::now_ms();
+        Ok(h)
     }
 
     fn record_own(&mut self, me: &Identity, env: &Envelope) {
@@ -223,7 +227,8 @@ impl Session {
 /// Seals a one-off message outside any session (device info, policy updates):
 /// a fresh key wrapped to each target.
 pub fn seal_direct(account: Id, me: &Identity, to: Recipients, kind: Kind, wrap_to: &[WrapTarget], payload: &Payload) -> Result<Envelope> {
-    let h = Header::new(crate::new_id()?, account, me.id, to, None, 0, 0, [0; 32], kind);
+    let mut h = Header::new(crate::new_id()?, account, me.id, to, None, 0, 0, [0; 32], kind);
+    h.ts = crate::now_ms();
     let key = rng::random_key()?;
     let wraps = wrap_to.iter().map(|t| make_wrap(&h, t.id, &t.pk, &key)).collect::<volery_protocol::Result<Vec<_>>>()?;
     Ok(volery_protocol::seal(h, wraps, payload, &key, &me.sig)?)

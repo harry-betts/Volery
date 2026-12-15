@@ -30,6 +30,8 @@ export interface CoreEvent {
   device: string | null;
   isOpen: boolean;
   mine: boolean;
+  /** Sender's clock, Unix ms. */
+  ts: number;
   payload: Payload;
 }
 

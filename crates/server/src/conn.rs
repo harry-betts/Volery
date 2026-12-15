@@ -19,7 +19,8 @@ use crate::{
 
 /// Max envelope size accepted (bytes of CBOR).
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
-const ENROL_TTL: i64 = 3600;
+/// DESIGN.md §6.5: one-time, 15 minutes.
+const ENROL_TTL: i64 = 15 * 60;
 const LINK_TTL: i64 = 900;
 
 type Reply = Result<Response, WireError>;
@@ -318,7 +319,8 @@ impl Conn {
             return Err(err("too_large", "envelope too large"));
         }
         let recipients: Vec<Id> = h.to.endpoints.iter().copied().filter(|e| e != &endpoint).collect();
-        let cursor = self.st.db.append(&account, &bytes, h.to.clients, &recipients).map_err(internal)?;
+        // Ephemeral envelopes (status updates) go to whoever is online and are never stored.
+        let cursor = if h.to.ephemeral { 0 } else { self.st.db.append(&account, &bytes, h.to.clients, &recipients).map_err(internal)? };
         let push = Push::Deliver { cursor, env: env.clone() };
         for e in &recipients {
             self.st.push_to(e, push.clone());
