@@ -275,6 +275,16 @@ pub fn verify(env: &Envelope, sender: &sig::VerifyingKey) -> Result<()> {
 /// endpoints) and de-duplicate by envelope id.
 pub fn open(env: &Envelope, key: &aead::Key, sender: &sig::VerifyingKey) -> Result<Payload> {
     verify(env, sender)?;
+    decrypt_verified(env, key)
+}
+
+/// Decrypts an envelope whose signature the caller has *already* checked with
+/// [`verify`] (saves a second ML-DSA + Ed25519 verification). Never call it on
+/// an unverified envelope.
+pub fn decrypt_verified(env: &Envelope, key: &aead::Key) -> Result<Payload> {
+    if env.header.v != VERSION || env.header.suite != volery_crypto::SUITE {
+        return Err(Error::Unsupported);
+    }
     let plain = unpad(aead::open(key, &env.header.bytes(), &env.ct)?)?;
     ciborium::from_reader(plain.as_slice()).map_err(|e| Error::Decode(e.to_string()))
 }
