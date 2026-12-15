@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Bird, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings, Sun, WifiOff } from "lucide-react";
+import { Bird, FolderGit2, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings, Sun, WifiOff } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router";
 import { isUnread, liveDevices, pendingApprovals, useStore } from "../lib/store";
@@ -71,6 +71,10 @@ export function Layout() {
             <span className="flex-1">Inbox</span>
             {approvals > 0 && <span className="rounded-full bg-warn-soft px-1.5 text-[12px] font-semibold tabular-nums text-warn" title="Waiting for approval">{approvals}</span>}
             {unread > 0 && <span className="rounded-full bg-accent-soft px-1.5 text-[12px] font-semibold tabular-nums text-accent" title="Unread replies">{unread}</span>}
+          </NavLink>
+          <NavLink to="/workspaces" className={navClass}>
+            <FolderGit2 className="size-[17px] shrink-0" strokeWidth={1.8} />
+            <span className="flex-1">Workspaces</span>
           </NavLink>
           <NavLink to="/devices" className={navClass}>
             <LayoutGrid className="size-[17px] shrink-0" strokeWidth={1.8} />

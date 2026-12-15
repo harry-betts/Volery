@@ -44,7 +44,9 @@ type Waiters = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, S
 /// registered yet (they can race its `session/new` reply) wait in `early`.
 #[derive(Default)]
 struct Routes {
-    sessions: HashMap<String, mpsc::UnboundedSender<AgentEvent>>,
+    /// Session id -> (registration token, channel).
+    sessions: HashMap<String, (u64, mpsc::UnboundedSender<AgentEvent>)>,
+    next_token: u64,
     early: HashMap<String, Vec<AgentEvent>>,
     exited: Option<String>,
 }
@@ -54,7 +56,7 @@ type SharedRoutes = Arc<std::sync::Mutex<Routes>>;
 fn route(routes: &SharedRoutes, session: &str, ev: AgentEvent) {
     let mut r = routes.lock().unwrap_or_else(|e| e.into_inner());
     match r.sessions.get(session) {
-        Some(tx) => {
+        Some((_, tx)) => {
             let _ = tx.send(ev);
         }
         None => {
@@ -78,6 +80,8 @@ struct Init {
 /// controls as the agent first described them.
 pub struct Started {
     pub id: SessionId,
+    /// Registration token (for [`Agent::unsubscribe`]).
+    pub token: u64,
     pub name: Option<String>,
     pub modes: Option<Value>,
     pub config_options: Option<Value>,
@@ -152,7 +156,7 @@ impl Agent {
             }
             let mut r = rt.lock().unwrap_or_else(|e| e.into_inner());
             r.exited = Some("agent process exited".into());
-            for tx in r.sessions.values() {
+            for (_, tx) in r.sessions.values() {
                 let _ = tx.send(AgentEvent::Exited("agent process exited".into()));
             }
         });
@@ -166,7 +170,8 @@ impl Agent {
     }
 
     /// Sends this session's events to `events` (including any that arrived early).
-    fn subscribe(&self, session: &str, events: mpsc::UnboundedSender<AgentEvent>) {
+    /// Returns the registration token needed to unsubscribe.
+    fn subscribe(&self, session: &str, events: mpsc::UnboundedSender<AgentEvent>) -> u64 {
         let mut r = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         for ev in r.early.remove(session).unwrap_or_default() {
             let _ = events.send(ev);
@@ -174,14 +179,24 @@ impl Agent {
         if let Some(why) = &r.exited {
             let _ = events.send(AgentEvent::Exited(why.clone()));
         }
-        r.sessions.insert(session.to_owned(), events);
+        r.next_token += 1;
+        let token = r.next_token;
+        if r.sessions.insert(session.to_owned(), (token, events)).is_some() {
+            tracing::warn!(session, "agent reused a session id; the newer session takes it");
+        }
+        token
     }
 
     /// Stops routing a session's events (it ended; the process may live on).
-    pub fn unsubscribe(&self, session: &SessionId) {
+    /// Only the registration with `token` is removed: a newer session that
+    /// reused the id keeps its channel.
+    pub fn unsubscribe(&self, session: &SessionId, token: u64) {
         let mut r = self.routes.lock().unwrap_or_else(|e| e.into_inner());
-        r.sessions.remove(&session.to_string());
-        r.early.remove(&session.to_string());
+        let id = session.to_string();
+        if r.sessions.get(&id).is_some_and(|(t, _)| *t == token) {
+            r.sessions.remove(&id);
+            r.early.remove(&id);
+        }
     }
 
     /// `initialize`, once per process.
@@ -223,8 +238,8 @@ impl Agent {
         let new = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(mcp_servers);
         let resp = self.request("session/new", serde_json::to_value(new).map_err(|e| e.to_string())?).await?;
         let r: NewSessionResponse = serde_json::from_value(resp.clone()).map_err(|e| format!("bad session/new response: {e}"))?;
-        self.subscribe(&r.session_id.to_string(), events);
-        Ok(Started { id: r.session_id, name: init.name, modes: resp.get("modes").filter(|v| !v.is_null()).cloned(), config_options: resp.get("configOptions").filter(|v| !v.is_null()).cloned() })
+        let token = self.subscribe(&r.session_id.to_string(), events);
+        Ok(Started { id: r.session_id, token, name: init.name, modes: resp.get("modes").filter(|v| !v.is_null()).cloned(), config_options: resp.get("configOptions").filter(|v| !v.is_null()).cloned() })
     }
 
     /// `session/resume` (ACP), for continuing a session after the supervisor
@@ -235,17 +250,18 @@ impl Agent {
         if !init.can_resume {
             return Err("this agent can't resume sessions".into());
         }
-        self.subscribe(session_id, events);
+        let token = self.subscribe(session_id, events);
         let servers = serde_json::to_value(mcp_servers).map_err(|e| e.to_string())?;
         let resp = match self.request("session/resume", json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": servers })).await {
             Ok(r) => r,
             Err(e) => {
-                self.unsubscribe(&SessionId::new(session_id));
+                self.unsubscribe(&SessionId::new(session_id), token);
                 return Err(e);
             }
         };
         Ok(Started {
             id: SessionId::new(session_id),
+            token,
             name: init.name,
             modes: resp.get("modes").filter(|v| !v.is_null()).cloned(),
             config_options: resp.get("configOptions").filter(|v| !v.is_null()).cloned(),

@@ -48,3 +48,18 @@ Any device can run Volery's own orchestrator for multi-device tasks, using a mod
 3. Start a task and choose **Volery orchestrator** as the agent.
 
 The key is sent end-to-end encrypted to that device and stored only there (`orchestrator.json`, owner-only); the web app can see whether a key is set, never the key. Only admin browsers can change it. The orchestrator's only tools are the fleet tools for the task's signed grant, it can't approve anything (devices ask you), and it stops at a per-task token budget (2 million tokens by default). With Anthropic models that support it, refusals fall back to another model automatically (server-side fallbacks).
+
+## Coding workspaces
+
+For code, start a chat with a **branch** (or use **Workspaces → New workspace**). The device creates a `git worktree` of the repository on that branch, so several agents can work on one repository at once without touching each other's files. The workspace records the commit it started from.
+
+In the chat, **Workspace** opens a panel:
+
+- **Review**: everything the agent changed since the workspace started (including new files). Click a line to comment; **Send to agent** turns your comments into one prompt with `file:line` anchors.
+- **Run**: run a command in the workspace (tests, builds), up to 10 minutes.
+- **Git**: commit, push, and open a pull request with the device's own GitHub CLI (`gh`, signed in on the device); see the PR's checks. Volery never holds forge credentials.
+- **Archive** removes the worktree; the branch and its commits stay.
+
+The **Workspaces** board shows every workspace on your online devices by state: needs approval, running, ready for review, idle. The orchestrator can also start coding sessions on a branch (`fleet_start_session` with `cwd` and `branch`), and its results list the files each agent changed.
+
+Committing, pushing, opening PRs, running commands and archiving need an admin browser. A full interactive terminal is planned; for now, **Run** covers non-interactive commands.

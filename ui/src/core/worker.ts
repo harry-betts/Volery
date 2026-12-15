@@ -572,14 +572,14 @@ const methods: RpcMethods = {
     return { ok: true };
   },
 
-  async rpc(device, method, params) {
+  async rpc(device, method, params, timeoutMs) {
     const reqId = crypto.randomUUID();
     const env = client!.sealRpc(device, reqId, method, params ?? null);
     const result = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         rpcWaiting.delete(reqId);
         reject(new Error("The device didn't answer (is it online?)"));
-      }, 20_000);
+      }, timeoutMs ?? 20_000);
       rpcWaiting.set(reqId, { resolve, reject, timer });
     });
     await send(env);
@@ -587,7 +587,7 @@ const methods: RpcMethods = {
   },
 
   async openSession(p) {
-    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null) as {
+    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null, p.workspace ?? null) as {
       session: string;
       envelope: Uint8Array;
       task: TaskSpec | null;
@@ -600,6 +600,7 @@ const methods: RpcMethods = {
       prompt: p.prompt,
       origin: null,
       task: r.task,
+      ...(p.workspace ? { workspace: { id: p.workspace.id, branch: p.workspace.branch, base: p.workspace.base ?? null } } : {}),
     });
     loaded.add(r.session);
     await send(r.envelope);

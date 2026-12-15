@@ -324,9 +324,9 @@ impl Pool {
     }
 
     /// Done with `agent` for `session`; stops the process if nobody else uses it.
-    pub async fn release(&self, argv: &[String], agent: &Arc<Agent>, session: Option<&SessionId>) {
-        if let Some(s) = session {
-            agent.unsubscribe(s);
+    pub async fn release(&self, argv: &[String], agent: &Arc<Agent>, session: Option<(&SessionId, u64)>) {
+        if let Some((s, token)) = session {
+            agent.unsubscribe(s, token);
         }
         let last = {
             let mut m = self.agents.lock().unwrap_or_else(|e| e.into_inner());
@@ -366,6 +366,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         None => agent.start_session(&start.cwd, start.mcp.clone(), aev_tx).await,
     };
     let mut controls = Controls::default();
+    let token;
     let acp_sid = match started {
         Ok(st) => {
             let _ = ev.send(SessEvent::Started { agent_name: st.name, acp_session: st.id.to_string() });
@@ -374,6 +375,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             if let Some(p) = controls.payload() {
                 let _ = ev.send(SessEvent::Record { payload: p });
             }
+            token = st.token;
             st.id
         }
         Err(e) => {
@@ -451,7 +453,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                         let _ = agent.cancel(&acp_sid).await;
                     }
                     drop(asks);
-                    pool.release(&argv, &agent, Some(&acp_sid)).await;
+                    pool.release(&argv, &agent, Some((&acp_sid, token))).await;
                     let _ = ev.send(SessEvent::Ended { reason: "closed".into() });
                     return;
                 }
@@ -482,13 +484,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 Some(AgentEvent::Exited(why)) => {
                     flush_live(&mut buf, &mut buf_bytes);
                     records(compactor.end_turn(true));
-                    pool.release(&argv, &agent, Some(&acp_sid)).await;
+                    pool.release(&argv, &agent, Some((&acp_sid, token))).await;
                     let _ = ev.send(SessEvent::Ended { reason: why });
                     return;
                 }
                 None => {
                     flush_live(&mut buf, &mut buf_bytes);
-                    pool.release(&argv, &agent, Some(&acp_sid)).await;
+                    pool.release(&argv, &agent, Some((&acp_sid, token))).await;
                     let _ = ev.send(SessEvent::Ended { reason: "agent stopped".into() });
                     return;
                 }

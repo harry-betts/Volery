@@ -105,6 +105,8 @@ export interface OpenSessionArgs {
   title?: string | null;
   prompt: string;
   task?: TaskSpec | null;
+  /** Work in a new git worktree of the repository at `cwd` on `branch`, or an existing workspace. */
+  workspace?: { id: string; branch: string; base?: string | null } | null;
 }
 
 export interface DirEntry {
@@ -154,7 +156,7 @@ export interface RpcMethods {
   setRetention(days: number): Promise<{ ok: true }>;
   sendPolicy(device: string, policy: DevicePolicy): Promise<{ ok: true }>;
   /** Encrypted request to a device: `fs.list`, `git.status`, `git.diff`, `agents.list`. */
-  rpc(device: string, method: string, params?: unknown): Promise<unknown>;
+  rpc(device: string, method: string, params?: unknown, timeoutMs?: number): Promise<unknown>;
   selfTest(): Promise<{ value: SelfTestResult; ms: number }>;
   forgetBrowser(): Promise<{ ok: true }>;
 }

@@ -243,7 +243,8 @@ pub async fn main() {
                     .and_then(|a| a.iter().find(|s| s.get("name").and_then(Value::as_str) == Some("volery-fleet")).cloned());
                 let sid = match msg.pointer("/params/sessionId").and_then(Value::as_str) {
                     Some(s) => s.to_owned(),
-                    None => format!("mock-{}", next.fetch_add(1, Ordering::Relaxed)),
+                    // Unique across restarts of this process, like a real agent's ids.
+                    None => format!("mock-{}-{}", std::process::id(), next.fetch_add(1, Ordering::Relaxed)),
                 };
                 sessions.insert(sid.clone(), (Arc::new(AtomicBool::new(false)), fleet));
                 let (mode, model) = settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into())).clone();

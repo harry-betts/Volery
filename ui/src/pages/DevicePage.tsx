@@ -1,9 +1,10 @@
 import clsx from "clsx";
-import { FileDiff, FolderOpen, Lock, MessageSquarePlus, Settings2, Sparkles, Trash2, X } from "lucide-react";
+import { FileDiff, FolderOpen, GitBranch, Lock, MessageSquarePlus, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ChatItems, Composer } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
+import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
@@ -65,6 +66,7 @@ function NewChat({ device }: { device: string }) {
   const name = useStore((s) => s.roster?.endpoints.find((e) => e.id === device)?.name ?? "this device");
   const [agent, setAgent] = useState("");
   const [cwd, setCwd] = useState("");
+  const [branch, setBranch] = useState("");
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const agents = info?.agents ?? [];
@@ -101,6 +103,12 @@ function NewChat({ device }: { device: string }) {
                   </Button>
                 </div>
               </Field>
+              <Field label="Branch (optional)" hint="For code: the agent works on this branch in its own worktree of the repository above.">
+                <div className="relative">
+                  <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+                  <input className={clsx(inputClass, "pl-9")} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="e.g. fix/login-timeout" spellCheck={false} />
+                </div>
+              </Field>
             </div>
           )}
           {picking && (
@@ -123,7 +131,15 @@ function NewChat({ device }: { device: string }) {
             disabled={!chosen}
             placeholder={chosen ? `Ask ${agentName(info, chosen)} on ${name}…` : "No agent available"}
             onSend={async (text) => {
-              const { session } = await core.openSession({ device, agent: chosen, cwd: cwd.trim(), title: null, prompt: text });
+              const b = branch.trim();
+              const { session } = await core.openSession({
+                device,
+                agent: chosen,
+                cwd: cwd.trim(),
+                title: null,
+                prompt: text,
+                workspace: b ? { id: "", branch: b } : null,
+              });
               navigate(`/device/${device}/s/${session}`);
             }}
           />
@@ -143,6 +159,9 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   const online = useStore((s) => s.online.has(session.device));
   const [changes, setChanges] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // Coding sessions work in a workspace: review, run and git live in a side panel.
+  const [ws, refreshWs] = useSessionWorkspace(session.device, session.id, online && !embedded, session.items.length);
+  const [panel, setPanel] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const navigate = useNavigate();
 
@@ -162,108 +181,148 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
 
   const ended = session.status === "ended";
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col">
-      {!compactHeader && (
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
-          <StatusDot online={!ended} busy={session.status === "working"} />
-          <div className="min-w-0">
-            <h1 className="truncate text-[15px] font-semibold">{session.title || "Chat"}</h1>
-            <p className="truncate text-[12.5px] text-muted">
-              {deviceName} · {name}
-              {session.cwd && (
-                <>
-                  {" · "}
-                  <FolderOpen className="mb-px inline size-3.5" /> {session.cwd}
-                </>
-              )}
-            </p>
-          </div>
-          <span className="flex-1" />
-          {session.cwd && (
-            <Button size="sm" variant="ghost" disabled={!online} onClick={() => setChanges(true)} title={online ? "Uncommitted changes in this folder" : "The device is offline"}>
-              <FileDiff className="size-4" /> Changes
-            </Button>
-          )}
-          {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
-          <span className="hidden xl:inline-flex">
-            <Badge tone="ok">
-              <Lock className="size-3" /> Post-quantum E2EE
-            </Badge>
-          </span>
-          {ended && admin && (
-            <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete this chat's history from the server">
-              <Trash2 className="size-4" /> Delete
-            </Button>
-          )}
-          {deleting && (
-            <Modal title="Delete this chat?" onClose={() => setDeleting(false)}>
-              <p className="text-[14.5px] leading-relaxed text-fg-soft">Its history is removed from the server for all your browsers. This can't be undone.</p>
-              <div className="mt-6 flex justify-end gap-2">
-                <Button onClick={() => setDeleting(false)}>Cancel</Button>
+    <div className="flex h-full min-w-0 flex-1">
+      <div className="flex h-full min-w-0 flex-1 flex-col">
+        {!compactHeader && (
+          <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
+            <StatusDot online={!ended} busy={session.status === "working"} />
+            <div className="min-w-0">
+              <h1 className="truncate text-[15px] font-semibold">{session.title || "Chat"}</h1>
+              <p className="truncate text-[12.5px] text-muted">
+                {deviceName} · {name}
+                {session.cwd && (
+                  <>
+                    {" · "}
+                    <FolderOpen className="mb-px inline size-3.5" /> {session.cwd}
+                  </>
+                )}
+              </p>
+            </div>
+            <span className="flex-1" />
+            {ws ? (
+              <Button size="sm" variant="ghost" onClick={() => setPanel(!panel)} title="Review, run commands, commit and open a PR">
+                <PanelRight className="size-4" /> Workspace
+              </Button>
+            ) : (
+              session.cwd && (
                 <Button
-                  variant="danger"
-                  onClick={() => {
-                    setDeleting(false);
-                    void core.deleteSession(session.id).then(
-                      () => {
-                        navigate(`/device/${session.device}`);
-                        forgetSession(session.id);
-                        toast("Chat deleted.");
-                      },
-                      (e) => toast(String(e instanceof Error ? e.message : e), "error"),
-                    );
-                  }}
+                  size="sm"
+                  variant="ghost"
+                  disabled={!online}
+                  onClick={() => setChanges(true)}
+                  title={online ? "Uncommitted changes in this folder" : "The device is offline"}
                 >
-                  Delete chat
+                  <FileDiff className="size-4" /> Changes
                 </Button>
-              </div>
-            </Modal>
-          )}
-          {!ended && (
-            <Button size="sm" variant="ghost" onClick={() => void core.sendInSession(session.id, { type: "session_close" }).catch((e) => toast(String(e), "error"))} title="End this chat and stop the agent process">
-              <X className="size-4" /> End
-            </Button>
-          )}
-        </header>
-      )}
-      <div
-        ref={scroller}
-        className="min-h-0 flex-1 overflow-y-auto"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-        }}
-      >
-        <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5", embedded ? "px-4 py-4" : "px-6 py-8")}>
-          <ChatItems session={session} agentName={name} />
-          <div ref={bottom} />
+              )
+            )}
+            {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
+            <span className="hidden xl:inline-flex">
+              <Badge tone="ok">
+                <Lock className="size-3" /> Post-quantum E2EE
+              </Badge>
+            </span>
+            {ended && admin && (
+              <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete this chat's history from the server">
+                <Trash2 className="size-4" /> Delete
+              </Button>
+            )}
+            {deleting && (
+              <Modal title="Delete this chat?" onClose={() => setDeleting(false)}>
+                <p className="text-[14.5px] leading-relaxed text-fg-soft">Its history is removed from the server for all your browsers. This can't be undone.</p>
+                <div className="mt-6 flex justify-end gap-2">
+                  <Button onClick={() => setDeleting(false)}>Cancel</Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      setDeleting(false);
+                      void core.deleteSession(session.id).then(
+                        () => {
+                          navigate(`/device/${session.device}`);
+                          forgetSession(session.id);
+                          toast("Chat deleted.");
+                        },
+                        (e) => toast(String(e instanceof Error ? e.message : e), "error"),
+                      );
+                    }}
+                  >
+                    Delete chat
+                  </Button>
+                </div>
+              </Modal>
+            )}
+            {!ended && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => void core.sendInSession(session.id, { type: "session_close" }).catch((e) => toast(String(e), "error"))}
+                title="End this chat and stop the agent process"
+              >
+                <X className="size-4" /> End
+              </Button>
+            )}
+          </header>
+        )}
+        <div
+          ref={scroller}
+          className="min-h-0 flex-1 overflow-y-auto"
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          }}
+        >
+          <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5", embedded ? "px-4 py-4" : "px-6 py-8")}>
+            <ChatItems session={session} agentName={name} />
+            <div ref={bottom} />
+          </div>
         </div>
+        {embedded ? (
+          <div className="shrink-0 border-t border-border px-4 py-2.5 text-right">
+            <Link to={`/device/${session.device}/s/${session.id}`} className="text-[13px] font-medium text-accent hover:underline">
+              Open full chat →
+            </Link>
+          </div>
+        ) : (
+          <div className="shrink-0 px-6 pb-6">
+            <div className="mx-auto max-w-3xl">
+              <Composer
+                disabled={ended}
+                working={session.status === "working"}
+                onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
+                placeholder={ended ? "This chat has ended. Start a new one." : `Message ${name} on ${deviceName}…`}
+                controls={session.controls}
+                allowImages
+                onSetMode={(mode_id) => void core.sendInSession(session.id, { type: "set_mode", mode_id }).catch((e) => toast(String(e), "error"))}
+                onSetConfig={(config_id, value) =>
+                  void core
+                    .sendInSession(session.id, {
+                      type: "set_config_option",
+                      config_id,
+                      value,
+                    })
+                    .catch((e) => toast(String(e), "error"))
+                }
+                onSend={async (text, images) => {
+                  // Omit `images` when empty: an `undefined` field isn't "missing" to the core.
+                  await core.sendInSession(session.id, images.length ? { type: "prompt", text, images } : { type: "prompt", text });
+                }}
+              />
+            </div>
+          </div>
+        )}
       </div>
-      {embedded ? (
-        <div className="shrink-0 border-t border-border px-4 py-2.5 text-right">
-          <Link to={`/device/${session.device}/s/${session.id}`} className="text-[13px] font-medium text-accent hover:underline">
-            Open full chat →
-          </Link>
-        </div>
-      ) : (
-      <div className="shrink-0 px-6 pb-6">
-        <div className="mx-auto max-w-3xl">
-          <Composer
-            disabled={ended}
-            working={session.status === "working"}
-            onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
-            placeholder={ended ? "This chat has ended. Start a new one." : `Message ${name} on ${deviceName}…`}
-            controls={session.controls}
-            allowImages
-            onSetMode={(mode_id) => void core.sendInSession(session.id, { type: "set_mode", mode_id }).catch((e) => toast(String(e), "error"))}
-            onSetConfig={(config_id, value) => void core.sendInSession(session.id, { type: "set_config_option", config_id, value }).catch((e) => toast(String(e), "error"))}
-            onSend={async (text, images) => {
-              // Omit `images` when empty: an `undefined` field isn't "missing" to the core.
-              await core.sendInSession(session.id, images.length ? { type: "prompt", text, images } : { type: "prompt", text });
-            }}
-          />
-        </div>
-      </div>
+      {ws && panel && (
+        <WorkspacePanel
+          device={session.device}
+          session={session.id}
+          title={session.title}
+          row={ws}
+          onClose={() => setPanel(false)}
+          onArchived={() => {
+            setPanel(false);
+            refreshWs();
+          }}
+        />
       )}
     </div>
   );

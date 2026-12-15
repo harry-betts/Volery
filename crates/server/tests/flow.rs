@@ -106,7 +106,7 @@ async fn full_flow() {
     // ---- open, records, live ----------------------------------------------
     let sid = volery_core::new_id().unwrap();
     let mut c_sess = Session::create(account_id, sid, Recipients::endpoint_and_clients(device.id)).unwrap();
-    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hello".into(), origin: None, task: None };
+    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hello".into(), origin: None, task: None, workspace: None };
     let env = c_sess.seal_open(&acct.identity, &open, &targets(&roster2, &[device.id]).unwrap()).unwrap();
     assert!(matches!(client.request(Request::Send { env: env.clone() }).await.unwrap(), Response::Sent { cursor: 0 }));
     assert!(client.request(Request::Send { env }).await.is_err(), "replayed envelope accepted");

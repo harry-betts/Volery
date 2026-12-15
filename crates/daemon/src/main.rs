@@ -22,6 +22,7 @@ mod orchestrate;
 mod rpc;
 mod run;
 mod sessiond;
+mod workspaces;
 
 use std::time::Duration;
 

@@ -25,6 +25,11 @@ pub enum Payload {
         origin: Option<TaskOrigin>,
         /// Set when this session *is* a task's orchestrator session.
         task: Option<TaskSpec>,
+        /// Work in a git worktree of `cwd` (a repository) on its own branch,
+        /// created by the device, or an existing workspace (DESIGN.md §9).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        workspace: Option<WorkspaceRequest>,
     },
     /// A user (or orchestrator) message to the agent.
     Prompt {
@@ -241,6 +246,21 @@ pub struct FileDiff {
     pub old_text: Option<String>,
     /// New text.
     pub new_text: String,
+}
+
+/// Where a coding session works.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct WorkspaceRequest {
+    /// An existing workspace id (continue there), or empty to create one.
+    #[serde(default)]
+    pub id: String,
+    /// Branch for a new workspace (created from `base` if it doesn't exist).
+    #[serde(default)]
+    pub branch: String,
+    /// Base ref for a new branch (default: the repository's current HEAD).
+    #[serde(default)]
+    pub base: Option<String>,
 }
 
 /// A note about a device.

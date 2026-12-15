@@ -205,7 +205,7 @@ impl Browser {
     async fn open(&mut self, device: Id, agent: &str, prompt: &str, task: Option<TaskSpec>) -> Id {
         let sid = volery_core::new_id().unwrap();
         let mut s = Session::create(self.acct.keyring.account, sid, Recipients::endpoint_and_clients(device)).unwrap();
-        let p = Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task };
+        let p = Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None };
         let env = s.seal_open(&self.acct.identity, &p, &session::targets(&self.roster, &[device]).unwrap()).unwrap();
         self.conn.request(Request::Send { env }).await.unwrap();
         self.sessions.insert(sid, s);

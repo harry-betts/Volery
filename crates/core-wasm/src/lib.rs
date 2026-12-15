@@ -489,7 +489,9 @@ impl Client {
 
     /// Opens a session on `device`. Returns `{session, envelope}`.
     #[wasm_bindgen(js_name = openSession)]
-    pub fn open_session(&mut self, device: &str, agent: &str, cwd: &str, title: Option<String>, prompt: &str, task: JsValue) -> Result<JsValue, JsError> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_session(&mut self, device: &str, agent: &str, cwd: &str, title: Option<String>, prompt: &str, task: JsValue, workspace: JsValue) -> Result<JsValue, JsError> {
+        let workspace: Option<volery_protocol::payload::WorkspaceRequest> = if workspace.is_null() || workspace.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(workspace)?) };
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         let dev = id(device)?;
         let mut task: Option<TaskSpec> = if task.is_null() || task.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(task)?) };
@@ -505,7 +507,7 @@ impl Client {
         }
         let sid = volery_core::new_id().map_err(js)?;
         let mut s = Session::create(self.keyring.account, sid, Recipients::endpoint_and_clients(dev)).map_err(js)?;
-        let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task };
+        let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task, workspace };
         let env = s.seal_open(&self.me, &p, &session::targets(roster, &[dev]).map_err(js)?).map_err(js)?;
         self.sessions.insert(sid, s);
         #[derive(Serialize)]
@@ -641,9 +643,16 @@ impl Client {
             None => (session::open_direct(&env, &unwrap, roster).map_err(js)?.1, false),
             Some(sid) => {
                 if let Some(s) = self.sessions.get_mut(&sid) {
-                    match s.receive(&env, &unwrap, roster).map_err(js)? {
-                        Received::New(p) => (p, h.kind == Kind::Open),
-                        Received::Duplicate => return Ok(JsValue::NULL),
+                    match s.receive(&env, &unwrap, roster) {
+                        Ok(Received::New(p)) => (p, h.kind == Kind::Open),
+                        Ok(Received::Duplicate) => return Ok(JsValue::NULL),
+                        // A later key we haven't loaded yet (the session was rekeyed
+                        // while we only had its opening): fetch its history instead.
+                        Err(volery_core::Error::Invalid(m)) if m.starts_with("no key for epoch") => {
+                            kind = "unknown_session";
+                            (Payload::Cancel, false)
+                        }
+                        Err(e) => return Err(js(e)),
                     }
                 } else if h.kind == Kind::Open {
                     let recipients = Recipients { endpoints: h.to.endpoints.clone(), clients: true };

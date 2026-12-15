@@ -612,7 +612,7 @@ impl Daemon {
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, payload: Payload) {
         self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None });
 
-        let Payload::SessionOpen { agent, cwd, prompt, origin, task, .. } = payload else {
+        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, .. } = payload else {
             self.end_with_error(sid, "first message was not a session request".into()).await;
             return;
         };
@@ -643,9 +643,31 @@ impl Daemon {
             self.end_with_error(sid, format!("agent {agent:?} isn't installed on this device")).await;
             return;
         };
-        let cwd = match config::resolve_cwd(&cwd, &policy.allowed_cwds) {
-            Ok(c) => c,
-            Err(e) => {
+        let cwd = match (&workspace, config::resolve_cwd(&cwd, &policy.allowed_cwds)) {
+            // Continue in an existing workspace (its worktree lives in the state dir).
+            (Some(w), _) if !w.id.is_empty() => match crate::workspaces::find(&w.id) {
+                Some(ws) => {
+                    crate::workspaces::add_session(&ws.id, &hex(&sid));
+                    std::path::PathBuf::from(ws.path)
+                }
+                None => {
+                    self.end_with_error(sid, "that workspace no longer exists".into()).await;
+                    return;
+                }
+            },
+            // A new workspace: a worktree of the repository at `cwd` on its own branch.
+            (Some(w), Ok(repo)) => match crate::workspaces::create(&repo, &w.branch, w.base.as_deref()).await {
+                Ok(ws) => {
+                    crate::workspaces::add_session(&ws.id, &hex(&sid));
+                    std::path::PathBuf::from(ws.path)
+                }
+                Err(e) => {
+                    self.end_with_error(sid, format!("couldn't create the workspace: {e}")).await;
+                    return;
+                }
+            },
+            (_, Ok(c)) => c,
+            (_, Err(e)) => {
                 self.end_with_error(sid, e).await;
                 return;
             }

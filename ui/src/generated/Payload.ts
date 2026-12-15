@@ -14,6 +14,7 @@ import type { Risk } from "./Risk";
 import type { Scope } from "./Scope";
 import type { TaskOrigin } from "./TaskOrigin";
 import type { TaskSpec } from "./TaskSpec";
+import type { WorkspaceRequest } from "./WorkspaceRequest";
 
 /**
  * A message between endpoints.
@@ -42,7 +43,12 @@ origin: TaskOrigin | null,
 /**
  * Set when this session *is* a task's orchestrator session.
  */
-task: TaskSpec | null, } | { "type": "prompt", 
+task: TaskSpec | null, 
+/**
+ * Work in a git worktree of `cwd` (a repository) on its own branch,
+ * created by the device, or an existing workspace (DESIGN.md §9).
+ */
+workspace?: WorkspaceRequest, } | { "type": "prompt", 
 /**
  * Message text.
  */

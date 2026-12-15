@@ -11,6 +11,7 @@ import { Approvals } from "./pages/Approvals";
 import { DevicePage } from "./pages/DevicePage";
 import { Fleet } from "./pages/Fleet";
 import { Inbox } from "./pages/Inbox";
+import { Workspaces } from "./pages/Workspaces";
 import { Onboarding } from "./pages/Onboarding";
 import { Settings } from "./pages/Settings";
 import { NewTask, TaskList, TaskView } from "./pages/Tasks";
@@ -24,6 +25,7 @@ const router = createBrowserRouter([
     children: [
       { path: "/", element: <Inbox /> },
       { path: "/devices", element: <Fleet /> },
+      { path: "/workspaces", element: <Workspaces /> },
       { path: "/device/:id", element: <DevicePage /> },
       { path: "/device/:id/s/:sid", element: <DevicePage /> },
       { path: "/device/:id/:tab", element: <DevicePage /> },

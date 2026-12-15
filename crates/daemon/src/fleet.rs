@@ -102,7 +102,8 @@ fn tools() -> Value {
                 "device": {"type": "string", "description": "Device id or name from fleet_list_devices"},
                 "prompt": {"type": "string", "description": "Clear, self-contained instructions for that device's agent"},
                 "agent": {"type": "string", "description": "Agent id on that device (optional; defaults to its first agent)"},
-                "cwd": {"type": "string", "description": "Working directory on that device (optional)"}
+                "cwd": {"type": "string", "description": "Working directory on that device (optional). For coding, the git repository"},
+                "branch": {"type": "string", "description": "For coding: work on this branch in a fresh git worktree of the repository at cwd, so parallel agents never collide (optional)"}
             }, "additionalProperties": false}
         },
         {

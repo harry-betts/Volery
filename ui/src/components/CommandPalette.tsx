@@ -46,6 +46,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
     const base: Cmd[] = [
       { id: "inbox", label: "Inbox", icon: Inbox, run: go("/") },
       { id: "devices", label: "Devices", icon: LayoutGrid, run: go("/devices") },
+      { id: "workspaces", label: "Workspaces", icon: LayoutGrid, run: go("/workspaces"), keywords: "code branch worktree board" },
       { id: "tasks", label: "Tasks", icon: ListTodo, run: go("/tasks") },
       { id: "new-task", label: "New task across devices", icon: Sparkles, run: go("/tasks/new"), keywords: "orchestrate" },
       { id: "settings", label: "Settings", icon: Settings, run: go("/settings"), keywords: "browsers recovery retention" },
