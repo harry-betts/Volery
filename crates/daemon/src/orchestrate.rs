@@ -277,32 +277,11 @@ impl Daemon {
         // Only the device's own messages describe its work; client messages
         // (approvals, the user's own prompts) are just noted.
         match payload {
-            Payload::AgentUpdate { updates } if role == Role::Device => {
-                for u in updates {
-                    match u.get("sessionUpdate").and_then(Value::as_str) {
-                        Some("agent_message_chunk") => {
-                            if let Some(t) = u.pointer("/content/text").and_then(Value::as_str) {
-                                child.current.push_str(t);
-                            }
-                        }
-                        Some("tool_call") => {
-                            let title = u.get("title").and_then(Value::as_str).unwrap_or("tool");
-                            child.current.push_str(&format!("\n[tool: {title}]\n"));
-                        }
-                        Some("tool_call_update") => {
-                            if let Some(st) = u.get("status").and_then(Value::as_str).filter(|s| *s == "completed" || *s == "failed") {
-                                let out: String = u
-                                    .get("content")
-                                    .and_then(Value::as_array)
-                                    .map(|a| a.iter().filter_map(|c| c.pointer("/content/text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
-                                    .unwrap_or_default();
-                                let out: String = out.chars().take(2000).collect();
-                                child.current.push_str(&format!("[tool {st}]{}\n", if out.is_empty() { String::new() } else { format!("\n{out}") }));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+            // Live updates are best-effort; the durable records describe the work.
+            Payload::AgentMessage { text } if role == Role::Device => child.current.push_str(&text),
+            Payload::ToolCall { title, status, output, .. } if role == Role::Device => {
+                let out: String = output.chars().take(2000).collect();
+                child.current.push_str(&format!("\n[tool: {title} — {status}]{}\n", if out.is_empty() { String::new() } else { format!("\n{out}") }));
             }
             Payload::PermissionRequest { summary, .. } => {
                 // Often resolved instantly by policy; the resolution line says how.

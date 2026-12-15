@@ -1,14 +1,16 @@
-//! The daemon's main loop: stay connected, open sessions, bridge them to
-//! agents, enforce policy and permissions (DESIGN.md §5.3, §9).
+//! `voleryd run`: network identity, keys, policy and approvals (DESIGN.md §8).
+//!
+//! Agents themselves run in `sessiond` (see `sessiond.rs`), which survives
+//! restarts of this process. Here we turn its events into signed, encrypted
+//! envelopes — durable **records** and unstored **live** updates — publish
+//! device state as **slots**, and decide permission questions.
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use agent_client_protocol_schema::v1::{McpServer, RequestPermissionOutcome, RequestPermissionRequest, SessionId};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use volery_core::{
@@ -18,61 +20,63 @@ use volery_core::{
 use volery_net::Connection;
 use volery_protocol::{
     Envelope, Id, Kind, Payload, Recipients,
-    payload::{Decision, DevicePolicy, PermissionDefault, Risk, Scope, TaskOrigin},
+    payload::{Decision, DevicePolicy, LiveSession, PendingApproval, PermissionDefault, Risk, Scope, TaskSpec},
     roster::{Role, Roster, SignedRoster},
     wire::{Push, Request},
 };
 
 use crate::{
-    acp::{self, Agent, AgentEvent},
+    agent::{SessEvent, StartSpec},
     config::{self, AgentSpec, Paths, State},
+    sessiond::{self, FromSessiond, ToSessiond},
 };
 
-/// Agent updates are batched into one envelope per this interval (DESIGN.md §6.5).
-const BATCH: Duration = Duration::from_millis(250);
-const BATCH_BYTES: usize = 16 * 1024;
-/// Rotate a session's key after this many envelopes from us.
+/// Rotate a session's key at least this often (in addition to every turn).
 const REKEY_EVERY: u32 = 1000;
 
-enum Cmd {
-    Prompt(String),
-    Cancel,
-    Close,
-}
-
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Ev {
-    Started { sid: Id, agent_name: Option<String> },
-    Failed { sid: Id, error: String },
-    Updates { sid: Id, updates: Vec<Value> },
-    Permission { sid: Id, request: Box<RequestPermissionRequest>, raw: Value, reply: oneshot::Sender<RequestPermissionOutcome> },
-    TurnEnd { sid: Id, stop: String },
-    Ended { sid: Id, reason: String },
+    Sessiond(FromSessiond),
     /// A fleet tool call from an orchestrator session's MCP helper.
     Fleet { req: Value, reply: oneshot::Sender<Value> },
+    /// An RPC request finished; reply to the browser that asked.
+    RpcDone { to: Id, id: String, result: Result<Value, String> },
 }
 
-struct PendingAsk {
-    reply: oneshot::Sender<RequestPermissionOutcome>,
-    request: Box<RequestPermissionRequest>,
-    /// What "allow for this session" remembers: the exact tool kind + command/path.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct PendingAsk {
     allow_key: String,
-    deadline: Instant,
-}
-
-fn allow_key(kind: &str, summary: &str) -> String {
-    format!("{kind}\u{0}{summary}")
+    summary: String,
+    tool: String,
+    risk: Risk,
+    orchestrated: bool,
+    /// Unix seconds; `None` = wait for a person indefinitely.
+    deadline: Option<u64>,
 }
 
 pub(crate) struct Live {
     pub(crate) sess: Session,
-    cmd: mpsc::UnboundedSender<Cmd>,
     /// Orchestrator host that opened this session, if any.
     pub(crate) orchestrator: Option<Id>,
     pending: HashMap<String, PendingAsk>,
     session_allow: HashSet<String>,
-    next_request: u64,
     /// Set when this session is a task's orchestrator.
     pub(crate) task: Option<crate::orchestrate::TaskState>,
+    state: &'static str,
+    fleet_token: Option<String>,
+}
+
+/// What survives a `voleryd` restart for each session.
+#[derive(Serialize, Deserialize)]
+struct PersistedSession {
+    sid: String,
+    endpoints: Vec<String>,
+    keys: Vec<(u32, String)>,
+    orchestrator: Option<String>,
+    pending: HashMap<String, PendingAsk>,
+    session_allow: HashSet<String>,
+    task: Option<TaskSpec>,
+    fleet_token: Option<String>,
 }
 
 pub(crate) struct Daemon {
@@ -87,19 +91,25 @@ pub(crate) struct Daemon {
     pub(crate) sessions: HashMap<Id, Live>,
     pub(crate) agents: Vec<AgentSpec>,
     pub(crate) ev_tx: mpsc::UnboundedSender<Ev>,
-    /// Sessions this host started on other devices for its orchestrator sessions.
     pub(crate) children: HashMap<Id, crate::orchestrate::Child>,
     pub(crate) waiters: Vec<crate::orchestrate::Waiter>,
-    /// Device info last stored in history (without load), to avoid repeats.
-    last_info: Option<String>,
-    /// Fleet MCP access tokens → orchestrator session (never on a command line).
     pub(crate) fleet_tokens: HashMap<String, Id>,
-    /// Extra MCP servers offered to orchestrator sessions (M4).
     pub fleet_mcp: Option<crate::fleet::McpProvider>,
+    sessiond: Option<sessiond::Client>,
+    /// Highest sessiond event seq handled but not yet acknowledged.
+    unacked: Option<u64>,
+}
+
+fn allow_key(kind: &str, summary: &str) -> String {
+    format!("{kind}\u{0}{summary}")
 }
 
 fn hex(id: &Id) -> String {
     volery_core::id_hex(id)
+}
+
+fn now_s() -> u64 {
+    volery_core::now_ms() / 1000
 }
 
 fn risk_for(kind: &str, summary: &str) -> Risk {
@@ -121,161 +131,226 @@ fn summary_of(raw: &Value) -> String {
         .unwrap_or_else(|| "tool use".into())
 }
 
+fn fpr_of(state: &State) -> [u8; 32] {
+    ::hex::decode(&state.account_fpr).ok().and_then(|v| v.try_into().ok()).unwrap_or([0; 32])
+}
+
 impl Daemon {
     pub fn load(paths: Paths) -> Result<(Self, mpsc::UnboundedReceiver<Ev>), String> {
         let state = paths.state().ok_or("not joined yet — run `voleryd join <code>` first")?;
         let me = paths.identity().ok_or("identity missing — re-join this device")?;
         let chain = paths.roster_chain().ok_or("roster missing — re-join this device")?;
-        let fpr: [u8; 32] = ::hex::decode(&state.ark_fpr).ok().and_then(|v| v.try_into().ok()).ok_or("bad state.json")?;
-        let roster = verify_any(&chain, &fpr).map_err(|e| format!("stored roster invalid: {e}"))?;
+        let roster = SignedRoster::verify_chain(&chain, Some(&fpr_of(&state))).map_err(|e| format!("stored roster invalid: {e}"))?;
         let account = volery_core::id_from_hex(&state.account).map_err(|e| e.to_string())?;
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let agents = config::detect_agents(&paths);
-        Ok((
-            Self {
-                paths,
-                state,
-                account,
-                me,
-                chain,
-                roster,
-                conn: None,
-                outbox: VecDeque::new(),
-                sessions: HashMap::new(),
-                agents,
-                ev_tx,
-                children: HashMap::new(),
-                last_info: None,
-                fleet_tokens: HashMap::new(),
-                waiters: Vec::new(),
-                fleet_mcp: None,
-            },
-            ev_rx,
-        ))
+        let mut d = Self {
+            paths,
+            state,
+            account,
+            me,
+            chain,
+            roster,
+            conn: None,
+            outbox: VecDeque::new(),
+            sessions: HashMap::new(),
+            agents,
+            ev_tx,
+            children: HashMap::new(),
+            waiters: Vec::new(),
+            fleet_tokens: HashMap::new(),
+            fleet_mcp: None,
+            sessiond: None,
+            unacked: None,
+        };
+        d.restore_sessions();
+        Ok((d, ev_rx))
     }
 
     pub fn events(&self) -> mpsc::UnboundedSender<Ev> {
         self.ev_tx.clone()
     }
 
-
-    fn policy(&self) -> DevicePolicy {
+    pub(crate) fn policy(&self) -> DevicePolicy {
         self.paths.remote_policy().restrict(&self.paths.local_policy())
     }
 
-    fn targets(&self, extra: &[Id]) -> Vec<WrapTarget> {
-        session::targets(&self.roster, extra).unwrap_or_default()
+    pub(crate) fn client_targets(&self) -> Vec<WrapTarget> {
+        session::targets(&self.roster, &[]).unwrap_or_default()
     }
+
+    // ---- persistence ------------------------------------------------------------
+
+    fn persist_sessions(&self) {
+        let v: Vec<PersistedSession> = self
+            .sessions
+            .iter()
+            .map(|(id, l)| PersistedSession {
+                sid: hex(id),
+                endpoints: l.sess.recipients.endpoints.iter().map(hex).collect(),
+                keys: l.sess.export_keys().into_iter().map(|(e, k)| (e, ::hex::encode(k))).collect(),
+                orchestrator: l.orchestrator.as_ref().map(hex),
+                pending: l.pending.clone(),
+                session_allow: l.session_allow.clone(),
+                task: l.task.as_ref().map(|t| t.spec.clone()),
+                fleet_token: l.fleet_token.clone(),
+            })
+            .collect();
+        let _ = self.paths.write_secret("sessions.json", &serde_json::to_vec(&v).unwrap_or_default());
+    }
+
+    fn restore_sessions(&mut self) {
+        let Ok(b) = std::fs::read(self.paths.dir.join("sessions.json")) else { return };
+        let Ok(v) = serde_json::from_slice::<Vec<PersistedSession>>(&b) else { return };
+        for p in v {
+            let Ok(sid) = volery_core::id_from_hex(&p.sid) else { continue };
+            let endpoints = p.endpoints.iter().filter_map(|h| volery_core::id_from_hex(h).ok()).collect();
+            let keys: Vec<(u32, [u8; 32])> = p.keys.iter().filter_map(|(e, k)| Some((*e, ::hex::decode(k).ok()?.try_into().ok()?))).collect();
+            let sess = Session::restore(self.account, sid, Recipients { endpoints, clients: true }, &keys);
+            if let Some(t) = &p.fleet_token {
+                self.fleet_tokens.insert(t.clone(), sid);
+            }
+            self.sessions.insert(
+                sid,
+                Live {
+                    sess,
+                    orchestrator: p.orchestrator.and_then(|h| volery_core::id_from_hex(&h).ok()),
+                    pending: p.pending,
+                    session_allow: p.session_allow,
+                    task: p.task.map(crate::orchestrate::TaskState::new),
+                    state: "idle",
+                    fleet_token: p.fleet_token,
+                },
+            );
+        }
+        tracing::info!(count = self.sessions.len(), "restored session state");
+    }
+
+    // ---- sending ----------------------------------------------------------------
 
     pub(crate) async fn flush(&mut self) {
         let Some(conn) = self.conn.clone() else { return };
         while let Some(env) = self.outbox.pop_front() {
             if let Err(e) = conn.request(Request::Send { env: env.clone() }).await {
-                tracing::warn!("send failed, will retry after reconnect: {e}");
-                self.outbox.push_front(env);
-                if !conn.is_open() {
-                    self.conn = None;
+                if e.to_string().contains("duplicate") {
+                    continue; // already stored before a reconnect
                 }
-                return;
+                if !conn.is_open() {
+                    tracing::warn!("send failed, will retry after reconnect: {e}");
+                    self.outbox.push_front(env);
+                    self.conn = None;
+                    return;
+                }
+                tracing::error!("server refused an envelope: {e}");
+                continue;
             }
+        }
+        // Everything sessiond handed us is now on the server: let it forget.
+        if let (Some(seq), Some(sd)) = (self.unacked.take(), &self.sessiond) {
+            sd.send(ToSessiond::Ack { seq });
         }
     }
 
-    async fn send_in(&mut self, sid: &Id, payload: Payload) {
+    async fn record(&mut self, sid: &Id, payload: Payload) {
         let me = &self.me;
         let Some(live) = self.sessions.get_mut(sid) else { return };
         match live.sess.seal(me, &payload) {
             Ok(env) => self.outbox.push_back(env),
             Err(e) => tracing::error!("seal failed: {e}"),
         }
-        if live.sess.sent_since_rekey() >= REKEY_EVERY {
-            let extra: Vec<Id> = live.orchestrator.into_iter().collect();
-            let targets = session::targets(&self.roster, &extra).unwrap_or_default();
-            let live = self.sessions.get_mut(sid).expect("present");
-            match live.sess.rekey(&self.me, &targets) {
-                Ok(env) => {
-                    self.outbox.push_back(env);
-                    live.sess.forget_old_keys();
-                }
-                Err(e) => tracing::error!("rekey failed: {e}"),
+        self.flush().await;
+    }
+
+    async fn live(&mut self, sid: &Id, payload: Payload) {
+        if self.conn.is_none() {
+            return; // live events are best-effort; the records carry the content
+        }
+        let me = &self.me;
+        let Some(live) = self.sessions.get_mut(sid) else { return };
+        if let Ok(env) = live.sess.seal_live(me, &payload) {
+            self.outbox.push_back(env);
+            self.flush().await;
+        }
+    }
+
+    /// New epoch key for a session (after each turn; DESIGN.md §5.3). The device
+    /// then forgets older keys, so a stolen device key can't read past turns.
+    async fn rotate(&mut self, sid: &Id) {
+        let Some(live) = self.sessions.get(sid) else { return };
+        let extra: Vec<Id> = live.orchestrator.into_iter().collect();
+        let Ok(targets) = session::targets(&self.roster, &extra) else { return };
+        let live = self.sessions.get_mut(sid).expect("present");
+        match live.sess.rekey(&self.me, &targets) {
+            Ok(env) => {
+                self.outbox.push_back(env);
+                live.sess.forget_old_keys();
             }
+            Err(e) => tracing::error!("rekey failed: {e}"),
+        }
+        self.persist_sessions();
+        self.flush().await;
+    }
+
+    pub(crate) async fn slot(&mut self, name: &str, payload: Payload) {
+        match session::seal_slot(self.account, &self.me, Recipients::clients(), name, &self.client_targets(), &payload) {
+            Ok(env) => self.outbox.push_back(env),
+            Err(e) => tracing::error!("slot {name}: {e}"),
         }
         self.flush().await;
     }
 
-    /// Sends device info. Stored in history only when something other than the
-    /// load figures changed; otherwise it's ephemeral (online browsers only).
-    async fn send_device_info(&mut self) {
-        let mut p = Payload::DeviceInfo {
+    async fn publish_status(&mut self) {
+        let p = Payload::DeviceInfo {
             hostname: config::hostname(),
             os: config::os_name(),
             agents: config::agent_infos(&self.agents),
             version: env!("CARGO_PKG_VERSION").into(),
-            load: None,
+            load: config::load(),
             policy: self.policy(),
         };
-        let fingerprint = serde_json::to_string(&p).unwrap_or_default();
-        let changed = self.last_info.as_deref() != Some(fingerprint.as_str());
-        if let Payload::DeviceInfo { load, .. } = &mut p {
-            *load = config::load();
-        }
-        let to = if changed { Recipients::clients() } else { Recipients::clients_ephemeral() };
-        if changed {
-            self.last_info = Some(fingerprint);
-        }
-        match session::seal_direct(self.account, &self.me, to, Kind::Direct, &self.targets(&[]), &p) {
-            Ok(env) => self.outbox.push_back(env),
-            Err(e) => tracing::error!("device info: {e}"),
-        }
-        self.flush().await;
+        self.slot("status", p).await;
     }
 
-    /// Connects and authenticates; on success returns the push stream.
+    async fn publish_sessions(&mut self) {
+        if self.conn.is_none() {
+            return; // published on connect
+        }
+        let sessions = self.sessions.iter().map(|(id, l)| LiveSession { id: hex(id), state: if l.pending.is_empty() { l.state.into() } else { "waiting".into() } }).collect();
+        let approvals = self
+            .sessions
+            .iter()
+            .flat_map(|(id, l)| {
+                l.pending.iter().map(move |(rid, p)| PendingApproval {
+                    session: hex(id),
+                    request_id: rid.clone(),
+                    tool: p.tool.clone(),
+                    summary: p.summary.clone(),
+                    risk: p.risk,
+                    orchestrated: p.orchestrated,
+                })
+            })
+            .collect();
+        self.slot("sessions", Payload::LiveSessions { sessions }).await;
+        self.slot("approvals", Payload::PendingApprovals { approvals }).await;
+    }
+
+    // ---- connection ---------------------------------------------------------------
+
     async fn connect(&mut self) -> Result<mpsc::UnboundedReceiver<Push>, String> {
         let (conn, rx) = Connection::connect(&self.state.server).await.map_err(|e| e.to_string())?;
         conn.authenticate(self.account, &self.me).await.map_err(|e| e.to_string())?;
-        // Catch up on roster changes made while we were away.
         if let Ok(volery_protocol::wire::Response::Roster { chain }) = conn.request(Request::GetRoster).await {
             self.adopt_chain(chain);
         }
         self.conn = Some(conn);
-        self.send_device_info().await;
-        self.report_lost_sessions().await;
+        self.flush().await;
+        self.publish_status().await;
+        self.publish_sessions().await;
         Ok(rx)
     }
 
-    fn save_live_sessions(&self) {
-        let ids: Vec<String> = self.sessions.keys().map(hex).collect();
-        let _ = self.paths.write_secret("sessions.json", &serde_json::to_vec(&ids).unwrap_or_default());
-    }
-
-    /// Sessions that were running when the daemon last stopped can't continue
-    /// (their agent processes are gone). Tell browsers once, so they stop showing them as live.
-    async fn report_lost_sessions(&mut self) {
-        let path = self.paths.dir.join("sessions.json");
-        let Ok(b) = std::fs::read(&path) else { return };
-        let lost: Vec<String> = serde_json::from_slice::<Vec<String>>(&b)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|h| volery_core::id_from_hex(h).is_ok_and(|id| !self.sessions.contains_key(&id)))
-            .collect();
-        if lost.is_empty() {
-            return;
-        }
-        let p = Payload::SessionsEnded { sessions: lost, reason: "the device's daemon restarted".into() };
-        match session::seal_direct(self.account, &self.me, Recipients::clients(), Kind::Direct, &self.targets(&[]), &p) {
-            Ok(env) => {
-                self.outbox.push_back(env);
-                self.flush().await;
-                self.save_live_sessions();
-            }
-            Err(e) => tracing::error!("sessions-ended notice: {e}"),
-        }
-    }
-
     fn adopt_chain(&mut self, chain: Vec<SignedRoster>) {
-        let fpr = self.ark_fpr();
-        match verify_any(&chain, &fpr) {
+        match SignedRoster::verify_chain(&chain, Some(&fpr_of(&self.state))) {
             Ok(r) if r.version >= self.roster.version => {
                 self.roster = r;
                 self.chain = chain;
@@ -287,29 +362,45 @@ impl Daemon {
         }
     }
 
-    fn ark_fpr(&self) -> [u8; 32] {
-        ::hex::decode(&self.state.ark_fpr).ok().and_then(|v| v.try_into().ok()).unwrap_or([0; 32])
-    }
-
     fn check_revoked(&self) {
         if self.roster.entry(&self.me.id).is_none() {
             tracing::error!("this device was removed from the account; deleting its keys and stopping");
-            let _ = std::fs::remove_file(self.paths.dir.join("identity.cbor"));
-            let _ = std::fs::remove_file(self.paths.dir.join("state.json"));
+            for f in ["identity.cbor", "state.json", "sessions.json"] {
+                let _ = std::fs::remove_file(self.paths.dir.join(f));
+            }
             std::process::exit(0);
+        }
+    }
+
+    async fn connect_sessiond(&mut self) {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        match sessiond::Client::connect(tx).await {
+            Ok(c) => {
+                self.sessiond = Some(c);
+                let ev = self.ev_tx.clone();
+                tokio::spawn(async move {
+                    while let Some(m) = rx.recv().await {
+                        if ev.send(Ev::Sessiond(m)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            Err(e) => tracing::error!("session supervisor unavailable: {e}"),
         }
     }
 
     pub async fn run(mut self, mut ev_rx: mpsc::UnboundedReceiver<Ev>) {
         let mut push_rx: Option<mpsc::UnboundedReceiver<Push>> = None;
         let mut backoff = Duration::from_secs(1);
-        let mut reconnect_at = Instant::now();
+        let mut reconnect_at = tokio::time::Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
-        let mut info_tick = tokio::time::interval(Duration::from_secs(60));
+        let mut status_tick = tokio::time::interval(Duration::from_secs(60));
 
+        self.connect_sessiond().await;
         tracing::info!(device = %hex(&self.me.id), server = %self.state.server, agents = ?self.agents.iter().map(|a| &a.id).collect::<Vec<_>>(), "voleryd running");
         loop {
-            if push_rx.is_none() && Instant::now() >= reconnect_at {
+            if push_rx.is_none() && tokio::time::Instant::now() >= reconnect_at {
                 match self.connect().await {
                     Ok(rx) => {
                         tracing::info!("connected");
@@ -322,10 +413,13 @@ impl Daemon {
                     }
                     Err(e) => {
                         tracing::warn!("connect failed: {e}; retrying in {}s", backoff.as_secs());
-                        reconnect_at = Instant::now() + backoff;
+                        reconnect_at = tokio::time::Instant::now() + backoff;
                         backoff = (backoff * 2).min(Duration::from_secs(60));
                     }
                 }
+            }
+            if self.sessiond.as_ref().is_none_or(|s| !s.is_open()) {
+                self.connect_sessiond().await;
             }
             tokio::select! {
                 p = async { match push_rx.as_mut() { Some(r) => r.recv().await, None => std::future::pending().await } } => match p {
@@ -334,16 +428,19 @@ impl Daemon {
                         tracing::warn!("disconnected");
                         push_rx = None;
                         self.conn = None;
-                        reconnect_at = Instant::now() + Duration::from_secs(1);
+                        reconnect_at = tokio::time::Instant::now() + Duration::from_secs(1);
                     }
                 },
                 Some(ev) = ev_rx.recv() => self.on_event(ev).await,
-                _ = tick.tick() => { self.expire_permissions().await; self.enforce_task_limits().await; self.check_waiters(); }
-                _ = info_tick.tick() => if self.conn.is_some() { self.send_device_info().await },
+                _ = tick.tick() => {
+                    self.expire_permissions().await;
+                    self.enforce_task_limits().await;
+                    self.check_waiters();
+                }
+                _ = status_tick.tick() => if self.conn.is_some() { self.publish_status().await },
                 _ = tokio::signal::ctrl_c() => {
-                    tracing::info!("stopping");
-                    for live in self.sessions.values() { let _ = live.cmd.send(Cmd::Close); }
-                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    tracing::info!("stopping (sessions keep running in sessiond)");
+                    self.persist_sessions();
                     return;
                 }
             }
@@ -352,9 +449,11 @@ impl Daemon {
 
     async fn on_push(&mut self, p: Push) {
         match p {
-            Push::Deliver { cursor, env } => {
+            Push::Deliver { cursor, env, .. } => {
                 self.on_envelope(env).await;
-                if let Some(c) = &self.conn {
+                if cursor > 0
+                    && let Some(c) = &self.conn
+                {
                     let _ = c.request(Request::Ack { cursor }).await;
                 }
             }
@@ -368,7 +467,6 @@ impl Daemon {
                         self.check_revoked();
                     }
                     _ => {
-                        // Out of step: fetch the whole chain and verify it.
                         if let Some(c) = &self.conn
                             && let Ok(volery_protocol::wire::Response::Roster { chain }) = c.request(Request::GetRoster).await
                         {
@@ -408,7 +506,7 @@ impl Daemon {
                 }
                 let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
                 let Some(live) = self.sessions.get_mut(&sid) else {
-                    tracing::debug!("message for unknown session {} (ended or from before a restart)", hex(&sid));
+                    tracing::debug!("message for unknown session {}", hex(&sid));
                     return;
                 };
                 let payload = match live.sess.receive(&env, &unwrap, &self.roster) {
@@ -421,9 +519,10 @@ impl Daemon {
                 };
                 self.on_session_payload(sid, sender.role, h.from, payload).await;
             }
-            (Kind::Policy, None) => {
-                if sender.role != Role::Client {
-                    tracing::warn!("policy from a non-client ignored");
+            (Kind::Slot, None) if h.slot.as_deref() == Some(format!("policy:{}", hex(&self.me.id)).as_str()) && h.to.endpoints.contains(&self.me.id) => {
+                // DESIGN.md §5.5: policies come from admin browsers only.
+                if !self.roster.is_admin(&h.from) {
+                    tracing::warn!("policy from a non-admin ignored");
                     return;
                 }
                 let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
@@ -431,20 +530,19 @@ impl Daemon {
                     Ok((_, Payload::PolicyUpdate { policy })) => {
                         tracing::info!("policy updated");
                         let _ = self.paths.save_remote_policy(&policy);
-                        self.send_device_info().await;
+                        self.publish_status().await;
                     }
                     Ok(_) => {}
                     Err(e) => tracing::warn!("bad policy envelope: {e}"),
                 }
             }
+            (Kind::Rpc, None) if sender.role == Role::Client => self.on_rpc(env).await,
             _ => {}
         }
     }
 
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, payload: Payload) {
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-        self.sessions.insert(sid, Live { sess, cmd: cmd_tx, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), next_request: 1, task: None });
-        self.save_live_sessions();
+        self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None });
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, .. } = payload else {
             self.end_with_error(sid, "first message was not a session request".into()).await;
@@ -454,16 +552,13 @@ impl Daemon {
         let active = self.sessions.len() as u32;
         let refuse = if orchestrator.is_some() && (!policy.orchestrator_may_start || origin.is_none()) {
             Some("this device doesn't allow the orchestrator to start sessions".to_string())
-        } else if orchestrator.is_some() && !self.roster.entry(&orchestrator.unwrap()).is_some_and(|e| e.orchestrator_host) {
+        } else if orchestrator.is_some_and(|o| !self.roster.entry(&o).is_some_and(|e| e.orchestrator_host)) {
             Some("that device isn't this account's orchestrator host".to_string())
         } else if let (Some(host), Some(o)) = (orchestrator, &origin) {
-            // Don't take the host's word for which devices it may use: check the
-            // person's signed grant ourselves (ADR 0005).
+            // Don't take the host's word for which devices it may use (ADR 0005).
             match &o.grant {
                 None => Some("the orchestrator didn't present a signed task grant".to_string()),
-                Some(g) => volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, volery_core::now_ms() / 1000)
-                    .err()
-                    .map(|e| format!("task grant rejected: {e}")),
+                Some(g) => volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, now_s()).err().map(|e| format!("task grant rejected: {e}")),
             }
         } else if active > policy.max_sessions {
             Some(format!("this device allows at most {} concurrent sessions", policy.max_sessions))
@@ -494,33 +589,32 @@ impl Daemon {
         }
         let mcp = match (&task, &self.fleet_mcp) {
             (Some(spec), Some(f)) => {
-                // The host checks the grant too, and only offers devices it covers.
                 let Some(g) = &spec.grant else {
                     self.end_with_error(sid, "this task has no signed grant from your browser".into()).await;
                     return;
                 };
-                let now = volery_core::now_ms() / 1000;
                 let mut spec = spec.clone();
-                let mut granted = vec![];
-                for d in &spec.devices {
-                    if let Ok(id) = volery_core::id_from_hex(&d.id)
-                        && volery_core::grant::verify(g, &self.roster, &spec.task_id, &self.me.id, &id, now).is_ok()
-                    {
-                        granted.push(d.clone());
-                    }
-                }
+                let now = now_s();
+                let granted: Vec<_> = spec
+                    .devices
+                    .iter()
+                    .filter(|d| volery_core::id_from_hex(&d.id).is_ok_and(|id| volery_core::grant::verify(g, &self.roster, &spec.task_id, &self.me.id, &id, now).is_ok()))
+                    .cloned()
+                    .collect();
                 if granted.is_empty() {
                     self.end_with_error(sid, "the task grant doesn't cover any devices (or has expired)".into()).await;
                     return;
                 }
                 spec.devices = granted;
                 prompt = format!("{}{prompt}", crate::fleet::orchestrator_preamble(&spec.devices));
-                if let Some(live) = self.sessions.get_mut(&sid) {
-                    live.task = Some(crate::orchestrate::TaskState::new(spec));
-                }
                 let token = ::hex::encode(volery_crypto::rng::random_array::<32>().unwrap_or_default());
                 self.fleet_tokens.insert(token.clone(), sid);
-                f(&token)
+                let servers = f(&token);
+                if let Some(live) = self.sessions.get_mut(&sid) {
+                    live.task = Some(crate::orchestrate::TaskState::new(spec));
+                    live.fleet_token = Some(token);
+                }
+                servers
             }
             (Some(_), None) => {
                 self.end_with_error(sid, "orchestration is unavailable on this device".into()).await;
@@ -528,47 +622,66 @@ impl Daemon {
             }
             _ => vec![],
         };
-        let _ = origin as Option<TaskOrigin>;
+        let Some(sd) = &self.sessiond else {
+            self.end_with_error(sid, "the device's session supervisor isn't running".into()).await;
+            return;
+        };
         tracing::info!(session = %hex(&sid), agent = %spec.id, cwd = %cwd.display(), "session opened");
-        tokio::spawn(agent_task(sid, spec, cwd, prompt, mcp, cmd_rx, self.ev_tx.clone()));
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt: Some(prompt), mcp, resume: None } });
+        self.persist_sessions();
+        self.publish_sessions().await;
     }
 
     async fn end_with_error(&mut self, sid: Id, message: String) {
         tracing::warn!(session = %hex(&sid), "{message}");
-        self.send_in(&sid, Payload::Error { message: message.clone() }).await;
-        self.send_in(&sid, Payload::SessionEnd { summary: Some(message) }).await;
+        self.record(&sid, Payload::Error { message: message.clone() }).await;
+        self.record(&sid, Payload::SessionEnd { summary: Some(message) }).await;
         self.sessions.remove(&sid);
-        self.save_live_sessions();
+        self.fleet_tokens.retain(|_, s| *s != sid);
+        self.persist_sessions();
+        self.publish_sessions().await;
+    }
+
+    fn to_sessiond(&self, m: ToSessiond) {
+        match &self.sessiond {
+            Some(sd) => sd.send(m),
+            None => tracing::warn!("session supervisor not connected; command dropped"),
+        }
     }
 
     async fn on_session_payload(&mut self, sid: Id, role: Role, from: Id, payload: Payload) {
-        let Some(live) = self.sessions.get_mut(&sid) else { return };
+        let sh = hex(&sid);
         match payload {
             Payload::Prompt { text } => {
-                let _ = live.cmd.send(Cmd::Prompt(text));
+                if let Some(l) = self.sessions.get_mut(&sid) {
+                    l.state = "working";
+                }
+                self.to_sessiond(ToSessiond::Prompt { sid: sh, text });
+                self.publish_sessions().await;
             }
-            Payload::Cancel => {
-                let _ = live.cmd.send(Cmd::Cancel);
-            }
-            Payload::SessionClose => {
-                let _ = live.cmd.send(Cmd::Close);
-            }
+            Payload::Cancel => self.to_sessiond(ToSessiond::Cancel { sid: sh }),
+            Payload::SessionClose => self.to_sessiond(ToSessiond::Close { sid: sh }),
             Payload::PermissionResponse { request_id, decision, scope } => {
-                // DESIGN.md §9: only a person's client can approve. Never the orchestrator.
+                // Only a person's browser can approve. Never the orchestrator.
                 if role != Role::Client {
                     tracing::warn!("permission response from non-client {} ignored", hex(&from));
                     return;
                 }
+                let Some(live) = self.sessions.get_mut(&sid) else { return };
                 let Some(p) = live.pending.remove(&request_id) else { return };
                 let allow = decision == Decision::Allow;
                 if allow && scope == Scope::Session {
                     // Only this exact command/path, never the whole tool kind.
                     live.session_allow.insert(p.allow_key.clone());
                 }
-                let _ = p.reply.send(acp::choose(&p.request, allow));
-                let who = self.roster.entry(&from).map(|_| "you").unwrap_or("a client");
-                let reason = format!("{} by {who}{}", if allow { "approved" } else { "denied" }, if allow && scope == Scope::Session { " for this session" } else { "" });
-                self.send_in(&sid, Payload::PermissionResolved { request_id, decision, reason }).await;
+                if live.pending.is_empty() {
+                    live.state = "working";
+                }
+                self.to_sessiond(ToSessiond::Permission { sid: sh, ask_id: request_id.clone(), allow });
+                let reason = format!("{} by you{}", if allow { "approved" } else { "denied" }, if allow && scope == Scope::Session { " for this session" } else { "" });
+                self.record(&sid, Payload::PermissionResolved { request_id, decision, reason }).await;
+                self.persist_sessions();
+                self.publish_sessions().await;
             }
             _ => {}
         }
@@ -576,193 +689,138 @@ impl Daemon {
 
     async fn on_event(&mut self, ev: Ev) {
         match ev {
-            Ev::Started { sid, agent_name } => tracing::debug!(session = %hex(&sid), ?agent_name, "agent ready"),
-            Ev::Failed { sid, error } => self.end_with_error(sid, format!("agent failed to start: {error}")).await,
-            Ev::Updates { sid, updates } => self.send_in(&sid, Payload::AgentUpdate { updates }).await,
-            Ev::TurnEnd { sid, stop } => self.send_in(&sid, Payload::TurnEnd { stop_reason: stop }).await,
-            Ev::Ended { sid, reason } => {
-                self.send_in(&sid, Payload::SessionEnd { summary: Some(reason) }).await;
-                if let Some(live) = self.sessions.remove(&sid) {
-                    for (_, p) in live.pending {
-                        let _ = p.reply.send(RequestPermissionOutcome::Cancelled);
-                    }
+            Ev::Sessiond(FromSessiond::Event { seq, sid, ev }) => {
+                self.unacked = Some(self.unacked.map_or(seq, |u| u.max(seq)));
+                if let Ok(id) = volery_core::id_from_hex(&sid) {
+                    self.on_sess_event(id, ev).await;
                 }
+                self.flush().await;
+            }
+            Ev::Sessiond(FromSessiond::Running { sids, open_asks }) => {
+                // Sessions we know about that the supervisor doesn't: gone for good.
+                let alive: HashSet<String> = sids.into_iter().collect();
+                let lost: Vec<Id> = self.sessions.keys().filter(|id| !alive.contains(&hex(id))).copied().collect();
+                for id in lost {
+                    self.record(&id, Payload::SessionEnd { summary: Some("lost when the device restarted".into()) }).await;
+                    self.sessions.remove(&id);
+                    self.fleet_tokens.retain(|_, s| *s != id);
+                }
+                for (id, l) in self.sessions.iter_mut() {
+                    let h = hex(id);
+                    l.pending.retain(|rid, _| open_asks.iter().any(|(s, a)| s == &h && a == rid));
+                }
+                self.persist_sessions();
+                self.publish_sessions().await;
+            }
+            Ev::RpcDone { to, id, result } => self.rpc_reply(to, id, result).await,
+            Ev::Fleet { req, reply } => match self.on_fleet(req).await {
+                crate::orchestrate::FleetReply::Now(v) => {
+                    let _ = reply.send(v);
+                }
+                crate::orchestrate::FleetReply::Wait(w) => {
+                    self.waiters.push(w.with_reply(reply));
+                    self.check_waiters();
+                }
+            },
+        }
+    }
+
+    async fn on_sess_event(&mut self, sid: Id, ev: SessEvent) {
+        if !self.sessions.contains_key(&sid) {
+            return;
+        }
+        match ev {
+            SessEvent::Started { agent_name, .. } => tracing::debug!(session = %hex(&sid), ?agent_name, "agent ready"),
+            SessEvent::Failed { error } => self.end_with_error(sid, format!("agent failed to start: {error}")).await,
+            SessEvent::Live { updates } => self.live(&sid, Payload::AgentUpdate { updates }).await,
+            SessEvent::Record { payload } => {
+                self.record(&sid, payload).await;
+                if self.sessions.get(&sid).is_some_and(|l| l.sess.sent_since_rekey() >= REKEY_EVERY) {
+                    self.rotate(&sid).await;
+                }
+            }
+            SessEvent::Permission { ask_id, tool_call } => self.on_permission(sid, ask_id, tool_call).await,
+            SessEvent::TurnEnd { stop } => {
+                self.record(&sid, Payload::TurnEnd { stop_reason: stop }).await;
+                if let Some(l) = self.sessions.get_mut(&sid) {
+                    l.state = "idle";
+                }
+                self.rotate(&sid).await;
+                self.publish_sessions().await;
+            }
+            SessEvent::Ended { reason } => {
+                self.record(&sid, Payload::SessionEnd { summary: Some(reason) }).await;
+                self.sessions.remove(&sid);
                 self.fleet_tokens.retain(|_, s| *s != sid);
                 self.end_children_of(sid, "the task's orchestrator session ended").await;
-                self.save_live_sessions();
-            }
-            Ev::Permission { sid, request, raw, reply } => self.on_permission(sid, request, raw, reply).await,
-            Ev::Fleet { req, reply } => {
-                let resp = self.on_fleet(req).await;
-                match resp {
-                    crate::orchestrate::FleetReply::Now(v) => {
-                        let _ = reply.send(v);
-                    }
-                    crate::orchestrate::FleetReply::Wait(w) => {
-                        self.waiters.push(w.with_reply(reply));
-                        self.check_waiters();
-                    }
-                }
+                self.persist_sessions();
+                self.publish_sessions().await;
             }
         }
     }
 
-    async fn on_permission(&mut self, sid: Id, request: Box<RequestPermissionRequest>, raw: Value, reply: oneshot::Sender<RequestPermissionOutcome>) {
+    async fn on_permission(&mut self, sid: Id, ask_id: String, raw: Value) {
         let policy = self.policy();
-        let Some(live) = self.sessions.get_mut(&sid) else {
-            let _ = reply.send(RequestPermissionOutcome::Cancelled);
-            return;
-        };
+        let Some(live) = self.sessions.get_mut(&sid) else { return };
         let kind = raw.get("kind").and_then(Value::as_str).unwrap_or("other").to_owned();
         let summary = summary_of(&raw);
         let orchestrated = live.orchestrator.is_some();
         let default = if orchestrated { policy.orchestrated_permission } else { policy.default_permission };
-        let request_id = format!("p{}", live.next_request);
-        live.next_request += 1;
-
-        // Order matters: explicit policy allows, then policy "deny without asking"
-        // (which also overrides earlier session approvals), then session approvals.
+        // Order matters: explicit policy allows, then "deny without asking"
+        // (which overrides earlier session approvals), then session approvals.
         let auto = if policy.auto_allow_kinds.contains(&kind) {
-            Some((true, format!("allowed by device policy ({kind})")))
+            Some((true, String::new()))
         } else if default == PermissionDefault::Deny {
-            Some((false, "denied by device policy".into()))
-        } else if live.session_allow.contains(&allow_key(&kind, &summary)) {
-            Some((true, "allowed for this session".into()))
-        } else if default == PermissionDefault::Allow {
-            Some((true, "allowed by device policy".into()))
+            Some((false, "denied by device policy".to_string()))
+        } else if live.session_allow.contains(&allow_key(&kind, &summary)) || default == PermissionDefault::Allow {
+            Some((true, String::new()))
         } else {
             None
         };
         let tool = raw.get("title").and_then(Value::as_str).unwrap_or("Tool").to_owned();
+        let risk = risk_for(&kind, &summary);
+        if auto.is_none() {
+            // Approvals wait for a person; a timeout applies only if the policy sets one.
+            let t = policy.approval_timeout_secs;
+            let deadline = (t > 0 && t < u32::MAX).then(|| now_s() + u64::from(t));
+            live.pending.insert(ask_id.clone(), PendingAsk { allow_key: allow_key(&kind, &summary), summary: summary.clone(), tool: tool.clone(), risk, orchestrated, deadline });
+            live.state = "waiting";
+        }
+        let sh = hex(&sid);
         match auto {
-            Some((true, _)) => {
-                // Allowed by policy: the tool call itself already shows in the chat.
-                let _ = reply.send(acp::choose(&request, true));
-            }
+            // Allowed: the tool call itself already shows in the chat.
+            Some((true, _)) => self.to_sessiond(ToSessiond::Permission { sid: sh, ask_id, allow: true }),
             Some((false, reason)) => {
-                let _ = reply.send(acp::choose(&request, false));
-                self.send_in(&sid, Payload::PermissionRequest { request_id: request_id.clone(), tool, summary, args: raw, risk: risk_for(&kind, ""), orchestrated }).await;
-                self.send_in(&sid, Payload::PermissionResolved { request_id, decision: Decision::Deny, reason }).await;
+                self.to_sessiond(ToSessiond::Permission { sid: sh, ask_id: ask_id.clone(), allow: false });
+                self.record(&sid, Payload::PermissionRequest { request_id: ask_id.clone(), tool, summary, args: raw, risk, orchestrated }).await;
+                self.record(&sid, Payload::PermissionResolved { request_id: ask_id, decision: Decision::Deny, reason }).await;
             }
             None => {
-                let risk = risk_for(&kind, &summary);
-                let deadline = Instant::now() + Duration::from_secs(u64::from(policy.approval_timeout_secs).min(7 * 24 * 3600));
-                live.pending.insert(request_id.clone(), PendingAsk { reply, request, allow_key: allow_key(&kind, &summary), deadline });
-                self.send_in(&sid, Payload::PermissionRequest { request_id, tool, summary, args: raw, risk, orchestrated }).await;
+                self.record(&sid, Payload::PermissionRequest { request_id: ask_id, tool, summary, args: raw, risk, orchestrated }).await;
+                self.persist_sessions();
+                self.publish_sessions().await;
             }
         }
     }
 
     async fn expire_permissions(&mut self) {
-        let now = Instant::now();
+        let now = now_s();
         let mut expired = vec![];
         for (sid, live) in self.sessions.iter_mut() {
-            let ids: Vec<String> = live.pending.iter().filter(|(_, p)| p.deadline <= now).map(|(k, _)| k.clone()).collect();
+            let ids: Vec<String> = live.pending.iter().filter(|(_, p)| p.deadline.is_some_and(|d| d <= now)).map(|(k, _)| k.clone()).collect();
             for id in ids {
-                if let Some(p) = live.pending.remove(&id) {
-                    let _ = p.reply.send(acp::choose(&p.request, false));
-                    expired.push((*sid, id));
-                }
+                live.pending.remove(&id);
+                expired.push((*sid, id));
             }
+        }
+        if expired.is_empty() {
+            return;
         }
         for (sid, request_id) in expired {
-            self.send_in(&sid, Payload::PermissionResolved { request_id, decision: Decision::Deny, reason: "no answer in time, denied".into() }).await;
+            self.to_sessiond(ToSessiond::Permission { sid: hex(&sid), ask_id: request_id.clone(), allow: false });
+            self.record(&sid, Payload::PermissionResolved { request_id, decision: Decision::Deny, reason: "no answer in time, denied".into() }).await;
         }
-    }
-}
-
-/// Verifies a whole roster chain against the pinned ARK fingerprint.
-fn verify_any(chain: &[SignedRoster], fpr: &[u8; 32]) -> Result<Roster, volery_protocol::Error> {
-    SignedRoster::verify_chain(chain, Some(fpr))
-}
-
-async fn agent_task(sid: Id, spec: AgentSpec, cwd: PathBuf, first: String, mcp: Vec<McpServer>, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev: mpsc::UnboundedSender<Ev>) {
-    let (aev_tx, mut aev_rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let agent = match Agent::spawn(&spec.command, &cwd, aev_tx) {
-        Ok(a) => Arc::new(a),
-        Err(e) => {
-            let _ = ev.send(Ev::Failed { sid, error: format!("{}: {e}", spec.command.join(" ")) });
-            return;
-        }
-    };
-    let acp_sid: SessionId = match agent.start_session(&cwd, mcp).await {
-        Ok((s, name)) => {
-            let _ = ev.send(Ev::Started { sid, agent_name: name });
-            s
-        }
-        Err(e) => {
-            let _ = ev.send(Ev::Failed { sid, error: e });
-            agent.kill().await;
-            return;
-        }
-    };
-
-    let (turn_tx, mut turn_rx) = mpsc::unbounded_channel::<Result<String, String>>();
-    let mut queue: VecDeque<String> = VecDeque::from([first]);
-    let mut busy = false;
-    let mut buf: Vec<Value> = vec![];
-    let mut buf_bytes = 0usize;
-    let mut flush = tokio::time::interval(BATCH);
-
-    let start_turn = |text: String, agent: Arc<Agent>, acp_sid: SessionId, tx: mpsc::UnboundedSender<Result<String, String>>| {
-        tokio::spawn(async move {
-            let _ = tx.send(agent.prompt(&acp_sid, &text).await);
-        });
-    };
-    let flush_buf = |buf: &mut Vec<Value>, bytes: &mut usize| {
-        if !buf.is_empty() {
-            let _ = ev.send(Ev::Updates { sid, updates: std::mem::take(buf) });
-            *bytes = 0;
-        }
-    };
-
-    loop {
-        if !busy && let Some(text) = queue.pop_front() {
-            busy = true;
-            start_turn(text, agent.clone(), acp_sid.clone(), turn_tx.clone());
-        }
-        tokio::select! {
-            c = cmd_rx.recv() => match c {
-                Some(Cmd::Prompt(t)) => queue.push_back(t),
-                Some(Cmd::Cancel) => { queue.clear(); let _ = agent.cancel(&acp_sid).await; }
-                Some(Cmd::Close) | None => {
-                    flush_buf(&mut buf, &mut buf_bytes);
-                    agent.kill().await;
-                    let _ = ev.send(Ev::Ended { sid, reason: "closed".into() });
-                    return;
-                }
-            },
-            a = aev_rx.recv() => match a {
-                Some(AgentEvent::Update(u)) => {
-                    buf_bytes += u.to_string().len();
-                    buf.push(u);
-                    if buf_bytes >= BATCH_BYTES { flush_buf(&mut buf, &mut buf_bytes); }
-                }
-                Some(AgentEvent::Permission { request, raw_tool_call, reply }) => {
-                    flush_buf(&mut buf, &mut buf_bytes);
-                    let _ = ev.send(Ev::Permission { sid, request, raw: raw_tool_call, reply });
-                }
-                Some(AgentEvent::Exited(why)) => {
-                    flush_buf(&mut buf, &mut buf_bytes);
-                    let _ = ev.send(Ev::Ended { sid, reason: why });
-                    return;
-                }
-                None => {
-                    flush_buf(&mut buf, &mut buf_bytes);
-                    let _ = ev.send(Ev::Ended { sid, reason: "agent stopped".into() });
-                    return;
-                }
-            },
-            Some(r) = turn_rx.recv() => {
-                busy = false;
-                flush_buf(&mut buf, &mut buf_bytes);
-                let stop = match r {
-                    Ok(s) => s,
-                    Err(e) => { let _ = ev.send(Ev::Updates { sid, updates: vec![serde_json::json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("\n\n[voleryd] agent error: {e}")}})] }); "error".into() }
-                };
-                let _ = ev.send(Ev::TurnEnd { sid, stop });
-            }
-            _ = flush.tick() => flush_buf(&mut buf, &mut buf_bytes),
-        }
+        self.persist_sessions();
+        self.publish_sessions().await;
     }
 }

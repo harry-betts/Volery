@@ -128,10 +128,33 @@ pub enum Request {
         /// Highest processed cursor.
         cursor: u64,
     },
-    /// Stream everything addressed to clients after `after` (clients only).
+    /// Stored `Direct` envelopes for this client after `after` (clients only).
     Sync {
         /// Last cursor seen.
         after: u64,
+    },
+    /// Session index, newest activity first (clients only).
+    ListSessions {
+        /// Only sessions updated before this server time (ms); `None` = from the newest.
+        before: Option<u64>,
+        /// Max sessions.
+        limit: u32,
+    },
+    /// A page of a session's records, oldest first in the reply (clients, and the session's device).
+    GetRecords {
+        /// Session.
+        session: Id,
+        /// Only records with index below this; `None` = the latest.
+        before: Option<u64>,
+        /// Max records.
+        limit: u32,
+    },
+    /// Latest slot envelopes of the account (clients only).
+    GetSlots,
+    /// Delete a session and all its records (admin clients only).
+    DeleteSession {
+        /// Session.
+        session: Id,
     },
     /// Full roster chain, oldest first.
     GetRoster,
@@ -229,8 +252,27 @@ pub enum Response {
     },
     /// Envelope accepted.
     Sent {
-        /// Its cursor in the account log.
+        /// Its session index (for session envelopes), otherwise its log cursor, or 0 if not stored.
         cursor: u64,
+    },
+    /// Session index page.
+    Sessions {
+        /// Sessions, newest activity first.
+        sessions: Vec<SessionMeta>,
+    },
+    /// A page of records.
+    Records {
+        /// `(index, envelope)`, oldest first.
+        records: Vec<(u64, Envelope)>,
+        /// The session's `Open` and every `Rekey`, so the page can be decrypted.
+        keys: Vec<Envelope>,
+        /// Total records in the session.
+        count: u64,
+    },
+    /// Latest slots.
+    Slots {
+        /// Envelopes.
+        slots: Vec<Envelope>,
     },
     /// End of a sync stream.
     SyncDone {
@@ -278,14 +320,34 @@ pub enum Response {
     },
 }
 
+/// What the server knows about a session (no content).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionMeta {
+    /// Session id.
+    pub session: Id,
+    /// Device it runs on (first endpoint recipient of its `Open`).
+    pub device: Option<Id>,
+    /// Server time of the `Open`, ms.
+    pub created: u64,
+    /// Server time of the latest stored envelope, ms.
+    pub updated: u64,
+    /// Stored envelopes in the session.
+    pub count: u64,
+    /// The `Open` envelope (title, agent, task are inside, encrypted).
+    pub open: Envelope,
+}
+
 /// Unsolicited events.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Push {
     /// An envelope for this endpoint.
     Deliver {
-        /// Cursor in the account log.
+        /// Server log cursor (what devices `Ack`); 0 if not stored.
         cursor: u64,
+        /// Session index, for `Open`/`Record`/`Rekey` (gap detection, paging).
+        #[serde(default)]
+        index: Option<u64>,
         /// The envelope.
         env: Envelope,
     },

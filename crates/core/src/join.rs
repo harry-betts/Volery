@@ -1,9 +1,8 @@
 //! Device enrolment (DESIGN.md §6.5, ADR 0003).
 //!
 //! The browser builds a **join code**: server URL + one-time token + pairing
-//! secret + ARK fingerprint, base64url-encoded so the install command stays one
-//! short line: `voleryd join <code>`. The pairing secret and fingerprint never
-//! reach the server.
+//! secret + account fingerprint, base64url-encoded so the install command stays one
+//! short line: `voleryd join <code>`. The pairing secret never reaches the server.
 
 use serde::{Deserialize, Serialize};
 use volery_crypto::{aead, kdf, pairing, rng};
@@ -21,15 +20,15 @@ pub struct JoinCode {
     /// Pairing secret.
     #[serde(with = "serde_bytes")]
     pub secret: Vec<u8>,
-    /// Account root key fingerprint the device must pin.
+    /// Account fingerprint (digest of the genesis roster) the device must pin.
     #[serde(with = "serde_bytes")]
-    pub ark_fpr: Vec<u8>,
+    pub account_fpr: Vec<u8>,
 }
 
 impl JoinCode {
     /// New code with a fresh pairing secret.
-    pub fn new(server: &str, token: &str, ark_fpr: [u8; 32]) -> Result<Self> {
-        Ok(Self { server: server.trim_end_matches('/').to_owned(), token: token.to_owned(), secret: rng::random_array::<32>()?.to_vec(), ark_fpr: ark_fpr.to_vec() })
+    pub fn new(server: &str, token: &str, account_fpr: [u8; 32]) -> Result<Self> {
+        Ok(Self { server: server.trim_end_matches('/').to_owned(), token: token.to_owned(), secret: rng::random_array::<32>()?.to_vec(), account_fpr: account_fpr.to_vec() })
     }
 
     /// Text form: `v1.` + base64url(CBOR).
@@ -44,7 +43,7 @@ impl JoinCode {
         let body = s.trim().strip_prefix("v1.").ok_or_else(|| Error::Invalid("unknown join code version".into()))?;
         let b = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(body).map_err(|_| Error::Invalid("bad join code".into()))?;
         let c: JoinCode = uncbor(&b)?;
-        if c.secret.len() != 32 || c.ark_fpr.len() != 32 {
+        if c.secret.len() != 32 || c.account_fpr.len() != 32 {
             return Err(Error::Invalid("bad join code".into()));
         }
         Ok(c)
@@ -54,9 +53,9 @@ impl JoinCode {
         Zeroizing::new(self.secret.as_slice().try_into().expect("checked in decode/new"))
     }
 
-    /// ARK fingerprint as an array.
-    pub fn ark_fpr(&self) -> [u8; 32] {
-        self.ark_fpr.as_slice().try_into().expect("checked in decode/new")
+    /// Account fingerprint as an array.
+    pub fn account_fpr(&self) -> [u8; 32] {
+        self.account_fpr.as_slice().try_into().expect("checked in decode/new")
     }
 
     fn info_key(&self) -> Result<aead::Key> {

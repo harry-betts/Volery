@@ -3,7 +3,11 @@ import type { JsonValue } from "../../../crates/protocol/bindings/serde_json/Jso
 import type { AgentInfo } from "./AgentInfo";
 import type { Decision } from "./Decision";
 import type { DevicePolicy } from "./DevicePolicy";
+import type { FileDiff } from "./FileDiff";
+import type { LiveSession } from "./LiveSession";
 import type { Load } from "./Load";
+import type { PendingApproval } from "./PendingApproval";
+import type { PlanEntry } from "./PlanEntry";
 import type { Risk } from "./Risk";
 import type { Scope } from "./Scope";
 import type { TaskOrigin } from "./TaskOrigin";
@@ -44,7 +48,47 @@ text: string, } | { "type": "agent_update",
 /**
  * Raw ACP `update` objects.
  */
-updates: Array<JsonValue>, } | { "type": "turn_end", 
+updates: Array<JsonValue>, } | { "type": "agent_message", 
+/**
+ * Markdown text.
+ */
+text: string, } | { "type": "thought", 
+/**
+ * Text.
+ */
+text: string, } | { "type": "tool_call", 
+/**
+ * ACP tool call id.
+ */
+tool_call_id: string, 
+/**
+ * Title.
+ */
+title: string, 
+/**
+ * ACP kind (`read`, `edit`, `execute`, …).
+ */
+kind: string, 
+/**
+ * `completed`, `failed` or `cancelled`.
+ */
+status: string, 
+/**
+ * Raw input (command, path, …).
+ */
+input: JsonValue, 
+/**
+ * Text output, capped at 16 KB.
+ */
+output: string, 
+/**
+ * File changes.
+ */
+diffs: Array<FileDiff>, } | { "type": "plan", 
+/**
+ * Entries.
+ */
+entries: Array<PlanEntry>, } | { "type": "turn_end", 
 /**
  * ACP stop reason (`end_turn`, `cancelled`, `max_tokens`, `refusal`…).
  */
@@ -100,7 +144,43 @@ reason: string, } | { "type": "cancel" } | { "type": "session_close" } | { "type
 /**
  * Optional summary or exit reason.
  */
-summary: string | null, } | { "type": "rekey" } | { "type": "device_info", 
+summary: string | null, } | { "type": "rekey" } | { "type": "live_sessions", 
+/**
+ * Sessions.
+ */
+sessions: Array<LiveSession>, } | { "type": "pending_approvals", 
+/**
+ * Requests.
+ */
+approvals: Array<PendingApproval>, } | { "type": "keyring_update", 
+/**
+ * Keyring CBOR, hex.
+ */
+keyring: string, } | { "type": "rpc_request", 
+/**
+ * Request id (echoed).
+ */
+id: string, 
+/**
+ * Method, e.g. `fs.list`, `git.status`, `git.diff`, `agents.list`.
+ */
+method: string, 
+/**
+ * Parameters.
+ */
+params: JsonValue, } | { "type": "rpc_reply", 
+/**
+ * Request id.
+ */
+id: string, 
+/**
+ * Result, if it worked.
+ */
+result: JsonValue | null, 
+/**
+ * Error message, if it didn't.
+ */
+error: string | null, } | { "type": "device_info", 
 /**
  * Hostname.
  */

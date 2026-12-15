@@ -132,6 +132,23 @@ impl Agent {
         Ok((r.session_id, agent_name))
     }
 
+    /// `initialize` then `session/resume` (ACP), for continuing a session after
+    /// the supervisor restarted. Fails if the agent doesn't support resuming
+    /// (we don't use `session/load`: it replays history we've already recorded).
+    pub async fn resume_session(&self, cwd: &Path, mcp_servers: Vec<McpServer>, session_id: &str) -> Result<Option<String>, String> {
+        let init = InitializeRequest::new(ProtocolVersion::V1)
+            .client_capabilities(ClientCapabilities::new())
+            .client_info(Implementation::new("voleryd", env!("CARGO_PKG_VERSION")));
+        let resp = self.request("initialize", serde_json::to_value(init).map_err(|e| e.to_string())?).await?;
+        if resp.pointer("/agentCapabilities/sessionCapabilities/resume").is_none() {
+            return Err("this agent can't resume sessions".into());
+        }
+        let name = resp.pointer("/agentInfo/title").or_else(|| resp.pointer("/agentInfo/name")).and_then(Value::as_str).map(str::to_owned);
+        let servers = serde_json::to_value(mcp_servers).map_err(|e| e.to_string())?;
+        self.request("session/resume", json!({ "sessionId": session_id, "cwd": cwd, "mcpServers": servers })).await?;
+        Ok(name)
+    }
+
     /// `session/prompt`; resolves when the turn ends. Returns the stop reason.
     pub async fn prompt(&self, session: &SessionId, text: &str) -> Result<String, String> {
         let req = PromptRequest::new(session.clone(), vec![ContentBlock::Text(TextContent::new(text))]);

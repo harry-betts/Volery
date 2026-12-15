@@ -27,7 +27,8 @@ pub fn home() -> PathBuf {
 pub struct State {
     pub server: String,
     pub account: String,
-    pub ark_fpr: String,
+    #[serde(alias = "ark_fpr")]
+    pub account_fpr: String,
     pub name: String,
 }
 

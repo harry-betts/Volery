@@ -58,7 +58,7 @@ mod tests {
         let host = Identity::generate().unwrap();
         let dev = Identity::generate().unwrap();
         let other = Identity::generate().unwrap();
-        let (r, _) = next_roster(&a.keyring, &a.signed, &a.roster, |r| {
+        let (r, _) = next_roster(a.identity.id, &a.identity.sig, &a.signed, &a.roster, |r| {
             for (i, n) in [(&host, "host"), (&dev, "dev"), (&other, "other")] {
                 r.entries.push(entry_for(&a.keyring, Role::Device, i.id, i.sig_pk(), i.kem_pk_bytes(), n).unwrap());
             }

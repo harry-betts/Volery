@@ -19,7 +19,7 @@ pub use envelope::{ACCOUNT_TARGET, Envelope, Header, Kind, Recipients, Wrap, mak
 pub use payload::Payload;
 
 /// Protocol major version carried in every envelope.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// 128-bit random identifier (accounts, endpoints, sessions, envelopes).
 pub type Id = [u8; 16];

@@ -13,11 +13,14 @@
 //! the state directory, `RUST_LOG=debug` for verbose logs.
 
 mod acp;
+mod agent;
 mod config;
 mod fleet;
 mod mock;
 mod orchestrate;
+mod rpc;
 mod run;
+mod sessiond;
 
 use std::time::Duration;
 
@@ -63,6 +66,10 @@ async fn main() {
             if !args.iter().any(|a| a == "--no-run") {
                 run_cmd(paths).await;
             }
+        }
+        Some("sessiond") => {
+            init_logs();
+            sessiond::main().await
         }
         Some("run") => {
             init_logs();
@@ -143,7 +150,7 @@ async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
 
     // Trust nothing the server says: the roster must chain to the ARK from the code
     // and contain *our* keys.
-    let roster = SignedRoster::verify_chain(&chain, Some(&code.ark_fpr())).map_err(|e| format!("approval failed verification: {e}"))?;
+    let roster = SignedRoster::verify_chain(&chain, Some(&code.account_fpr())).map_err(|e| format!("approval failed verification: {e}"))?;
     let entry = roster.entry(&me.id).ok_or("approved roster doesn't contain this device")?;
     if entry.role != Role::Device || entry.sig_pk != me.sig_pk() || entry.kem_pk != me.kem_pk_bytes() {
         return Err("approved roster has different keys for this device — refusing".into());
@@ -152,7 +159,7 @@ async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
     paths.save_identity(&me).map_err(|e| e.to_string())?;
     paths.save_roster_chain(&chain).map_err(|e| e.to_string())?;
     paths
-        .save_state(&State { server: code.server.clone(), account: volery_core::id_hex(&account), ark_fpr: ::hex::encode(code.ark_fpr()), name: hello.hostname })
+        .save_state(&State { server: code.server.clone(), account: volery_core::id_hex(&account), account_fpr: ::hex::encode(code.account_fpr()), name: hello.hostname })
         .map_err(|e| e.to_string())?;
     eprintln!("  Approved. This machine is now part of your Volery account.");
     Ok(())

@@ -7,13 +7,13 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{Notify, mpsc};
 use volery_crypto::sig;
 use volery_protocol::{
-    Envelope, Id,
+    Envelope, Id, Kind,
     roster::{Role, SignedRoster},
-    wire::{ClientFrame, Push, Request, Response, ServerFrame, WireError, auth_message},
+    wire::{ClientFrame, Push, Request, Response, ServerFrame, SessionMeta, WireError, auth_message},
 };
 
 use crate::{
-    db::now,
+    db::{StoreError, now},
     state::{Online, Shared, Signup},
 };
 
@@ -150,6 +150,21 @@ impl Conn {
                 Ok(Response::Ok)
             }
             Request::Sync { after } => self.sync(after),
+            Request::ListSessions { before, limit } => self.list_sessions(before, limit),
+            Request::GetRecords { session, before, limit } => self.get_records(session, before, limit),
+            Request::GetSlots => {
+                let (account, _) = self.client()?;
+                Ok(Response::Slots { slots: self.st.db.slots(&account).map_err(internal)?.iter().filter_map(|b| Envelope::from_cbor(b).ok()).collect() })
+            }
+            Request::DeleteSession { session } => {
+                let (account, endpoint) = self.client()?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                if !r.is_admin(&endpoint) {
+                    return Err(err("forbidden", "only admins can delete history"));
+                }
+                self.st.db.delete_session(&account, &session).map_err(internal)?;
+                Ok(Response::Ok)
+            }
             Request::GetRoster => {
                 let (account, _, _) = self.authed()?;
                 Ok(Response::Roster { chain: self.st.db.rosters(&account).map_err(internal)? })
@@ -218,7 +233,7 @@ impl Conn {
         }
         let r = roster.verify_genesis(None).map_err(|e| err("invalid", e.to_string()))?;
         if r.live(Role::Client).count() != 1 || r.live(Role::Device).count() != 0 {
-            return Err(err("invalid", "genesis roster must contain exactly one client"));
+            return Err(err("invalid", "genesis roster must contain exactly one client and the recovery key"));
         }
         self.st.db.create_account(&r.account, &roster, &backup_id, &backup).map_err(|_| err("conflict", "account exists"))?;
         tracing::info!(account = %hex::encode(r.account), "account created");
@@ -282,9 +297,17 @@ impl Conn {
 
         // Devices get their queued envelopes immediately; clients ask with Sync.
         if role == Role::Device {
+            // Latest policy addressed to this device, then queued envelopes.
+            for bytes in self.st.db.slot_from_any(&account, &format!("policy:{}", hex::encode(endpoint))).map_err(internal)? {
+                if let Ok(env) = Envelope::from_cbor(&bytes)
+                    && env.header.to.endpoints.contains(&endpoint)
+                {
+                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor: 0, index: None, env } });
+                }
+            }
             for (cursor, bytes) in self.st.db.inbox(&endpoint).map_err(internal)? {
                 if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor, env } });
+                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } });
                 }
             }
         } else {
@@ -302,7 +325,7 @@ impl Conn {
     }
 
     fn send(&mut self, env: Envelope) -> Reply {
-        let (account, endpoint, _) = self.authed()?;
+        let (account, endpoint, role) = self.authed()?;
         let h = &env.header;
         if h.account != account || h.from != endpoint {
             return Err(err("forbidden", "envelope account/sender mismatch"));
@@ -314,42 +337,113 @@ impl Conn {
         if h.to.endpoints.iter().any(|e| r.entry(e).is_none()) {
             return Err(err("invalid", "unknown recipient"));
         }
+        if h.kind.in_session_log() != h.session.is_some() && h.kind != Kind::Live {
+            return Err(err("invalid", "session envelopes need a session; others mustn't have one"));
+        }
+        if matches!(h.kind, Kind::Live) && h.session.is_none() {
+            return Err(err("invalid", "live envelopes belong to a session"));
+        }
+        if (h.kind == Kind::Slot) != h.slot.is_some() {
+            return Err(err("invalid", "slot name missing or misplaced"));
+        }
+        if h.slot.as_deref().is_some_and(|n| n.starts_with("policy:")) && role != Role::Client {
+            return Err(err("forbidden", "only browsers set device policy"));
+        }
+        if matches!(h.kind, Kind::Rpc) && role != Role::Client {
+            return Err(err("forbidden", "only clients send requests"));
+        }
         let bytes = env.to_cbor();
         if bytes.len() > MAX_FRAME {
             return Err(err("too_large", "envelope too large"));
         }
         let recipients: Vec<Id> = h.to.endpoints.iter().copied().filter(|e| e != &endpoint).collect();
-        // Ephemeral envelopes (status updates) go to whoever is online and are never stored.
-        let cursor = if h.to.ephemeral { 0 } else { self.st.db.append(&account, &bytes, h.to.clients, &recipients).map_err(internal)? };
-        let push = Push::Deliver { cursor, env: env.clone() };
+        let store_err = |e: StoreError| match e {
+            StoreError::Duplicate => err("duplicate", "envelope id already used"),
+            StoreError::NoSession => err("not_found", "unknown session"),
+            StoreError::SessionExists => err("conflict", "session already exists"),
+            StoreError::Db(e) => internal(e),
+        };
+        let (cursor, index) = match h.kind {
+            Kind::Open | Kind::Record | Kind::Rekey => {
+                let kind = match h.kind {
+                    Kind::Open => "open",
+                    Kind::Record => "record",
+                    _ => "rekey",
+                };
+                let session = h.session.expect("checked");
+                if h.kind != Kind::Open {
+                    // Only the session's device, its opener's side (clients) or the orchestrator that opened it may write.
+                    if let Some((acc, _, _)) = self.st.db.session_owner(&session).map_err(internal)?
+                        && acc != account
+                    {
+                        return Err(err("forbidden", "session belongs to another account"));
+                    }
+                }
+                let device = if h.kind == Kind::Open { h.to.endpoints.first().copied() } else { None };
+                let (c, i) = self.st.db.append_session(&account, &h.id, &session, kind, device, &recipients, &bytes).map_err(store_err)?;
+                (c, Some(i))
+            }
+            Kind::Direct => (self.st.db.append_direct(&account, &h.id, h.to.clients, &recipients, &bytes).map_err(store_err)?, None),
+            Kind::Slot => {
+                self.st.db.put_slot(&account, &endpoint, h.slot.as_deref().unwrap_or_default(), &bytes).map_err(internal)?;
+                (0, None)
+            }
+            Kind::Live | Kind::Rpc | Kind::RpcReply => (0, None),
+        };
+        let push = Push::Deliver { cursor, index, env: env.clone() };
         for e in &recipients {
             self.st.push_to(e, push.clone());
         }
-        if env.header.to.clients {
-            // Clients already listed explicitly got it above.
+        if h.to.clients {
             for c in r.live(Role::Client) {
                 if !recipients.contains(&c.id) {
                     self.st.push_to_except(&c.id, push.clone(), &self.tx);
                 }
             }
         }
-        Ok(Response::Sent { cursor })
+        Ok(Response::Sent { cursor: index.unwrap_or(cursor) })
     }
 
     fn sync(&mut self, mut after: u64) -> Reply {
         let (account, _) = self.client()?;
         loop {
-            let batch = self.st.db.client_log(&account, after, 500).map_err(internal)?;
+            let batch = self.st.db.client_directs(&account, after, 500).map_err(internal)?;
             if batch.is_empty() {
                 return Ok(Response::SyncDone { cursor: after });
             }
             for (cursor, bytes) in batch {
                 after = cursor;
                 if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor, env } });
+                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } });
                 }
             }
         }
+    }
+
+    fn list_sessions(&self, before: Option<u64>, limit: u32) -> Reply {
+        let (account, _) = self.client()?;
+        let rows = self.st.db.list_sessions(&account, before, limit.clamp(1, 500)).map_err(internal)?;
+        let sessions = rows
+            .into_iter()
+            .filter_map(|r| {
+                Some(SessionMeta { session: r.id, device: r.device, created: r.created, updated: r.updated, count: r.count, open: Envelope::from_cbor(&r.open).ok()? })
+            })
+            .collect();
+        Ok(Response::Sessions { sessions })
+    }
+
+    fn get_records(&self, session: Id, before: Option<u64>, limit: u32) -> Reply {
+        let (account, endpoint, role) = self.authed()?;
+        let (acc, device, count) = self.st.db.session_owner(&session).map_err(internal)?.ok_or_else(|| err("not_found", "unknown session"))?;
+        if acc != account || (role == Role::Device && device != Some(endpoint)) {
+            return Err(err("forbidden", "not your session"));
+        }
+        let (page, keys) = self.st.db.records(&session, before, limit.clamp(1, 1000)).map_err(internal)?;
+        Ok(Response::Records {
+            records: page.into_iter().filter_map(|(i, b)| Some((i, Envelope::from_cbor(&b).ok()?))).collect(),
+            keys: keys.into_iter().filter_map(|b| Envelope::from_cbor(&b).ok()).collect(),
+            count,
+        })
     }
 
     fn publish_roster(&mut self, account: Id, signed: SignedRoster) -> Reply {

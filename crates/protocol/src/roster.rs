@@ -1,11 +1,14 @@
-//! The roster: the account's signed list of trusted endpoints (DESIGN.md §6.4, ADR 0003).
+//! The roster: the account's signed list of trusted endpoints (DESIGN.md §5.2, ADR 0006).
 //!
-//! Both endpoints *and the server* verify rosters with the account root key
-//! (ARK). The server uses the roster to decide which keys may log in; endpoints
-//! use it to decide whose messages to believe. Neither trusts the other's copy.
+//! There's no shared account root key. Each roster version is signed by one
+//! endpoint that was an unrevoked **admin** (or the **recovery** entry) in the
+//! previous version. The genesis version is signed by its only admin client.
+//! The **account fingerprint** is the digest of the genesis signed roster:
+//! devices get it in their join code and verify the whole chain from there.
+//! Endpoints and the server apply the same rules.
 
 use serde::{Deserialize, Serialize};
-use volery_crypto::{fingerprint, hash::digest32, sig, xwing};
+use volery_crypto::{hash::digest32, sig, xwing};
 
 use crate::{Error, Id, Result};
 
@@ -17,6 +20,8 @@ pub enum Role {
     Client,
     /// A machine running `voleryd`.
     Device,
+    /// The recovery-kit key. Can only sign roster changes (to restore access).
+    Recovery,
 }
 
 /// One trusted endpoint.
@@ -24,18 +29,21 @@ pub enum Role {
 pub struct Entry {
     /// Endpoint id.
     pub id: Id,
-    /// Client or device.
+    /// Client, device or recovery.
     pub role: Role,
     /// Composite signature public key.
     #[serde(with = "serde_bytes")]
     pub sig_pk: Vec<u8>,
-    /// X-Wing public key.
+    /// X-Wing public key (empty for the recovery entry).
     #[serde(with = "serde_bytes")]
     pub kem_pk: Vec<u8>,
     /// Display name, sealed under the account storage key (server can't read it).
     #[serde(with = "serde_bytes")]
     pub name_ct: Vec<u8>,
-    /// Runs the orchestrator for multi-device tasks.
+    /// May sign roster changes and device policies (clients only).
+    #[serde(default)]
+    pub admin: bool,
+    /// May run task orchestrators (devices only).
     #[serde(default)]
     pub orchestrator_host: bool,
     /// Revoked endpoints stay listed so their old signatures can't be replayed as new.
@@ -54,42 +62,33 @@ pub struct Roster {
     pub version: u64,
     /// Digest of the previous [`SignedRoster`] (zeros for version 1).
     pub prev: [u8; 32],
-    /// Account root key (composite signature). Never changes.
-    #[serde(with = "serde_bytes")]
-    pub ark_pk: Vec<u8>,
-    /// Account KEM key (X-Wing). Rotates on client revocation.
+    /// Account KEM key (X-Wing). Rotates when a browser is removed.
     #[serde(with = "serde_bytes")]
     pub akk_pk: Vec<u8>,
     /// Endpoints.
     pub entries: Vec<Entry>,
 }
 
-/// A roster plus the ARK signature over its CBOR encoding.
+/// A roster plus the signature of the admin who published it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedRoster {
     /// CBOR of [`Roster`].
     #[serde(with = "serde_bytes")]
     pub body: Vec<u8>,
-    /// `ARK.sign("roster", body)`.
+    /// Endpoint that signed (an admin or the recovery entry).
+    pub signer: Id,
+    /// `signer.sign("roster", body)`.
     #[serde(with = "serde_bytes")]
     pub sig: Vec<u8>,
 }
 
 impl Roster {
-    /// Signs this roster with the account root key.
-    pub fn sign(&self, ark: &sig::SigningKey) -> Result<SignedRoster> {
-        if ark.verifying_key().as_bytes().as_slice() != self.ark_pk.as_slice() {
-            return Err(Error::Invalid("roster ark_pk does not match signing key"));
-        }
+    /// Signs this roster as `signer` (whose key must be `key`).
+    pub fn sign(&self, signer: Id, key: &sig::SigningKey) -> Result<SignedRoster> {
         let mut body = Vec::new();
         ciborium::into_writer(self, &mut body).map_err(|e| Error::Decode(e.to_string()))?;
-        let s = ark.sign("roster", &body)?;
-        Ok(SignedRoster { body, sig: s.as_bytes().to_vec() })
-    }
-
-    /// Fingerprint of the ARK, as printed in install commands.
-    pub fn ark_fingerprint(&self) -> [u8; 32] {
-        fingerprint::fingerprint("ark", &self.ark_pk)
+        let s = key.sign("roster", &body)?;
+        Ok(SignedRoster { body, signer, sig: s.as_bytes().to_vec() })
     }
 
     /// The live (non-revoked) entry for `id`.
@@ -119,7 +118,16 @@ impl Roster {
         self.entries.iter().filter(move |e| e.role == role && !e.revoked)
     }
 
-    /// Basic structural checks.
+    /// Is `id` allowed to sign the next roster version?
+    pub fn can_sign_next(&self, id: &Id) -> bool {
+        self.entry(id).is_some_and(|e| (e.role == Role::Client && e.admin) || e.role == Role::Recovery)
+    }
+
+    /// Is `id` a live admin client (may sign policies)?
+    pub fn is_admin(&self, id: &Id) -> bool {
+        self.entry(id).is_some_and(|e| e.role == Role::Client && e.admin)
+    }
+
     fn check(&self) -> Result<()> {
         let mut ids: Vec<&Id> = self.entries.iter().map(|e| &e.id).collect();
         ids.sort();
@@ -129,7 +137,31 @@ impl Roster {
         }
         for e in &self.entries {
             sig::VerifyingKey::from_bytes(&e.sig_pk)?;
-            xwing::PublicKey::from_bytes(&e.kem_pk)?;
+            match e.role {
+                Role::Recovery => {
+                    if e.admin || e.orchestrator_host {
+                        return Err(Error::Invalid("recovery entry can't have other roles"));
+                    }
+                }
+                Role::Client => {
+                    xwing::PublicKey::from_bytes(&e.kem_pk)?;
+                    if e.orchestrator_host {
+                        return Err(Error::Invalid("only devices can host orchestrators"));
+                    }
+                }
+                Role::Device => {
+                    xwing::PublicKey::from_bytes(&e.kem_pk)?;
+                    if e.admin {
+                        return Err(Error::Invalid("devices can't be admins"));
+                    }
+                }
+            }
+        }
+        if self.live(Role::Recovery).count() > 1 {
+            return Err(Error::Invalid("at most one recovery entry"));
+        }
+        if self.live(Role::Client).filter(|e| e.admin).count() == 0 && self.live(Role::Recovery).count() == 0 {
+            return Err(Error::Invalid("roster would have nobody able to change it"));
         }
         xwing::PublicKey::from_bytes(&self.akk_pk)?;
         if self.version == 0 {
@@ -140,47 +172,49 @@ impl Roster {
 }
 
 impl SignedRoster {
-    /// Digest used as the next version's `prev`.
+    /// Digest used as the next version's `prev` (and, for genesis, the account fingerprint).
     pub fn digest(&self) -> [u8; 32] {
-        digest32("roster", &[self.body.as_slice(), &self.sig].concat())
+        let mut m = self.body.clone();
+        m.extend_from_slice(&self.signer);
+        m.extend_from_slice(&self.sig);
+        digest32("roster", &m)
     }
 
     fn decode(&self) -> Result<Roster> {
         ciborium::from_reader(self.body.as_slice()).map_err(|e| Error::Decode(e.to_string()))
     }
 
-    /// Verifies a first roster (version 1) and returns it. Trust-on-first-use
-    /// for the ARK unless `expected_ark_fpr` is given (devices always give it).
-    pub fn verify_genesis(&self, expected_ark_fpr: Option<&[u8; 32]>) -> Result<Roster> {
+    fn verify_sig(&self, key_holder: &Roster) -> Result<()> {
+        let vk = key_holder.verifying_key(&self.signer)?;
+        vk.verify("roster", &self.body, &sig::Signature::from_bytes(&self.sig)?)?;
+        Ok(())
+    }
+
+    /// Verifies a genesis roster. If `expected_fpr` is given (devices always give
+    /// it), the roster's digest must match it.
+    pub fn verify_genesis(&self, expected_fpr: Option<&[u8; 32]>) -> Result<Roster> {
         let r = self.decode()?;
         if r.version != 1 || r.prev != [0; 32] {
             return Err(Error::Invalid("not a genesis roster"));
         }
-        Self::verify_with(self, &r, expected_ark_fpr)?;
-        Ok(r)
-    }
-
-    /// Verifies a roster against a known ARK fingerprint, any version (used when
-    /// a device first joins an existing account and has no earlier roster).
-    pub fn verify_standalone(&self, ark_fpr: &[u8; 32]) -> Result<Roster> {
-        let r = self.decode()?;
-        Self::verify_with(self, &r, Some(ark_fpr))?;
-        Ok(r)
-    }
-
-    fn verify_with(&self, r: &Roster, expected_ark_fpr: Option<&[u8; 32]>) -> Result<()> {
-        if let Some(fpr) = expected_ark_fpr
-            && &r.ark_fingerprint() != fpr
+        if let Some(f) = expected_fpr
+            && &self.digest() != f
         {
-            return Err(Error::Invalid("account key fingerprint mismatch"));
+            return Err(Error::Invalid("account fingerprint mismatch"));
         }
-        let ark = sig::VerifyingKey::from_bytes(&r.ark_pk)?;
-        ark.verify("roster", &self.body, &sig::Signature::from_bytes(&self.sig)?)?;
-        r.check()
+        let signer = r.entry(&self.signer).ok_or(Error::Invalid("genesis signer not in roster"))?;
+        if !(signer.role == Role::Client && signer.admin) {
+            return Err(Error::Invalid("genesis must be signed by its admin client"));
+        }
+        if r.live(Role::Recovery).count() != 1 {
+            return Err(Error::Invalid("genesis must include the recovery key"));
+        }
+        self.verify_sig(&r)?;
+        r.check()?;
+        Ok(r)
     }
 
     /// Verifies `self` as the direct successor of `(prev_signed, prev)`.
-    /// Rejects rollbacks, forks, skipped versions and ARK changes.
     pub fn verify_successor(&self, prev_signed: &SignedRoster, prev: &Roster) -> Result<Roster> {
         let r = self.decode()?;
         if r.account != prev.account {
@@ -189,26 +223,36 @@ impl SignedRoster {
         if r.version != prev.version + 1 || r.prev != prev_signed.digest() {
             return Err(Error::Invalid("roster is not the next version"));
         }
-        if r.ark_pk != prev.ark_pk {
-            return Err(Error::Invalid("account root key changed"));
+        if !prev.can_sign_next(&self.signer) {
+            return Err(Error::Invalid("roster signed by someone who isn't an admin"));
         }
-        // Revocation is permanent.
+        // The signer's key comes from the *previous* version: a new key can't vouch for itself.
+        self.verify_sig(prev)?;
         for old in prev.entries.iter().filter(|e| e.revoked) {
             match r.entries.iter().find(|e| e.id == old.id) {
                 Some(e) if e.revoked => {}
                 _ => return Err(Error::Invalid("revoked endpoint reinstated or dropped")),
             }
         }
-        let ark = sig::VerifyingKey::from_bytes(&r.ark_pk)?;
-        ark.verify("roster", &self.body, &sig::Signature::from_bytes(&self.sig)?)?;
+        // Keys of existing endpoints never change.
+        for old in &prev.entries {
+            if let Some(e) = r.entries.iter().find(|e| e.id == old.id)
+                && (e.sig_pk != old.sig_pk || e.kem_pk != old.kem_pk || e.role != old.role)
+            {
+                return Err(Error::Invalid("an endpoint's keys or role changed"));
+            }
+        }
+        if prev.entries.iter().any(|old| !r.entries.iter().any(|e| e.id == old.id)) {
+            return Err(Error::Invalid("endpoints can be revoked but not removed"));
+        }
         r.check()?;
         Ok(r)
     }
 
     /// Verifies a whole chain (oldest first), returning the latest roster.
-    pub fn verify_chain(chain: &[SignedRoster], expected_ark_fpr: Option<&[u8; 32]>) -> Result<Roster> {
+    pub fn verify_chain(chain: &[SignedRoster], expected_fpr: Option<&[u8; 32]>) -> Result<Roster> {
         let (first, rest) = chain.split_first().ok_or(Error::Invalid("empty roster chain"))?;
-        let mut cur = first.verify_genesis(expected_ark_fpr)?;
+        let mut cur = first.verify_genesis(expected_fpr)?;
         let mut cur_signed = first;
         for next in rest {
             cur = next.verify_successor(cur_signed, &cur)?;
@@ -216,96 +260,130 @@ impl SignedRoster {
         }
         Ok(cur)
     }
+
+    /// The account fingerprint of a chain (digest of its genesis).
+    pub fn account_fingerprint(chain: &[SignedRoster]) -> Option<[u8; 32]> {
+        chain.first().map(SignedRoster::digest)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn entry(id: u8, role: Role) -> Entry {
-        let s = sig::SigningKey::generate().unwrap();
-        let (_, k) = xwing::SecretKey::generate().unwrap();
+    struct Key {
+        id: Id,
+        sk: sig::SigningKey,
+    }
+
+    fn key(id: u8) -> Key {
+        Key { id: [id; 16], sk: sig::SigningKey::generate().unwrap() }
+    }
+
+    fn entry(k: &Key, role: Role, admin: bool) -> Entry {
+        let (_, kem) = xwing::SecretKey::generate().unwrap();
         Entry {
-            id: [id; 16],
+            id: k.id,
             role,
-            sig_pk: s.verifying_key().as_bytes().to_vec(),
-            kem_pk: k.as_bytes().to_vec(),
+            sig_pk: k.sk.verifying_key().as_bytes().to_vec(),
+            kem_pk: if role == Role::Recovery { vec![] } else { kem.as_bytes().to_vec() },
             name_ct: vec![],
+            admin,
             orchestrator_host: false,
             revoked: false,
             added_at: 0,
         }
     }
 
-    fn genesis(ark: &sig::SigningKey) -> (Roster, SignedRoster) {
+    fn genesis(admin: &Key, rec: &Key) -> (Roster, SignedRoster) {
         let (_, akk) = xwing::SecretKey::generate().unwrap();
         let r = Roster {
             account: [7; 16],
             version: 1,
             prev: [0; 32],
-            ark_pk: ark.verifying_key().as_bytes().to_vec(),
             akk_pk: akk.as_bytes().to_vec(),
-            entries: vec![entry(1, Role::Client)],
+            entries: vec![entry(admin, Role::Client, true), entry(rec, Role::Recovery, false)],
         };
-        let s = r.sign(ark).unwrap();
+        let s = r.sign(admin.id, &admin.sk).unwrap();
+        (r, s)
+    }
+
+    fn next(prev: &Roster, prev_s: &SignedRoster, signer: &Key, edit: impl FnOnce(&mut Roster)) -> (Roster, SignedRoster) {
+        let mut r = prev.clone();
+        r.version += 1;
+        r.prev = prev_s.digest();
+        edit(&mut r);
+        let s = r.sign(signer.id, &signer.sk).unwrap();
         (r, s)
     }
 
     #[test]
-    fn chain_verifies_and_rejects_tampering() {
-        let ark = sig::SigningKey::generate().unwrap();
-        let (r1, s1) = genesis(&ark);
-        let fpr = r1.ark_fingerprint();
+    fn admins_sign_chain_and_fingerprint_pins_genesis() {
+        let (a, rec) = (key(1), key(9));
+        let (r1, s1) = genesis(&a, &rec);
+        let fpr = s1.digest();
         assert_eq!(s1.verify_genesis(Some(&fpr)).unwrap(), r1);
-        assert!(s1.verify_genesis(Some(&[0; 32])).is_err(), "wrong pinned ARK accepted");
+        assert!(s1.verify_genesis(Some(&[0; 32])).is_err());
 
-        let mut r2 = r1.clone();
-        r2.version = 2;
-        r2.prev = s1.digest();
-        r2.entries.push(entry(2, Role::Device));
-        let s2 = r2.sign(&ark).unwrap();
+        let b = key(2);
+        let (r2, s2) = next(&r1, &s1, &a, |r| r.entries.push(entry(&b, Role::Client, true)));
         assert_eq!(SignedRoster::verify_chain(&[s1.clone(), s2.clone()], Some(&fpr)).unwrap(), r2);
 
-        // Skipped version, wrong prev, re-signed by another key, body tampering.
-        let mut bad = r2.clone();
-        bad.version = 3;
-        assert!(bad.sign(&ark).unwrap().verify_successor(&s1, &r1).is_err());
-        let mut bad = r2.clone();
-        bad.prev = [1; 32];
-        assert!(bad.sign(&ark).unwrap().verify_successor(&s1, &r1).is_err());
-        let other = sig::SigningKey::generate().unwrap();
-        let mut bad = r2.clone();
-        bad.ark_pk = other.verifying_key().as_bytes().to_vec();
-        assert!(bad.sign(&other).unwrap().verify_successor(&s1, &r1).is_err());
-        let mut t = s2.clone();
-        let n = t.body.len();
-        t.body[n - 1] ^= 1;
-        assert!(t.verify_successor(&s1, &r1).is_err());
+        // The new admin can sign the next version…
+        let d = key(3);
+        let (_r3, s3) = next(&r2, &s2, &b, |r| r.entries.push(entry(&d, Role::Device, false)));
+        assert!(s3.verify_successor(&s2, &r2).is_ok());
+        // …but a device can't, and neither can a stranger.
+        let (_x, bad) = next(&r2, &s2, &d, |_| {});
+        assert!(bad.verify_successor(&s2, &r2).is_err());
+        let stranger = key(4);
+        let (_x, bad) = next(&r2, &s2, &stranger, |_| {});
+        assert!(bad.verify_successor(&s2, &r2).is_err());
+        // A key can't vouch for itself in the same version it's added.
+        let (_x, bad) = next(&r2, &s2, &stranger, |r| r.entries.push(entry(&stranger, Role::Client, true)));
+        assert!(bad.verify_successor(&s2, &r2).is_err());
     }
 
     #[test]
-    fn revocation_is_permanent_and_hides_entry() {
-        let ark = sig::SigningKey::generate().unwrap();
-        let (r1, s1) = genesis(&ark);
-        let mut r2 = r1.clone();
-        r2.version = 2;
-        r2.prev = s1.digest();
-        r2.entries.push(entry(2, Role::Device));
-        r2.entries[1].revoked = true;
-        let s2 = r2.sign(&ark).unwrap();
-        let v2 = s2.verify_successor(&s1, &r1).unwrap();
-        assert!(v2.entry(&[2; 16]).is_none());
-        assert!(v2.verifying_key(&[2; 16]).is_err());
+    fn revoked_admin_loses_signing_and_recovery_can_sign() {
+        let (a, b, rec) = (key(1), key(2), key(9));
+        let (r1, s1) = genesis(&a, &rec);
+        let (r2, s2) = next(&r1, &s1, &a, |r| r.entries.push(entry(&b, Role::Client, true)));
+        // b removes a.
+        let (r3, s3) = next(&r2, &s2, &b, |r| r.entries.iter_mut().find(|e| e.id == a.id).unwrap().revoked = true);
+        let v3 = s3.verify_successor(&s2, &r2).unwrap();
+        assert_eq!(v3, r3);
+        // a can no longer sign anything.
+        let (_x, bad) = next(&r3, &s3, &a, |_| {});
+        assert!(bad.verify_successor(&s3, &r3).is_err());
+        // Revocation is permanent.
+        let (_x, bad) = next(&r3, &s3, &b, |r| r.entries.iter_mut().find(|e| e.id == a.id).unwrap().revoked = false);
+        assert!(bad.verify_successor(&s3, &r3).is_err());
+        // The recovery key can add a new browser.
+        let c = key(5);
+        let (_r4, s4) = next(&r3, &s3, &rec, |r| r.entries.push(entry(&c, Role::Client, true)));
+        assert!(s4.verify_successor(&s3, &r3).is_ok());
+    }
 
-        let mut r3 = v2.clone();
-        r3.version = 3;
-        r3.prev = s2.digest();
-        r3.entries[1].revoked = false;
-        assert!(r3.sign(&ark).unwrap().verify_successor(&s2, &v2).is_err(), "un-revocation accepted");
-        let mut r3 = v2.clone();
-        r3.version = 3;
-        r3.prev = s2.digest();
-        r3.entries.remove(1);
-        assert!(r3.sign(&ark).unwrap().verify_successor(&s2, &v2).is_err(), "dropping revoked entry accepted");
+    #[test]
+    fn structural_rules() {
+        let (a, rec) = (key(1), key(9));
+        let (r1, s1) = genesis(&a, &rec);
+        // Keys of an existing endpoint can't be swapped.
+        let (_x, bad) = next(&r1, &s1, &a, |r| r.entries[0].sig_pk = key(8).sk.verifying_key().as_bytes().to_vec());
+        assert!(bad.verify_successor(&s1, &r1).is_err());
+        // Endpoints can't be deleted.
+        let (_x, bad) = next(&r1, &s1, &a, |r| {
+            r.entries.pop();
+        });
+        assert!(bad.verify_successor(&s1, &r1).is_err());
+        // Devices can't be admins.
+        let d = key(3);
+        let (_x, bad) = next(&r1, &s1, &a, |r| r.entries.push(entry(&d, Role::Device, true)));
+        assert!(bad.verify_successor(&s1, &r1).is_err());
+        // Genesis without a recovery entry is refused.
+        let (_, akk) = xwing::SecretKey::generate().unwrap();
+        let g = Roster { account: [7; 16], version: 1, prev: [0; 32], akk_pk: akk.as_bytes().to_vec(), entries: vec![entry(&a, Role::Client, true)] };
+        assert!(g.sign(a.id, &a.sk).unwrap().verify_genesis(None).is_err());
     }
 }

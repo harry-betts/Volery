@@ -1,8 +1,7 @@
-//! SQLite storage. Everything the server stores is either public (keys, signed
-//! rosters) or ciphertext it cannot read (envelopes, keyring backups).
+//! SQLite storage (protocol v2, ADR 0006). Everything stored is either public
+//! (keys, signed rosters) or ciphertext the server can't read.
 //!
-//! Postgres for the hosted service is future work behind the same methods
-//! (ADR 0004).
+//! Postgres for the hosted service will implement the same methods (ADR 0004).
 
 use std::{path::Path, sync::Mutex};
 
@@ -21,6 +20,10 @@ fn id(v: Vec<u8>) -> Id {
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// A pending or approved device enrolment.
@@ -45,6 +48,36 @@ pub struct Link {
     pub created: i64,
 }
 
+/// Session index row.
+pub struct SessionRow {
+    pub id: Id,
+    pub device: Option<Id>,
+    pub created: u64,
+    pub updated: u64,
+    pub count: u64,
+    pub open: Vec<u8>,
+}
+
+/// Why a store failed in a way the client should hear about.
+#[derive(Debug)]
+pub enum StoreError {
+    Duplicate,
+    NoSession,
+    SessionExists,
+    Db(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(e: rusqlite::Error) -> Self {
+        if let rusqlite::Error::SqliteFailure(f, _) = &e
+            && f.code == rusqlite::ErrorCode::ConstraintViolation
+        {
+            return StoreError::Duplicate;
+        }
+        StoreError::Db(e)
+    }
+}
+
 impl Db {
     pub fn open(path: &Path) -> DbResult<Self> {
         let conn = Connection::open(path)?;
@@ -52,19 +85,30 @@ impl Db {
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
              CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v BLOB NOT NULL);
              CREATE TABLE IF NOT EXISTS accounts (
                  id BLOB PRIMARY KEY, created INTEGER NOT NULL,
                  backup_id BLOB UNIQUE, backup BLOB);
              CREATE TABLE IF NOT EXISTS rosters (
                  account BLOB NOT NULL REFERENCES accounts(id), version INTEGER NOT NULL,
-                 body BLOB NOT NULL, sig BLOB NOT NULL, PRIMARY KEY (account, version));
-             CREATE TABLE IF NOT EXISTS log (
+                 body BLOB NOT NULL, signer BLOB NOT NULL, sig BLOB NOT NULL,
+                 PRIMARY KEY (account, version));
+             CREATE TABLE IF NOT EXISTS envs (
                  cursor INTEGER PRIMARY KEY AUTOINCREMENT, account BLOB NOT NULL,
-                 env BLOB NOT NULL, for_clients INTEGER NOT NULL, created INTEGER NOT NULL);
-             CREATE INDEX IF NOT EXISTS log_clients ON log (account, for_clients, cursor);
+                 env_id BLOB NOT NULL UNIQUE, session BLOB, idx INTEGER, kind TEXT NOT NULL,
+                 for_clients INTEGER NOT NULL, created INTEGER NOT NULL, env BLOB NOT NULL);
+             CREATE INDEX IF NOT EXISTS envs_session ON envs (session, idx);
+             CREATE INDEX IF NOT EXISTS envs_direct ON envs (account, for_clients, cursor) WHERE session IS NULL;
+             CREATE TABLE IF NOT EXISTS sessions (
+                 id BLOB PRIMARY KEY, account BLOB NOT NULL, device BLOB,
+                 created INTEGER NOT NULL, updated INTEGER NOT NULL, count INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS sessions_account ON sessions (account, updated);
+             CREATE TABLE IF NOT EXISTS slots (
+                 account BLOB NOT NULL, sender BLOB NOT NULL, name TEXT NOT NULL,
+                 updated INTEGER NOT NULL, env BLOB NOT NULL, PRIMARY KEY (account, sender, name));
              CREATE TABLE IF NOT EXISTS inbox (
-                 endpoint BLOB NOT NULL, cursor INTEGER NOT NULL REFERENCES log(cursor),
+                 endpoint BLOB NOT NULL, cursor INTEGER NOT NULL REFERENCES envs(cursor) ON DELETE CASCADE,
                  PRIMARY KEY (endpoint, cursor));
              CREATE TABLE IF NOT EXISTS enrolments (
                  token TEXT PRIMARY KEY, account BLOB NOT NULL, expires INTEGER NOT NULL,
@@ -98,13 +142,10 @@ impl Db {
     pub fn create_account(&self, account: &Id, roster: &SignedRoster, backup_id: &[u8], backup: &[u8]) -> DbResult<()> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        tx.execute("INSERT INTO accounts (id, created, backup_id, backup) VALUES (?1, ?2, ?3, ?4)", params![account.to_vec(), now(), backup_id, backup])?;
         tx.execute(
-            "INSERT INTO accounts (id, created, backup_id, backup) VALUES (?1, ?2, ?3, ?4)",
-            params![account.to_vec(), now(), backup_id, backup],
-        )?;
-        tx.execute(
-            "INSERT INTO rosters (account, version, body, sig) VALUES (?1, 1, ?2, ?3)",
-            params![account.to_vec(), roster.body, roster.sig],
+            "INSERT INTO rosters (account, version, body, signer, sig) VALUES (?1, 1, ?2, ?3, ?4)",
+            params![account.to_vec(), roster.body, roster.signer.to_vec(), roster.sig],
         )?;
         tx.commit()
     }
@@ -117,22 +158,20 @@ impl Db {
 
     pub fn rosters(&self, account: &Id) -> DbResult<Vec<SignedRoster>> {
         let c = self.c();
-        let mut s = c.prepare("SELECT body, sig FROM rosters WHERE account = ?1 ORDER BY version")?;
-        s.query_map(params![account.to_vec()], |r| Ok(SignedRoster { body: r.get(0)?, sig: r.get(1)? }))?.collect()
+        let mut s = c.prepare("SELECT body, signer, sig FROM rosters WHERE account = ?1 ORDER BY version")?;
+        s.query_map(params![account.to_vec()], |r| Ok(SignedRoster { body: r.get(0)?, signer: id(r.get(1)?), sig: r.get(2)? }))?.collect()
     }
 
     pub fn append_roster(&self, account: &Id, version: u64, roster: &SignedRoster) -> DbResult<()> {
         self.c().execute(
-            "INSERT INTO rosters (account, version, body, sig) VALUES (?1, ?2, ?3, ?4)",
-            params![account.to_vec(), version as i64, roster.body, roster.sig],
+            "INSERT INTO rosters (account, version, body, signer, sig) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![account.to_vec(), version as i64, roster.body, roster.signer.to_vec(), roster.sig],
         )?;
         Ok(())
     }
 
     pub fn backup(&self, backup_id: &[u8]) -> DbResult<Option<(Id, Vec<u8>)>> {
-        self.c()
-            .query_row("SELECT id, backup FROM accounts WHERE backup_id = ?1", params![backup_id], |r| Ok((id(r.get(0)?), r.get(1)?)))
-            .optional()
+        self.c().query_row("SELECT id, backup FROM accounts WHERE backup_id = ?1", params![backup_id], |r| Ok((id(r.get(0)?), r.get(1)?))).optional()
     }
 
     pub fn update_backup(&self, account: &Id, backup_id: &[u8], backup: &[u8]) -> DbResult<()> {
@@ -140,25 +179,83 @@ impl Db {
         Ok(())
     }
 
-    /// Appends an envelope; queues it for each endpoint recipient. Returns its cursor.
-    pub fn append(&self, account: &Id, env: &[u8], for_clients: bool, endpoints: &[Id]) -> DbResult<u64> {
+    /// Stores a session envelope (`open`, `record`, `rekey`). Returns `(cursor, index)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_session(&self, account: &Id, env_id: &Id, session: &Id, kind: &str, device: Option<Id>, recipients: &[Id], bytes: &[u8]) -> Result<(u64, u64), StoreError> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let t = now_ms();
+        let idx: i64 = if kind == "open" {
+            let exists: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)", params![session.to_vec()], |r| r.get(0))?;
+            if exists {
+                return Err(StoreError::SessionExists);
+            }
+            tx.execute(
+                "INSERT INTO sessions (id, account, device, created, updated, count) VALUES (?1, ?2, ?3, ?4, ?4, 1)",
+                params![session.to_vec(), account.to_vec(), device.map(|d| d.to_vec()), t],
+            )?;
+            0
+        } else {
+            let n: Option<i64> =
+                tx.query_row("SELECT count FROM sessions WHERE id = ?1 AND account = ?2", params![session.to_vec(), account.to_vec()], |r| r.get(0)).optional()?;
+            let n = n.ok_or(StoreError::NoSession)?;
+            tx.execute("UPDATE sessions SET count = count + 1, updated = ?2 WHERE id = ?1", params![session.to_vec(), t])?;
+            n
+        };
+        tx.execute(
+            "INSERT INTO envs (account, env_id, session, idx, kind, for_clients, created, env) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)",
+            params![account.to_vec(), env_id.to_vec(), session.to_vec(), idx, kind, t, bytes],
+        )?;
+        let cursor = tx.last_insert_rowid();
+        for e in recipients {
+            tx.execute("INSERT OR IGNORE INTO inbox (endpoint, cursor) VALUES (?1, ?2)", params![e.to_vec(), cursor])?;
+        }
+        tx.commit()?;
+        Ok((cursor as u64, idx as u64))
+    }
+
+    /// Stores a one-off envelope. Returns its cursor.
+    pub fn append_direct(&self, account: &Id, env_id: &Id, for_clients: bool, recipients: &[Id], bytes: &[u8]) -> Result<u64, StoreError> {
         let mut c = self.c();
         let tx = c.transaction()?;
         tx.execute(
-            "INSERT INTO log (account, env, for_clients, created) VALUES (?1, ?2, ?3, ?4)",
-            params![account.to_vec(), env, for_clients, now()],
+            "INSERT INTO envs (account, env_id, kind, for_clients, created, env) VALUES (?1, ?2, 'direct', ?3, ?4, ?5)",
+            params![account.to_vec(), env_id.to_vec(), for_clients, now_ms(), bytes],
         )?;
         let cursor = tx.last_insert_rowid();
-        for e in endpoints {
+        for e in recipients {
             tx.execute("INSERT OR IGNORE INTO inbox (endpoint, cursor) VALUES (?1, ?2)", params![e.to_vec(), cursor])?;
         }
         tx.commit()?;
         Ok(cursor as u64)
     }
 
+    /// Replaces a slot.
+    pub fn put_slot(&self, account: &Id, sender: &Id, name: &str, bytes: &[u8]) -> DbResult<()> {
+        self.c().execute(
+            "INSERT INTO slots (account, sender, name, updated, env) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (account, sender, name) DO UPDATE SET updated = excluded.updated, env = excluded.env",
+            params![account.to_vec(), sender.to_vec(), name, now_ms(), bytes],
+        )?;
+        Ok(())
+    }
+
+    pub fn slots(&self, account: &Id) -> DbResult<Vec<Vec<u8>>> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT env FROM slots WHERE account = ?1 ORDER BY updated")?;
+        s.query_map(params![account.to_vec()], |r| r.get(0))?.collect()
+    }
+
+    /// Slots addressed to a device (its policy), for delivery on connect.
+    pub fn slot_from_any(&self, account: &Id, name: &str) -> DbResult<Vec<Vec<u8>>> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT env FROM slots WHERE account = ?1 AND name = ?2 ORDER BY updated")?;
+        s.query_map(params![account.to_vec(), name], |r| r.get(0))?.collect()
+    }
+
     pub fn inbox(&self, endpoint: &Id) -> DbResult<Vec<(u64, Vec<u8>)>> {
         let c = self.c();
-        let mut s = c.prepare("SELECT l.cursor, l.env FROM inbox i JOIN log l ON l.cursor = i.cursor WHERE i.endpoint = ?1 ORDER BY l.cursor")?;
+        let mut s = c.prepare("SELECT e.cursor, e.env FROM inbox i JOIN envs e ON e.cursor = i.cursor WHERE i.endpoint = ?1 ORDER BY e.cursor")?;
         s.query_map(params![endpoint.to_vec()], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect()
     }
 
@@ -167,10 +264,62 @@ impl Db {
         Ok(())
     }
 
-    pub fn client_log(&self, account: &Id, after: u64, limit: u32) -> DbResult<Vec<(u64, Vec<u8>)>> {
+    /// Stored `direct` envelopes for clients after `after`.
+    pub fn client_directs(&self, account: &Id, after: u64, limit: u32) -> DbResult<Vec<(u64, Vec<u8>)>> {
         let c = self.c();
-        let mut s = c.prepare("SELECT cursor, env FROM log WHERE account = ?1 AND for_clients = 1 AND cursor > ?2 ORDER BY cursor LIMIT ?3")?;
+        let mut s = c.prepare("SELECT cursor, env FROM envs WHERE account = ?1 AND session IS NULL AND for_clients = 1 AND cursor > ?2 ORDER BY cursor LIMIT ?3")?;
         s.query_map(params![account.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect()
+    }
+
+    pub fn list_sessions(&self, account: &Id, before: Option<u64>, limit: u32) -> DbResult<Vec<SessionRow>> {
+        let c = self.c();
+        let mut s = c.prepare(
+            "SELECT s.id, s.device, s.created, s.updated, s.count, e.env FROM sessions s
+             JOIN envs e ON e.session = s.id AND e.idx = 0
+             WHERE s.account = ?1 AND s.updated < ?2 ORDER BY s.updated DESC LIMIT ?3",
+        )?;
+        s.query_map(params![account.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| {
+            Ok(SessionRow {
+                id: id(r.get(0)?),
+                device: r.get::<_, Option<Vec<u8>>>(1)?.map(id),
+                created: r.get::<_, i64>(2)? as u64,
+                updated: r.get::<_, i64>(3)? as u64,
+                count: r.get::<_, i64>(4)? as u64,
+                open: r.get(5)?,
+            })
+        })?
+        .collect()
+    }
+
+    /// The session's account and device, if it exists.
+    pub fn session_owner(&self, session: &Id) -> DbResult<Option<(Id, Option<Id>, u64)>> {
+        self.c()
+            .query_row("SELECT account, device, count FROM sessions WHERE id = ?1", params![session.to_vec()], |r| {
+                Ok((id(r.get(0)?), r.get::<_, Option<Vec<u8>>>(1)?.map(id), r.get::<_, i64>(2)? as u64))
+            })
+            .optional()
+    }
+
+    /// A page of a session's records, oldest first, plus the `Open`/`Rekey`
+    /// envelopes needed to decrypt it.
+    #[allow(clippy::type_complexity)]
+    pub fn records(&self, session: &Id, before: Option<u64>, limit: u32) -> DbResult<(Vec<(u64, Vec<u8>)>, Vec<Vec<u8>>)> {
+        let c = self.c();
+        let mut s = c.prepare("SELECT idx, env FROM envs WHERE session = ?1 AND idx < ?2 ORDER BY idx DESC LIMIT ?3")?;
+        let mut page: Vec<(u64, Vec<u8>)> =
+            s.query_map(params![session.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<DbResult<_>>()?;
+        page.reverse();
+        let mut k = c.prepare("SELECT env FROM envs WHERE session = ?1 AND kind IN ('open', 'rekey') ORDER BY idx")?;
+        let keys = k.query_map(params![session.to_vec()], |r| r.get(0))?.collect::<DbResult<_>>()?;
+        Ok((page, keys))
+    }
+
+    pub fn delete_session(&self, account: &Id, session: &Id) -> DbResult<()> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        tx.execute("DELETE FROM envs WHERE session = ?1 AND account = ?2", params![session.to_vec(), account.to_vec()])?;
+        tx.execute("DELETE FROM sessions WHERE id = ?1 AND account = ?2", params![session.to_vec(), account.to_vec()])?;
+        tx.commit()
     }
 
     pub fn create_enrolment(&self, token: &str, account: &Id, expires: i64) -> DbResult<()> {
@@ -180,21 +329,17 @@ impl Db {
 
     pub fn enrolment(&self, token: &str) -> DbResult<Option<Enrolment>> {
         self.c()
-            .query_row(
-                "SELECT account, expires, endpoint, sig_pk, kem_pk, mac, info_ct FROM enrolments WHERE token = ?1",
-                params![token],
-                |r| {
-                    Ok(Enrolment {
-                        account: id(r.get(0)?),
-                        expires: r.get(1)?,
-                        endpoint: r.get::<_, Option<Vec<u8>>>(2)?.map(id),
-                        sig_pk: r.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
-                        kem_pk: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
-                        mac: r.get::<_, Option<Vec<u8>>>(5)?.unwrap_or_default(),
-                        info_ct: r.get::<_, Option<Vec<u8>>>(6)?.unwrap_or_default(),
-                    })
-                },
-            )
+            .query_row("SELECT account, expires, endpoint, sig_pk, kem_pk, mac, info_ct FROM enrolments WHERE token = ?1", params![token], |r| {
+                Ok(Enrolment {
+                    account: id(r.get(0)?),
+                    expires: r.get(1)?,
+                    endpoint: r.get::<_, Option<Vec<u8>>>(2)?.map(id),
+                    sig_pk: r.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+                    kem_pk: r.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
+                    mac: r.get::<_, Option<Vec<u8>>>(5)?.unwrap_or_default(),
+                    info_ct: r.get::<_, Option<Vec<u8>>>(6)?.unwrap_or_default(),
+                })
+            })
             .optional()
     }
 
@@ -233,21 +378,17 @@ impl Db {
 
     pub fn link(&self, link_id: &Id) -> DbResult<Option<Link>> {
         self.c()
-            .query_row(
-                "SELECT endpoint, sig_pk, kem_pk, mac, account, wrapped, created FROM links WHERE link_id = ?1",
-                params![link_id.to_vec()],
-                |r| {
-                    Ok(Link {
-                        endpoint: id(r.get(0)?),
-                        sig_pk: r.get(1)?,
-                        kem_pk: r.get(2)?,
-                        mac: r.get(3)?,
-                        account: r.get::<_, Option<Vec<u8>>>(4)?.map(id),
-                        wrapped: r.get(5)?,
-                        created: r.get(6)?,
-                    })
-                },
-            )
+            .query_row("SELECT endpoint, sig_pk, kem_pk, mac, account, wrapped, created FROM links WHERE link_id = ?1", params![link_id.to_vec()], |r| {
+                Ok(Link {
+                    endpoint: id(r.get(0)?),
+                    sig_pk: r.get(1)?,
+                    kem_pk: r.get(2)?,
+                    mac: r.get(3)?,
+                    account: r.get::<_, Option<Vec<u8>>>(4)?.map(id),
+                    wrapped: r.get(5)?,
+                    created: r.get(6)?,
+                })
+            })
             .optional()
     }
 

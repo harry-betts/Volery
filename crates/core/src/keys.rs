@@ -80,16 +80,21 @@ impl Identity {
     }
 }
 
-/// Keys shared by all of a user's clients (never by devices).
+/// Keys shared by all of a user's clients (never by devices). There's no shared
+/// signing key: each browser signs with its own identity (ADR 0006).
 #[derive(Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct KeyringSecrets {
     /// Account id.
     #[zeroize(skip)]
     pub account: Id,
     #[serde(with = "serde_bytes")]
-    ark_seed: Vec<u8>,
-    #[serde(with = "serde_bytes")]
     akk_seed: Vec<u8>,
+    /// Key that seals the server-side backup (derived from the recovery secret).
+    #[serde(with = "serde_bytes")]
+    backup_key: Vec<u8>,
+    /// Locator of the backup on the server.
+    #[serde(with = "serde_bytes")]
+    backup_id: Vec<u8>,
     #[serde(with = "serde_bytes")]
     ask: Vec<u8>,
     /// Older AKK seeds, kept so history wrapped before a rotation stays readable.
@@ -101,8 +106,6 @@ pub struct KeyringSecrets {
 pub struct Keyring {
     /// Account id.
     pub account: Id,
-    /// Account root key: signs rosters and policies.
-    pub ark: sig::SigningKey,
     /// Account KEM key: session keys are wrapped to it for history.
     pub akk: xwing::SecretKey,
     /// Account KEM public key.
@@ -111,15 +114,20 @@ pub struct Keyring {
     pub old_akks: Vec<xwing::SecretKey>,
     /// Account storage key: encrypts names and notes stored on the server.
     pub ask: aead::Key,
+    /// Seals the server-side backup.
+    pub backup_key: aead::Key,
+    /// Backup locator.
+    pub backup_id: Vec<u8>,
 }
 
 impl Keyring {
-    /// Generates a keyring for a new account.
-    pub fn generate(account: Id) -> Result<Self> {
+    /// Generates a keyring for a new account; the backup key comes from the recovery secret.
+    pub fn generate(account: Id, backup_key: [u8; 32], backup_id: Vec<u8>) -> Result<Self> {
         Self::from_secrets(&KeyringSecrets {
             account,
-            ark_seed: rng::random_array::<64>()?.to_vec(),
             akk_seed: rng::random_array::<32>()?.to_vec(),
+            backup_key: backup_key.to_vec(),
+            backup_id,
             ask: rng::random_array::<32>()?.to_vec(),
             old_akk_seeds: vec![],
         })
@@ -134,19 +142,21 @@ impl Keyring {
         }
         Ok(Self {
             account: s.account,
-            ark: sig::SigningKey::from_seed(&volery_crypto::encoding::array(&s.ark_seed)?),
             akk,
             akk_pk,
             old_akks,
             ask: aead::Key::from_bytes(volery_crypto::encoding::array(&s.ask)?),
+            backup_key: aead::Key::from_bytes(volery_crypto::encoding::array(&s.backup_key)?),
+            backup_id: s.backup_id.clone(),
         })
     }
 
     fn secrets(&self) -> KeyringSecrets {
         KeyringSecrets {
             account: self.account,
-            ark_seed: self.ark.seed().to_vec(),
             akk_seed: self.akk.as_bytes().to_vec(),
+            backup_key: self.backup_key.as_bytes().to_vec(),
+            backup_id: self.backup_id.clone(),
             ask: self.ask.as_bytes().to_vec(),
             old_akk_seeds: self.old_akks.iter().map(|k| k.as_bytes().to_vec()).collect(),
         }
@@ -162,19 +172,15 @@ impl Keyring {
         Self::from_secrets(&uncbor(b)?)
     }
 
-    /// Replaces the AKK with a fresh one (after revoking a client), keeping the
-    /// old one for reading history.
-    pub fn rotate_akk(&mut self) -> Result<()> {
+    /// Replaces the AKK and ASK with fresh ones (after removing a browser),
+    /// keeping the old AKK for reading history. Names sealed under the old ASK
+    /// must be re-sealed by the caller (it gets the old ASK back).
+    pub fn rotate(&mut self) -> Result<aead::Key> {
         let (new, new_pk) = xwing::SecretKey::generate()?;
         let old = core::mem::replace(&mut self.akk, new);
         self.old_akks.insert(0, old);
         self.akk_pk = new_pk;
-        Ok(())
-    }
-
-    /// ARK fingerprint (what devices pin).
-    pub fn ark_fingerprint(&self) -> [u8; 32] {
-        fingerprint::fingerprint("ark", self.ark.verifying_key().as_bytes())
+        Ok(core::mem::replace(&mut self.ask, rng::random_key()?))
     }
 
     /// Every AKK secret, current first (for unwrapping history).

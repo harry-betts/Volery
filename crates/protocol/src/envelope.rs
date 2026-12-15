@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! header_bytes = lp(version) || lp(suite) || lp(id) || lp(account) || lp(from) || lp(recipients)
-//!             || lp(session) || lp(epoch) || lp(seq) || lp(prev) || lp(kind) || lp(ts)
+//!             || lp(session) || lp(epoch) || lp(kind) || lp(slot) || lp(ts)
 //! wraps_bytes  = lp(lp(target) || lp(data)) ...
 //! ct  = XChaCha20-Poly1305.seal(K, aad = header_bytes, pad(cbor(payload)))
 //! sig = Composite.Sign(sender, "envelope", header_bytes || lp(wraps_bytes) || lp(ct))
@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use volery_crypto::{
     aead,
     encoding::{lp_concat, put_lp},
-    hash::digest32,
     sig, wrap, xwing,
 };
 
@@ -24,31 +23,51 @@ use crate::{Error, Id, Payload, Result, VERSION};
 /// Wrap target meaning "the account KEM key" (readable by every client).
 pub const ACCOUNT_TARGET: Id = [0xff; 16];
 
-/// What kind of envelope this is. Visible to the server for routing only.
+/// What kind of envelope this is, which decides how the server treats it
+/// (ADR 0006). Visible to the server; the content isn't.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    /// Ordinary session message.
-    Msg,
-    /// Opens a session (carries wrapped session keys).
+    /// Starts a session (index 0; carries wrapped session keys). Stored.
     Open,
-    /// Rotates a session's epoch key.
+    /// Durable, compacted session content. Stored; the server assigns its index.
+    Record,
+    /// Rotates a session's epoch key. Stored.
     Rekey,
-    /// One-off message outside a session (key wrapped per envelope).
+    /// Streaming session content (ACP deltas). Forwarded, never stored.
+    Live,
+    /// Replaceable state: the server keeps only the latest per (sender, slot name).
+    Slot,
+    /// One-off stored message outside a session (key wrapped per envelope).
     Direct,
-    /// Device policy update.
-    Policy,
+    /// Browser → device request. Forwarded, never stored.
+    Rpc,
+    /// Device → requesting browser reply. Forwarded, never stored.
+    RpcReply,
 }
 
 impl Kind {
     fn tag(self) -> u8 {
         match self {
-            Kind::Msg => 1,
-            Kind::Open => 2,
+            Kind::Open => 1,
+            Kind::Record => 2,
             Kind::Rekey => 3,
-            Kind::Direct => 4,
-            Kind::Policy => 5,
+            Kind::Live => 4,
+            Kind::Slot => 5,
+            Kind::Direct => 6,
+            Kind::Rpc => 7,
+            Kind::RpcReply => 8,
         }
+    }
+
+    /// Does the server keep this kind?
+    pub fn stored(self) -> bool {
+        matches!(self, Kind::Open | Kind::Record | Kind::Rekey | Kind::Slot | Kind::Direct)
+    }
+
+    /// Does this kind belong to a session (and get a session index)?
+    pub fn in_session_log(self) -> bool {
+        matches!(self, Kind::Open | Kind::Record | Kind::Rekey)
     }
 }
 
@@ -57,26 +76,22 @@ impl Kind {
 pub struct Recipients {
     /// Specific endpoints (devices or clients).
     pub endpoints: Vec<Id>,
-    /// Also every client of the account (and kept as history for them).
+    /// Also every client of the account.
     pub clients: bool,
-    /// Deliver only to whoever is online right now; the server doesn't store it
-    /// (status updates and other things with no value as history).
-    #[serde(default)]
-    pub ephemeral: bool,
 }
 
 impl Recipients {
     /// Only the account's clients.
     pub fn clients() -> Self {
-        Self { endpoints: vec![], clients: true, ephemeral: false }
+        Self { endpoints: vec![], clients: true }
     }
     /// One endpoint plus the account's clients.
     pub fn endpoint_and_clients(id: Id) -> Self {
-        Self { endpoints: vec![id], clients: true, ephemeral: false }
+        Self { endpoints: vec![id], clients: true }
     }
-    /// Online clients only, not stored.
-    pub fn clients_ephemeral() -> Self {
-        Self { endpoints: vec![], clients: true, ephemeral: true }
+    /// Specific endpoints only (no clients broadcast).
+    pub fn only(ids: Vec<Id>) -> Self {
+        Self { endpoints: ids, clients: false }
     }
 }
 
@@ -99,12 +114,11 @@ pub struct Header {
     pub session: Option<Id>,
     /// Session key epoch.
     pub epoch: u32,
-    /// Per-sender sequence number within the session.
-    pub seq: u64,
-    /// Digest of this sender's previous envelope in the session (zeros for the first).
-    pub prev: [u8; 32],
     /// Envelope kind.
     pub kind: Kind,
+    /// Slot name for `Kind::Slot` (e.g. `"status"`, `"sessions"`, `"policy"`).
+    #[serde(default)]
+    pub slot: Option<String>,
     /// Sender's clock when sealed, Unix milliseconds (signed, so the server can't
     /// change it; a sender can lie about its own time).
     #[serde(default)]
@@ -140,13 +154,13 @@ pub struct Envelope {
 impl Header {
     /// Builds a header with the current version and suite.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(id: Id, account: Id, from: Id, to: Recipients, session: Option<Id>, epoch: u32, seq: u64, prev: [u8; 32], kind: Kind) -> Self {
-        Self { v: VERSION, suite: volery_crypto::SUITE, id, account, from, to, session, epoch, seq, prev, kind, ts: 0 }
+    pub fn new(id: Id, account: Id, from: Id, to: Recipients, session: Option<Id>, epoch: u32, kind: Kind) -> Self {
+        Self { v: VERSION, suite: volery_crypto::SUITE, id, account, from, to, session, epoch, kind, slot: None, ts: 0 }
     }
 
     /// Canonical, unambiguous header encoding used as AAD and signed data.
     pub fn bytes(&self) -> Vec<u8> {
-        let mut to = vec![u8::from(self.to.clients), u8::from(self.to.ephemeral)];
+        let mut to = vec![u8::from(self.to.clients)];
         for id in &self.to.endpoints {
             put_lp(&mut to, id);
         }
@@ -163,9 +177,8 @@ impl Header {
             &to,
             &session,
             &self.epoch.to_be_bytes(),
-            &self.seq.to_be_bytes(),
-            &self.prev,
             &[self.kind.tag()],
+            self.slot.as_deref().unwrap_or("").as_bytes(),
             &self.ts.to_be_bytes(),
         ])
     }
@@ -259,7 +272,7 @@ pub fn verify(env: &Envelope, sender: &sig::VerifyingKey) -> Result<()> {
 /// Verifies the sender's signature, then decrypts with `key`.
 ///
 /// The caller must look `sender` up in the pinned roster (rejecting revoked
-/// endpoints) and check `seq`/`prev` continuity.
+/// endpoints) and de-duplicate by envelope id.
 pub fn open(env: &Envelope, key: &aead::Key, sender: &sig::VerifyingKey) -> Result<Payload> {
     verify(env, sender)?;
     let plain = unpad(aead::open(key, &env.header.bytes(), &env.ct)?)?;
@@ -267,13 +280,6 @@ pub fn open(env: &Envelope, key: &aead::Key, sender: &sig::VerifyingKey) -> Resu
 }
 
 impl Envelope {
-    /// Digest used as the next envelope's `prev` (per-sender hash chain).
-    pub fn digest(&self) -> [u8; 32] {
-        let mut m = signed_bytes(&self.header.bytes(), &self.wraps, &self.ct);
-        put_lp(&mut m, &self.sig);
-        digest32("envelope", &m)
-    }
-
     /// CBOR wire encoding.
     pub fn to_cbor(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -294,7 +300,7 @@ mod tests {
     use volery_crypto::rng;
 
     fn header(seq: u64) -> Header {
-        Header::new([1; 16], [2; 16], [3; 16], Recipients::endpoint_and_clients([4; 16]), Some([5; 16]), 0, seq, [0; 32], Kind::Msg)
+        { let _ = seq; Header::new([1; 16], [2; 16], [3; 16], Recipients::endpoint_and_clients([4; 16]), Some([5; 16]), 0, Kind::Record) }
     }
 
     fn prompt() -> Payload {
@@ -355,11 +361,9 @@ mod tests {
             Box::new(|h| h.to.endpoints.push([9; 16])),
             Box::new(|h| h.session = None),
             Box::new(|h| h.epoch += 1),
-            Box::new(|h| h.seq += 1),
-            Box::new(|h| h.prev[31] ^= 1),
-            Box::new(|h| h.kind = Kind::Policy),
+            Box::new(|h| h.kind = Kind::Live),
+            Box::new(|h| h.slot = Some("status".into())),
             Box::new(|h| h.ts += 1),
-            Box::new(|h| h.to.ephemeral = true),
         ];
         for (i, m) in mutations.iter().enumerate() {
             let mut e = env.clone();
@@ -379,18 +383,6 @@ mod tests {
         let mut e = env.clone();
         e.ct[40] ^= 1;
         assert!(open(&e, &k, sk.verifying_key()).is_err());
-    }
-
-    #[test]
-    fn hash_chain_links() {
-        let k = rng::random_key().unwrap();
-        let sk = sig::SigningKey::generate().unwrap();
-        let first = seal(header(0), vec![], &prompt(), &k, &sk).unwrap();
-        let mut h2 = header(1);
-        h2.prev = first.digest();
-        let second = seal(h2, vec![], &prompt(), &k, &sk).unwrap();
-        assert_eq!(second.header.prev, first.digest());
-        assert_ne!(first.digest(), second.digest());
     }
 
     #[test]

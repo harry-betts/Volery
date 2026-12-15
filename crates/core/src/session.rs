@@ -1,18 +1,14 @@
-//! Session key state and message sealing/opening (DESIGN.md §6.5).
+//! Session key state and message sealing/opening (DESIGN.md §5.3, ADR 0006).
 //!
-//! A [`Session`] tracks, for one conversation as seen by one endpoint:
-//! the epoch keys it knows, its own send chain, and every sender's receive
-//! chain (seq + hash link), so dropped, reordered or replayed envelopes are
-//! detected. The same type serves browsers, devices and orchestrator hosts;
-//! what differs is which wrap target they unwrap with ([`Unwrapper`]).
+//! A [`Session`] tracks, for one conversation as seen by one endpoint, the
+//! epoch keys it knows and which envelopes it has already processed. Ordering
+//! and gaps are the server's session index's job; integrity is the sender's
+//! signature; replays are caught by envelope id.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use volery_crypto::{aead, rng, xwing};
-use volery_protocol::{
-    ACCOUNT_TARGET, Envelope, Header, Kind, Payload, Recipients, envelope, make_wrap,
-    roster::Roster,
-};
+use volery_protocol::{ACCOUNT_TARGET, Envelope, Header, Kind, Payload, Recipients, envelope, make_wrap, roster::Roster};
 
 use crate::{Error, Id, Result, keys::Identity};
 
@@ -49,13 +45,18 @@ pub struct WrapTarget {
     pub pk: xwing::PublicKey,
 }
 
-/// Wrap targets for a session between the account's clients and `endpoints`.
+/// Wrap targets for the account's clients plus `endpoints`.
 pub fn targets(roster: &Roster, endpoints: &[Id]) -> Result<Vec<WrapTarget>> {
     let mut t = vec![WrapTarget { id: ACCOUNT_TARGET, pk: roster.account_kem_key()? }];
     for e in endpoints {
         t.push(WrapTarget { id: *e, pk: roster.kem_key(e)? });
     }
     Ok(t)
+}
+
+/// Wrap targets for specific endpoints only (no account key).
+pub fn endpoint_targets(roster: &Roster, endpoints: &[Id]) -> Result<Vec<WrapTarget>> {
+    endpoints.iter().map(|e| Ok(WrapTarget { id: *e, pk: roster.kem_key(e)? })).collect()
 }
 
 /// Result of receiving an envelope.
@@ -65,14 +66,8 @@ pub fn targets(roster: &Roster, endpoints: &[Id]) -> Result<Vec<WrapTarget>> {
 pub enum Received {
     /// A new message.
     New(Payload),
-    /// Already processed (e.g. history re-sync); safe to ignore.
+    /// Already processed (e.g. history re-fetch); safe to ignore.
     Duplicate,
-}
-
-#[derive(Clone, Copy)]
-struct Chain {
-    next: u64,
-    prev: [u8; 32],
 }
 
 /// One endpoint's view of one session.
@@ -85,9 +80,14 @@ pub struct Session {
     pub recipients: Recipients,
     keys: BTreeMap<u32, aead::Key>,
     epoch: u32,
-    chains: HashMap<Id, Chain>,
     seen: HashSet<Id>,
     sent_since_rekey: u32,
+}
+
+fn now_header(account: Id, me: Id, to: Recipients, session: Option<Id>, epoch: u32, kind: Kind) -> Result<Header> {
+    let mut h = Header::new(crate::new_id()?, account, me, to, session, epoch, kind);
+    h.ts = crate::now_ms();
+    Ok(h)
 }
 
 impl Session {
@@ -95,32 +95,42 @@ impl Session {
     pub fn create(account: Id, id: Id, recipients: Recipients) -> Result<Self> {
         let mut keys = BTreeMap::new();
         keys.insert(0, rng::random_key()?);
-        Ok(Self { account, id, recipients, keys, epoch: 0, chains: HashMap::new(), seen: HashSet::new(), sent_since_rekey: 0 })
+        Ok(Self { account, id, recipients, keys, epoch: 0, seen: HashSet::new(), sent_since_rekey: 0 })
     }
 
-    /// Joins a session from its `Open` envelope. Returns the session and the
-    /// opening payload. `recipients` is who *this* endpoint will address.
+    /// An empty session state that learns its keys from `Open`/`Rekey`
+    /// envelopes ([`learn_keys`](Self::learn_keys)) before decrypting records.
+    pub fn empty(account: Id, id: Id, recipients: Recipients) -> Self {
+        Self { account, id, recipients, keys: BTreeMap::new(), epoch: 0, seen: HashSet::new(), sent_since_rekey: 0 }
+    }
+
+    /// Joins a session from its `Open` envelope. Returns the session and the opening payload.
     pub fn join(env: &Envelope, unwrapper: &Unwrapper<'_>, roster: &Roster, recipients: Recipients) -> Result<(Self, Payload)> {
         if env.header.kind != Kind::Open {
             return Err(Error::Invalid("not an Open envelope".into()));
         }
         let id = env.header.session.ok_or_else(|| Error::Invalid("Open without session".into()))?;
-        let key = unwrapper.unwrap(env)?;
-        let mut keys = BTreeMap::new();
-        keys.insert(env.header.epoch, key);
-        let mut s = Self {
-            account: env.header.account,
-            id,
-            recipients,
-            keys,
-            epoch: env.header.epoch,
-            chains: HashMap::new(),
-            seen: HashSet::new(),
-            sent_since_rekey: 0,
-        };
+        let mut s = Self::empty(env.header.account, id, recipients);
         match s.receive(env, unwrapper, roster)? {
             Received::New(p) => Ok((s, p)),
             Received::Duplicate => Err(Error::Invalid("duplicate Open".into())),
+        }
+    }
+
+    /// Learns epoch keys from `Open`/`Rekey` envelopes without treating them as new messages.
+    pub fn learn_keys(&mut self, envs: &[Envelope], unwrapper: &Unwrapper<'_>, roster: &Roster) {
+        for env in envs {
+            let h = &env.header;
+            if h.session != Some(self.id) || !matches!(h.kind, Kind::Open | Kind::Rekey) || self.keys.contains_key(&h.epoch) {
+                continue;
+            }
+            let Ok(sender) = roster.verifying_key(&h.from) else { continue };
+            if envelope::verify(env, &sender).is_ok()
+                && let Ok(k) = unwrapper.unwrap(env)
+            {
+                self.keys.insert(h.epoch, k);
+                self.epoch = self.epoch.max(h.epoch);
+            }
         }
     }
 
@@ -134,59 +144,79 @@ impl Session {
         self.sent_since_rekey
     }
 
-    fn header(&mut self, me: &Identity, kind: Kind) -> Result<Header> {
-        let c = self.chains.get(&me.id).copied().unwrap_or(Chain { next: 0, prev: [0; 32] });
-        let mut h = Header::new(crate::new_id()?, self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, c.next, c.prev, kind);
-        h.ts = crate::now_ms();
-        Ok(h)
+    fn key(&self) -> Result<aead::Key> {
+        self.keys.get(&self.epoch).cloned().ok_or_else(|| Error::Invalid("no key for the current epoch".into()))
     }
 
-    fn record_own(&mut self, me: &Identity, env: &Envelope) {
-        self.chains.insert(me.id, Chain { next: env.header.seq + 1, prev: env.digest() });
+    fn sealed(&mut self, env: Envelope) -> Envelope {
         self.seen.insert(env.header.id);
         self.sent_since_rekey += 1;
+        env
     }
 
     /// Seals the `Open` envelope (first message), wrapping the key to `wrap_to`.
     pub fn seal_open(&mut self, me: &Identity, payload: &Payload, wrap_to: &[WrapTarget]) -> Result<Envelope> {
-        let h = self.header(me, Kind::Open)?;
-        let key = self.keys.get(&self.epoch).ok_or_else(|| Error::Invalid("no key".into()))?.clone();
+        let h = now_header(self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, Kind::Open)?;
+        let key = self.key()?;
         let wraps = wrap_to.iter().map(|t| make_wrap(&h, t.id, &t.pk, &key)).collect::<volery_protocol::Result<Vec<_>>>()?;
         let env = volery_protocol::seal(h, wraps, payload, &key, &me.sig)?;
-        self.record_own(me, &env);
-        Ok(env)
+        Ok(self.sealed(env))
     }
 
-    /// Seals an ordinary message.
+    /// Seals a durable record.
     pub fn seal(&mut self, me: &Identity, payload: &Payload) -> Result<Envelope> {
-        let h = self.header(me, Kind::Msg)?;
-        let key = self.keys.get(&self.epoch).ok_or_else(|| Error::Invalid("no key for epoch".into()))?.clone();
-        let env = volery_protocol::seal(h, vec![], payload, &key, &me.sig)?;
-        self.record_own(me, &env);
+        let h = now_header(self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, Kind::Record)?;
+        let env = volery_protocol::seal(h, vec![], payload, &self.key()?, &me.sig)?;
+        Ok(self.sealed(env))
+    }
+
+    /// Seals a live (unstored) event.
+    pub fn seal_live(&mut self, me: &Identity, payload: &Payload) -> Result<Envelope> {
+        let h = now_header(self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, Kind::Live)?;
+        let env = volery_protocol::seal(h, vec![], payload, &self.key()?, &me.sig)?;
+        self.seen.insert(env.header.id);
         Ok(env)
     }
 
-    /// Rotates to a new epoch key, wrapped to `wrap_to` (DESIGN.md §6.5 "Epoch rotation").
+    /// Rotates to a new epoch key, wrapped to `wrap_to`.
     pub fn rekey(&mut self, me: &Identity, wrap_to: &[WrapTarget]) -> Result<Envelope> {
-        self.epoch += 1;
+        self.epoch = self.keys.keys().max().map_or(0, |e| e + 1);
         let key = rng::random_key()?;
         self.keys.insert(self.epoch, key.clone());
-        let h = self.header(me, Kind::Rekey)?;
+        let h = now_header(self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, Kind::Rekey)?;
         let wraps = wrap_to.iter().map(|t| make_wrap(&h, t.id, &t.pk, &key)).collect::<volery_protocol::Result<Vec<_>>>()?;
         let env = volery_protocol::seal(h, wraps, &Payload::Rekey, &key, &me.sig)?;
-        self.record_own(me, &env);
+        let env = self.sealed(env);
         self.sent_since_rekey = 0;
         Ok(env)
     }
 
-    /// Forgets epoch keys older than the current one (devices do this for
-    /// forward secrecy; clients keep them to read history).
+    /// Forgets epoch keys older than the previous one (devices, for forward
+    /// secrecy). The previous epoch stays readable for one more rotation: a
+    /// browser may still be sending with it before it has seen the `Rekey`.
     pub fn forget_old_keys(&mut self) {
-        let cur = self.epoch;
-        self.keys.retain(|e, _| *e >= cur);
+        let mut epochs: Vec<u32> = self.keys.keys().copied().collect();
+        epochs.sort_unstable();
+        let keep_from = epochs.iter().rev().nth(1).copied().unwrap_or(self.epoch);
+        self.keys.retain(|e, _| *e >= keep_from);
     }
 
-    /// Verifies, chain-checks and decrypts an envelope from any participant.
+    /// Epoch keys, for persisting device-side session state.
+    pub fn export_keys(&self) -> Vec<(u32, [u8; 32])> {
+        self.keys.iter().map(|(e, k)| (*e, *k.as_bytes())).collect()
+    }
+
+    /// Restores persisted state.
+    pub fn restore(account: Id, id: Id, recipients: Recipients, keys: &[(u32, [u8; 32])]) -> Self {
+        let mut s = Self::empty(account, id, recipients);
+        for (e, k) in keys {
+            s.keys.insert(*e, aead::Key::from_bytes(*k));
+            s.epoch = s.epoch.max(*e);
+        }
+        s
+    }
+
+    /// Verifies and decrypts an envelope from any participant.
     pub fn receive(&mut self, env: &Envelope, unwrapper: &Unwrapper<'_>, roster: &Roster) -> Result<Received> {
         let h = &env.header;
         if h.account != self.account || h.session != Some(self.id) {
@@ -197,44 +227,40 @@ impl Session {
         }
         let sender = roster.verifying_key(&h.from)?;
         // Signature first: never touch unauthenticated wraps or ciphertext.
-        volery_protocol::verify(env, &sender)?;
-
-        let chain = self.chains.get(&h.from).copied().unwrap_or(Chain { next: 0, prev: [0; 32] });
-        if h.seq < chain.next {
-            return Ok(Received::Duplicate);
-        }
-        if h.seq != chain.next || h.prev != chain.prev {
-            return Err(Error::OutOfOrder { expected: chain.next, got: h.seq });
-        }
-
+        envelope::verify(env, &sender)?;
         if matches!(h.kind, Kind::Open | Kind::Rekey) && !self.keys.contains_key(&h.epoch) {
             let key = unwrapper.unwrap(env)?;
             self.keys.insert(h.epoch, key);
         }
         let key = self.keys.get(&h.epoch).ok_or_else(|| Error::Invalid(format!("no key for epoch {}", h.epoch)))?;
         let payload = volery_protocol::open(env, key, &sender)?;
-
         if h.epoch > self.epoch {
             self.epoch = h.epoch;
             self.sent_since_rekey = 0;
         }
-        self.chains.insert(h.from, Chain { next: h.seq + 1, prev: env.digest() });
         self.seen.insert(h.id);
         Ok(Received::New(payload))
     }
 }
 
-/// Seals a one-off message outside any session (device info, policy updates):
-/// a fresh key wrapped to each target.
+/// Seals a one-off stored message outside any session: a fresh key wrapped to each target.
 pub fn seal_direct(account: Id, me: &Identity, to: Recipients, kind: Kind, wrap_to: &[WrapTarget], payload: &Payload) -> Result<Envelope> {
-    let mut h = Header::new(crate::new_id()?, account, me.id, to, None, 0, 0, [0; 32], kind);
-    h.ts = crate::now_ms();
+    let h = now_header(account, me.id, to, None, 0, kind)?;
     let key = rng::random_key()?;
     let wraps = wrap_to.iter().map(|t| make_wrap(&h, t.id, &t.pk, &key)).collect::<volery_protocol::Result<Vec<_>>>()?;
     Ok(volery_protocol::seal(h, wraps, payload, &key, &me.sig)?)
 }
 
-/// Opens a one-off message. Returns the sender and payload.
+/// Seals a slot (replaceable state; the server keeps the latest per sender and name).
+pub fn seal_slot(account: Id, me: &Identity, to: Recipients, name: &str, wrap_to: &[WrapTarget], payload: &Payload) -> Result<Envelope> {
+    let mut h = now_header(account, me.id, to, None, 0, Kind::Slot)?;
+    h.slot = Some(name.to_owned());
+    let key = rng::random_key()?;
+    let wraps = wrap_to.iter().map(|t| make_wrap(&h, t.id, &t.pk, &key)).collect::<volery_protocol::Result<Vec<_>>>()?;
+    Ok(volery_protocol::seal(h, wraps, payload, &key, &me.sig)?)
+}
+
+/// Opens a non-session envelope (direct, slot, RPC). Returns the sender and payload.
 pub fn open_direct(env: &Envelope, unwrapper: &Unwrapper<'_>, roster: &Roster) -> Result<(Id, Payload)> {
     if env.header.session.is_some() {
         return Err(Error::Invalid("session envelope passed to open_direct".into()));
@@ -261,91 +287,75 @@ mod tests {
         let a = create_account("laptop browser").unwrap();
         let dev = Identity::generate().unwrap();
         let e = entry_for(&a.keyring, Role::Device, dev.id, dev.sig_pk(), dev.kem_pk_bytes(), "nas").unwrap();
-        let (roster, _) = next_roster(&a.keyring, &a.signed, &a.roster, |r| r.entries.push(e)).unwrap();
+        let (roster, _) = next_roster(a.identity.id, &a.identity.sig, &a.signed, &a.roster, |r| r.entries.push(e)).unwrap();
         World { a, dev, roster }
     }
 
     #[test]
-    fn client_device_conversation() {
+    fn client_device_conversation_and_paged_history() {
         let w = world();
         let me = &w.a.identity;
         let sid = crate::new_id().unwrap();
         let mut client = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
         let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hi".into(), origin: None, task: None };
         let env = client.seal_open(me, &open, &targets(&w.roster, &[w.dev.id]).unwrap()).unwrap();
+        assert_eq!(env.header.kind, Kind::Open);
 
-        // Device joins via its own key.
         let dev_unwrap = Unwrapper::Endpoint(w.dev.id, &w.dev.kem);
         let (mut device, p) = Session::join(&env, &dev_unwrap, &w.roster, Recipients::clients()).unwrap();
         assert_eq!(p, open);
 
-        // Device replies; client reads it.
-        let reply = Payload::AgentUpdate { updates: vec![serde_json::json!({"sessionUpdate":"agent_message_chunk"})] };
-        let r = device.seal(&w.dev, &reply).unwrap();
+        let live = device.seal_live(&w.dev, &Payload::AgentUpdate { updates: vec![] }).unwrap();
+        assert_eq!(live.header.kind, Kind::Live);
+        let rec = device.seal(&w.dev, &Payload::AgentMessage { text: "done".into() }).unwrap();
         let acct = Unwrapper::Account(w.a.keyring.all_akks().collect());
-        assert_eq!(client.receive(&r, &acct, &w.roster).unwrap(), Received::New(reply.clone()));
-        assert_eq!(client.receive(&r, &acct, &w.roster).unwrap(), Received::Duplicate);
+        assert_eq!(client.receive(&rec, &acct, &w.roster).unwrap(), Received::New(Payload::AgentMessage { text: "done".into() }));
+        assert_eq!(client.receive(&rec, &acct, &w.roster).unwrap(), Received::Duplicate);
 
-        // A second client (fresh state, same account keys) can replay the whole history.
-        let mut other = None;
-        for e in [&env, &r] {
-            match other.as_mut() {
-                None => other = Some(Session::join(e, &acct, &w.roster, Recipients::endpoint_and_clients(w.dev.id)).unwrap().0),
-                Some(s) => assert!(matches!(s.receive(e, &acct, &w.roster).unwrap(), Received::New(_))),
-            }
-        }
-
-        // Rekey: device rotates, client follows, device forgets old key.
+        // Rotation, then a fresh browser view decrypts a page using only Open + Rekey.
         let rk = device.rekey(&w.dev, &targets(&w.roster, &[]).unwrap()).unwrap();
-        assert_eq!(client.receive(&rk, &acct, &w.roster).unwrap(), Received::New(Payload::Rekey));
         device.forget_old_keys();
-        let m = client.seal(me, &Payload::Prompt { text: "next".into() }).unwrap();
-        assert_eq!(m.header.epoch, 1);
-        // Device got the client's new-epoch message? It must know epoch 1 (it created it).
-        assert!(matches!(device.receive(&m, &dev_unwrap, &w.roster).unwrap(), Received::New(_)));
+        let late = device.seal(&w.dev, &Payload::AgentMessage { text: "after rotation".into() }).unwrap();
+        let mut fresh = Session::empty(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id));
+        fresh.learn_keys(&[env.clone(), rk], &acct, &w.roster);
+        assert!(matches!(fresh.receive(&rec, &acct, &w.roster).unwrap(), Received::New(_)));
+        assert!(matches!(fresh.receive(&late, &acct, &w.roster).unwrap(), Received::New(_)));
+
+        // Device state persists and restores.
+        let restored = Session::restore(w.a.keyring.account, sid, Recipients::clients(), &device.export_keys());
+        assert_eq!(restored.epoch(), 1);
     }
 
     #[test]
-    fn rejects_gaps_strangers_and_revoked() {
+    fn rejects_strangers_and_tampering() {
         let w = world();
         let me = &w.a.identity;
         let sid = crate::new_id().unwrap();
         let mut client = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
-        let open = Payload::Prompt { text: "x".into() };
-        let env = client.seal_open(me, &open, &targets(&w.roster, &[w.dev.id]).unwrap()).unwrap();
+        let env = client.seal_open(me, &Payload::Prompt { text: "x".into() }, &targets(&w.roster, &[w.dev.id]).unwrap()).unwrap();
         let dev_unwrap = Unwrapper::Endpoint(w.dev.id, &w.dev.kem);
         let (mut device, _) = Session::join(&env, &dev_unwrap, &w.roster, Recipients::clients()).unwrap();
 
-        let m1 = client.seal(me, &open).unwrap();
-        let m2 = client.seal(me, &open).unwrap();
-        assert!(matches!(device.receive(&m2, &dev_unwrap, &w.roster), Err(Error::OutOfOrder { expected: 1, got: 2 })), "gap accepted");
-        assert!(matches!(device.receive(&m1, &dev_unwrap, &w.roster).unwrap(), Received::New(_)));
-
-        // Someone not in the roster signs a well-formed envelope.
         let stranger = Identity::generate().unwrap();
         let mut s2 = Session::create(w.a.keyring.account, sid, Recipients::clients()).unwrap();
-        let fake = s2.seal(&stranger, &open).unwrap();
+        let fake = s2.seal(&stranger, &Payload::Cancel).unwrap();
         assert!(device.receive(&fake, &dev_unwrap, &w.roster).is_err());
 
-        // After revoking the client, its messages are refused.
-        let signed2 = w.roster.sign(&w.a.keyring.ark).unwrap();
-        let (revoked, _) = next_roster(&w.a.keyring, &signed2, &w.roster, |r| {
-            r.entries.iter_mut().find(|e| e.id == me.id).unwrap().revoked = true;
-        })
-        .unwrap();
-        let m3 = client.seal(me, &open).unwrap();
-        assert!(device.receive(&m2, &dev_unwrap, &revoked).is_err());
-        assert!(device.receive(&m3, &dev_unwrap, &revoked).is_err());
+        let mut m = client.seal(me, &Payload::Prompt { text: "y".into() }).unwrap();
+        m.header.ts += 1;
+        assert!(device.receive(&m, &dev_unwrap, &w.roster).is_err(), "tampered header accepted");
     }
 
     #[test]
-    fn direct_messages() {
+    fn direct_and_slot_messages() {
         let w = world();
         let info = Payload::Error { message: "hello clients".into() };
         let env = seal_direct(w.a.keyring.account, &w.dev, Recipients::clients(), Kind::Direct, &targets(&w.roster, &[]).unwrap(), &info).unwrap();
         let acct = Unwrapper::Account(w.a.keyring.all_akks().collect());
-        assert_eq!(open_direct(&env, &acct, &w.roster).unwrap(), (w.dev.id, info));
-        // The device itself can't read it back (not a wrap target).
+        assert_eq!(open_direct(&env, &acct, &w.roster).unwrap(), (w.dev.id, info.clone()));
         assert!(open_direct(&env, &Unwrapper::Endpoint(w.dev.id, &w.dev.kem), &w.roster).is_err());
+        let slot = seal_slot(w.a.keyring.account, &w.dev, Recipients::clients(), "status", &targets(&w.roster, &[]).unwrap(), &info).unwrap();
+        assert_eq!(slot.header.slot.as_deref(), Some("status"));
+        assert_eq!(open_direct(&slot, &acct, &w.roster).unwrap().1, info);
     }
 }

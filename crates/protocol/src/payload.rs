@@ -31,11 +31,43 @@ pub enum Payload {
         /// Message text.
         text: String,
     },
-    /// Streamed agent output: ACP `session/update` notification bodies, batched
-    /// (≤ 250 ms per envelope) and passed through verbatim.
+    /// Live (unstored) agent output: ACP `session/update` bodies, batched
+    /// (≤ 250 ms per envelope) and passed through verbatim. Superseded by records.
     AgentUpdate {
         /// Raw ACP `update` objects.
         updates: Vec<serde_json::Value>,
+    },
+    /// Record: a finished segment of the agent's reply.
+    AgentMessage {
+        /// Markdown text.
+        text: String,
+    },
+    /// Record: a finished segment of the agent's visible reasoning.
+    Thought {
+        /// Text.
+        text: String,
+    },
+    /// Record: a tool call in its final state.
+    ToolCall {
+        /// ACP tool call id.
+        tool_call_id: String,
+        /// Title.
+        title: String,
+        /// ACP kind (`read`, `edit`, `execute`, …).
+        kind: String,
+        /// `completed`, `failed` or `cancelled`.
+        status: String,
+        /// Raw input (command, path, …).
+        input: serde_json::Value,
+        /// Text output, capped at 16 KB.
+        output: String,
+        /// File changes.
+        diffs: Vec<FileDiff>,
+    },
+    /// Record: the agent's current plan.
+    Plan {
+        /// Entries.
+        entries: Vec<PlanEntry>,
     },
     /// The agent finished a turn.
     TurnEnd {
@@ -86,7 +118,41 @@ pub enum Payload {
     },
     /// New epoch key announcement (envelope kind `Rekey`; key is in the wraps).
     Rekey,
-    /// What a device is and what it can run (envelope kind `Direct`).
+    /// Slot `sessions` (device): sessions running there right now.
+    LiveSessions {
+        /// Sessions.
+        sessions: Vec<LiveSession>,
+    },
+    /// Slot `approvals` (device): permission requests waiting for a person.
+    PendingApprovals {
+        /// Requests.
+        approvals: Vec<PendingApproval>,
+    },
+    /// New account keys for a remaining browser after another was removed
+    /// (envelope kind `Direct`, wrapped to that browser only).
+    KeyringUpdate {
+        /// Keyring CBOR, hex.
+        keyring: String,
+    },
+    /// Browser → device request (kind `Rpc`).
+    RpcRequest {
+        /// Request id (echoed).
+        id: String,
+        /// Method, e.g. `fs.list`, `git.status`, `git.diff`, `agents.list`.
+        method: String,
+        /// Parameters.
+        params: serde_json::Value,
+    },
+    /// Device → browser reply (kind `RpcReply`).
+    RpcReply {
+        /// Request id.
+        id: String,
+        /// Result, if it worked.
+        result: Option<serde_json::Value>,
+        /// Error message, if it didn't.
+        error: Option<String>,
+    },
+    /// What a device is and what it can run (slot `status`).
     DeviceInfo {
         /// Hostname.
         hostname: String,
@@ -101,7 +167,7 @@ pub enum Payload {
         /// The policy currently in force (after local restrictions).
         policy: DevicePolicy,
     },
-    /// New policy for a device (envelope kind `Policy`, signed by a client).
+    /// New policy for a device (slot `policy`, sent by an admin browser).
     PolicyUpdate {
         /// The policy.
         policy: DevicePolicy,
@@ -118,6 +184,56 @@ pub enum Payload {
         /// Message.
         message: String,
     },
+}
+
+/// A file change made by a tool call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct FileDiff {
+    /// Path.
+    pub path: String,
+    /// Old text (`None` for a new file).
+    pub old_text: Option<String>,
+    /// New text.
+    pub new_text: String,
+}
+
+/// One plan entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct PlanEntry {
+    /// What.
+    pub content: String,
+    /// `pending`, `in_progress`, `completed`.
+    pub status: String,
+}
+
+/// A session that's running on a device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct LiveSession {
+    /// Session id (hex).
+    pub id: String,
+    /// `working`, `waiting` (needs approval), `idle`.
+    pub state: String,
+}
+
+/// A permission request waiting for a person.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct PendingApproval {
+    /// Session id (hex).
+    pub session: String,
+    /// Request id.
+    pub request_id: String,
+    /// Tool title.
+    pub tool: String,
+    /// Command or path.
+    pub summary: String,
+    /// Risk.
+    pub risk: Risk,
+    /// Started by an orchestrator.
+    pub orchestrated: bool,
 }
 
 /// Where an orchestrated session came from.

@@ -2,9 +2,11 @@
 //! agent, and a simulated browser client using the same core crates as the
 //! web app.
 //!
-//! Covers: `voleryd join` approval, device info, an encrypted chat turn,
-//! asking for and granting permission, auto-approval by policy, a policy
-//! update, and a multi-device task driven through `voleryd fleet-mcp`.
+//! Covers: `voleryd join` approval, device status slots, an encrypted chat
+//! turn stored as compacted records, asking for and granting permission,
+//! auto-approval by policy, a policy update, restarting `voleryd` while the
+//! agent keeps running in `sessiond`, an RPC request, and a multi-device task
+//! driven through `voleryd fleet-mcp`.
 
 use std::{
     collections::HashMap,
@@ -70,31 +72,32 @@ impl Browser {
     }
 
     async fn publish(&mut self, edit: impl FnOnce(&mut Roster)) {
-        let (r, s) = next_roster(&self.acct.keyring, &self.signed, &self.roster, edit).unwrap();
+        let (r, s) = next_roster(self.acct.identity.id, &self.acct.identity.sig, &self.signed, &self.roster, edit).unwrap();
         self.conn.request(Request::PublishRoster { roster: s.clone() }).await.unwrap();
         self.roster = r;
         self.signed = s;
     }
 
     /// Enrols a new `voleryd` process (mock agent enabled) and approves it.
-    async fn add_device(&mut self, server: &str, name: &str) -> (Id, Child) {
+    async fn add_device(&mut self, server: &str, name: &str) -> (Id, Child, std::path::PathBuf) {
         let token = match self.conn.request(Request::CreateEnrolToken).await.unwrap() {
             Response::EnrolToken { token, .. } => token,
             r => panic!("{r:?}"),
         };
-        let code = JoinCode::new(server, &token, self.acct.keyring.ark_fingerprint()).unwrap();
+        let code = JoinCode::new(server, &token, self.fpr()).unwrap();
         let home = tmp(name);
         let child = Command::new(env!("CARGO_BIN_EXE_voleryd"))
             .args(["join", &code.encode()])
             .env("VOLERY_HOME", &home)
             .env("VOLERY_MOCK_AGENT", "1")
-            .env("RUST_LOG", "warn")
+            .env("RUST_LOG", "debug")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(home.join("voleryd.log")).unwrap())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        eprintln!("{name} home: {}", home.display());
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let p = tokio::time::timeout(deadline - Instant::now(), self.rx.recv()).await.expect("enrol request").unwrap();
@@ -104,11 +107,28 @@ impl Browser {
                 join::verify_enrolment(&code, &endpoint, &sig_pk, &kem_pk, &mac, &info_ct).expect("pairing MAC verifies");
                 let e = account::entry_for(&self.acct.keyring, Role::Device, endpoint, sig_pk, kem_pk, name).unwrap();
                 self.publish(|r| r.entries.push(e)).await;
-                return (endpoint, child);
+                return (endpoint, child, home);
             }
         }
     }
 
+
+    fn fpr(&self) -> [u8; 32] {
+        self.acct.signed.digest()
+    }
+
+    async fn set_policy(&mut self, device: Id, policy: DevicePolicy) {
+        let env = session::seal_slot(
+            self.acct.keyring.account,
+            &self.acct.identity,
+            Recipients { endpoints: vec![device], clients: true },
+            &format!("policy:{}", volery_core::id_hex(&device)),
+            &session::targets(&self.roster, &[device]).unwrap(),
+            &Payload::PolicyUpdate { policy },
+        )
+        .unwrap();
+        self.conn.request(Request::Send { env }).await.unwrap();
+    }
 
     fn ingest(&mut self, env: volery_protocol::Envelope) {
         let from = env.header.from;
@@ -129,7 +149,7 @@ impl Browser {
                     }
                 } else if env.header.kind == Kind::Open {
                     let to_dev = env.header.to.endpoints.first().copied();
-                    let (s, p) = Session::join(&env, &unwrap, &self.roster, Recipients { endpoints: to_dev.into_iter().collect(), clients: true, ephemeral: false }).unwrap();
+                    let (s, p) = Session::join(&env, &unwrap, &self.roster, Recipients { endpoints: to_dev.into_iter().collect(), clients: true }).unwrap();
                     self.sessions.insert(sid, s);
                     self.log.push((Some(sid), from, p));
                 }
@@ -180,12 +200,12 @@ impl Browser {
         let mut t = String::new();
         for (s, _, p) in &self.log {
             if *s == Some(sid)
-                && let Payload::AgentUpdate { updates } = p
             {
-                for u in updates {
-                    if let Some(x) = u.pointer("/content/text").and_then(Value::as_str) {
-                        t.push_str(x);
-                    }
+                // The durable records, not the live stream.
+                match p {
+                    Payload::AgentMessage { text } => t.push_str(text),
+                    Payload::ToolCall { output, .. } => t.push_str(output),
+                    _ => {}
                 }
             }
         }
@@ -203,7 +223,8 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let mut b = Browser::new(&server).await;
 
     // ---- enrol two devices ----------------------------------------------
-    let (nas, _nas_proc) = b.add_device(&server, "nas").await;
+    let (nas, nas_proc, nas_home) = b.add_device(&server, "nas").await;
+    let _g1 = SessiondGuard(nas_home.clone());
     let (_, _, info) = b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { .. })).await;
     match info {
         Payload::DeviceInfo { agents, .. } => assert!(agents.iter().any(|a| a.id == "mock"), "mock agent offered: {agents:?}"),
@@ -247,36 +268,63 @@ async fn devices_chat_permissions_policy_and_orchestration() {
 
     // ---- policy update: deny everything without asking ------------------
     let policy = DevicePolicy { auto_allow_kinds: vec![], default_permission: PermissionDefault::Deny, ..Default::default() };
-    let env = session::seal_direct(
-        b.acct.keyring.account,
-        &b.acct.identity,
-        Recipients::endpoint_and_clients(nas),
-        Kind::Policy,
-        &session::targets(&b.roster, &[nas]).unwrap(),
-        &Payload::PolicyUpdate { policy },
-    )
-    .unwrap();
-    b.conn.request(Request::Send { env }).await.unwrap();
+    b.set_policy(nas, policy).await;
     b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission == PermissionDefault::Deny)).await;
     b.say(sid, Payload::Prompt { text: "run it again".into() }).await;
-    let (_, _, r) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionResolved { .. } ) && b_is_new(p)).await;
+    let (_, _, r) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionResolved { .. } )).await;
     assert!(matches!(&r, Payload::PermissionResolved { decision: Decision::Deny, .. }), "{r:?}");
     b.until(20, is_turn_end(sid)).await;
 
-    // ---- orchestration: homelab coordinates the NAS ---------------------
-    let (homelab, _hl_proc) = b.add_device(&server, "homelab").await;
-    b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { .. })).await;
-    // Restore a policy that asks, so the orchestrated child needs our approval.
-    let env = session::seal_direct(
+    // ---- restart voleryd: the agent keeps running in sessiond -------------
+    b.set_policy(nas, DevicePolicy::default()).await;
+    b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission != PermissionDefault::Deny)).await;
+    drop(nas_proc);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    b.say(sid, Payload::Prompt { text: "are you still there".into() }).await;
+    let _nas_proc = run_device(&nas_home);
+    b.until(30, is_turn_end(sid)).await;
+    assert!(b.text_of(sid).contains("You said: \"are you still there\""), "same agent session continued: {}", b.text_of(sid));
+    assert!(
+        !b.log.iter().any(|(s, _, p)| *s == Some(sid) && matches!(p, Payload::SessionEnd { .. })),
+        "the session survived the daemon restart"
+    );
+
+    // ---- paging the stored history --------------------------------------
+    match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {
+        Response::Records { records, count, .. } => {
+            assert_eq!(records.len() as u64, count);
+            assert!(records.windows(2).all(|w| w[1].0 == w[0].0 + 1), "contiguous indexes");
+            assert!(records.iter().all(|(_, e)| e.header.kind != Kind::Live), "live updates aren't stored");
+        }
+        r => panic!("{r:?}"),
+    }
+
+    // ---- RPC: ask the device which agents it has -------------------------
+    let req = session::seal_direct(
         b.acct.keyring.account,
         &b.acct.identity,
-        Recipients::endpoint_and_clients(nas),
-        Kind::Policy,
-        &session::targets(&b.roster, &[nas]).unwrap(),
-        &Payload::PolicyUpdate { policy: DevicePolicy::default() },
+        Recipients { endpoints: vec![nas], clients: false },
+        Kind::Rpc,
+        &session::endpoint_targets(&b.roster, &[nas]).unwrap(),
+        &Payload::RpcRequest { id: "r1".into(), method: "agents.list".into(), params: Value::Null },
     )
     .unwrap();
-    b.conn.request(Request::Send { env }).await.unwrap();
+    b.conn.request(Request::Send { env: req }).await.unwrap();
+    let (_, _, reply) = b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::RpcReply { .. })).await;
+    match reply {
+        Payload::RpcReply { id, result: Some(r), error: None } => {
+            assert_eq!(id, "r1");
+            assert!(r.to_string().contains("mock"), "{r}");
+        }
+        p => panic!("{p:?}"),
+    }
+
+    // ---- orchestration: homelab coordinates the NAS ---------------------
+    let (homelab, _hl_proc, hl_home) = b.add_device(&server, "homelab").await;
+    let _g2 = SessiondGuard(hl_home);
+    b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { .. })).await;
+    // Restore a policy that asks, so the orchestrated child needs our approval.
+    b.set_policy(nas, DevicePolicy::default()).await;
     b.publish(|r| r.entries.iter_mut().find(|e| e.id == homelab).unwrap().orchestrator_host = true).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
@@ -315,8 +363,29 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     assert!(matches!(e, Payload::Error { message } if message.contains("grant")));
 }
 
+/// Starts `voleryd run` for an already-joined device.
+fn run_device(home: &std::path::Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_voleryd"))
+        .arg("run")
+        .env("VOLERY_HOME", home)
+        .env("VOLERY_MOCK_AGENT", "1")
+        .env("RUST_LOG", "debug")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::OpenOptions::new().append(true).open(home.join("voleryd.log")).unwrap())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
 
-fn b_is_new(_p: &Payload) -> bool {
-    true
+/// sessiond outlives voleryd by design; tests stop it themselves, even on failure.
+struct SessiondGuard(std::path::PathBuf);
+
+impl Drop for SessiondGuard {
+    fn drop(&mut self) {
+        if let Ok(pid) = std::fs::read_to_string(self.0.join("sessiond.pid")) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+    }
 }
 

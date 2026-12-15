@@ -228,7 +228,7 @@ pub async fn main() {
         match method.as_str() {
             "initialize" => {
                 send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "protocolVersion": 1, "agentCapabilities": {},
+                    "protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"resume": {}}},
                     "agentInfo": {"name": "mock", "title": "Mock agent", "version": env!("CARGO_PKG_VERSION")}, "authMethods": []
                 }})).await;
             }
@@ -249,6 +249,7 @@ pub async fn main() {
                     send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}})).await;
                 });
             }
+            "session/resume" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await,
             "session/cancel" => {
                 cancelled.store(true, Ordering::Relaxed);
                 // Pending permission requests must resolve as cancelled.
