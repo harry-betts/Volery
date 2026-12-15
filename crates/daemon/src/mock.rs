@@ -214,7 +214,7 @@ pub async fn main() {
     // Several sessions can share this process (ACP allows it; voleryd does it).
     let mut sessions: HashMap<String, (Arc<AtomicBool>, Option<Value>)> = HashMap::new();
     // Per session: (mode, model), to show that controls reach the agent.
-    let mut settings: HashMap<String, (String, String)> = HashMap::new();
+    let mut settings: HashMap<String, (String, String, String)> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
 
     while let Ok(Some(line)) = lines.next_line().await {
@@ -247,8 +247,8 @@ pub async fn main() {
                     None => format!("mock-{}-{}", std::process::id(), next.fetch_add(1, Ordering::Relaxed)),
                 };
                 sessions.insert(sid.clone(), (Arc::new(AtomicBool::new(false)), fleet));
-                let (mode, model) = settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into())).clone();
-                let mut result = json!({"modes": mock_modes(&mode), "configOptions": mock_options(&model)});
+                let (mode, model, effort) = settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into(), "medium".into())).clone();
+                let mut result = json!({"modes": mock_modes(&mode), "configOptions": mock_options(&model, &effort)});
                 if method == "session/new" {
                     result["sessionId"] = json!(sid);
                 }
@@ -261,16 +261,20 @@ pub async fn main() {
             "session/set_mode" => {
                 let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
                 let mode = msg.pointer("/params/modeId").and_then(Value::as_str).unwrap_or("default").to_owned();
-                settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into())).0 = mode.clone();
+                settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into(), "medium".into())).0 = mode.clone();
                 send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await;
                 update(&out, &sid, json!({"sessionUpdate": "current_mode_update", "currentModeId": mode})).await;
             }
             "session/set_config_option" => {
                 let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
-                let value = msg.pointer("/params/value").and_then(Value::as_str).unwrap_or("mock-small").to_owned();
-                let s = settings.entry(sid).or_insert_with(|| ("default".into(), "mock-small".into()));
-                s.1 = value.clone();
-                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": mock_options(&value)}})).await;
+                let value = msg.pointer("/params/value").and_then(Value::as_str).unwrap_or("").to_owned();
+                let s = settings.entry(sid).or_insert_with(|| ("default".into(), "mock-small".into(), "medium".into()));
+                if msg.pointer("/params/configId").and_then(Value::as_str) == Some("effort") {
+                    s.2 = value;
+                } else {
+                    s.1 = value;
+                }
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"configOptions": mock_options(&s.1, &s.2)}})).await;
             }
             "session/prompt" => {
                 let mut text = msg.pointer("/params/prompt/0/text").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -279,10 +283,13 @@ pub async fn main() {
                 if images > 0 {
                     text.push_str(&format!(" [{images} image(s) attached]"));
                 }
-                if let Some((mode, model)) = settings.get(&sid)
-                    && (mode != "default" || model != "mock-small")
+                if let Some((mode, model, effort)) = settings.get(&sid)
+                    && (mode != "default" || model != "mock-small" || effort != "medium")
                 {
                     text.push_str(&format!(" [mode: {mode}, model: {model}]"));
+                    if effort != "medium" {
+                        text.push_str(&format!(" [effort: {effort}]"));
+                    }
                 }
                 let (cancelled, fleet) = sessions.entry(sid.clone()).or_insert_with(|| (Arc::new(AtomicBool::new(false)), None)).clone();
                 cancelled.store(false, Ordering::Relaxed);
@@ -321,9 +328,14 @@ fn mock_modes(current: &str) -> Value {
     ]})
 }
 
-fn mock_options(model: &str) -> Value {
-    json!([{"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model, "options": [
-        {"value": "mock-small", "name": "Mock Small"},
-        {"value": "mock-large", "name": "Mock Large", "description": "Slower, smarter (pretend)"}
-    ]}])
+fn mock_options(model: &str, effort: &str) -> Value {
+    json!([
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model, "options": [
+            {"value": "mock-small", "name": "Mock Small"},
+            {"value": "mock-large", "name": "Mock Large", "description": "Slower, smarter (pretend)"}
+        ]},
+        {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": effort, "options": [
+            {"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}
+        ]}
+    ])
 }

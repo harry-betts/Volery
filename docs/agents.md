@@ -69,6 +69,6 @@ Terminals, committing, pushing, opening PRs, running commands and archiving need
 
 **Device settings → Agents** shows whether each agent is signed in to its provider. **Sign in** runs the agent's own sign-in on the device (for example `claude auth login` or `codex login --device-auth`) in a terminal you see in the browser: open the sign-in page it gives you, sign in, and paste the code back if it asks. The credentials stay on the device, with the agent's own CLI; Volery's server never sees them. New chats show the same **Sign in** button when the chosen agent isn't signed in.
 
-When you start a chat you can pick the **model** and **mode** up front. The device learns which ones an agent offers the first time you choose it (it starts the agent briefly without sending a prompt, so nothing is spent) and from every chat after that. You can still change both during the chat.
+When you start a chat you can pick the **model**, **effort** and **mode** up front (plus anything else the agent offers, under "More options"). Each picker starts on what the agent would use anyway, labelled "(default)", e.g. "Sonnet 5.5 (default)". The device learns which ones an agent offers the first time you choose it (it starts the agent briefly without sending a prompt, so nothing is spent) and from every chat after that. You can still change both during the chat.
 
 Custom agents in `agents.json` can declare their own `login` and `status` commands.

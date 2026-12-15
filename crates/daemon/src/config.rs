@@ -241,6 +241,13 @@ pub struct AgentCaps {
     pub models: Vec<volery_protocol::payload::Choice>,
     pub model_option: Option<String>,
     pub modes: Vec<volery_protocol::payload::Choice>,
+    /// What the agent picks itself (seen before anyone changed anything).
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_mode: Option<String>,
+    #[serde(default)]
+    pub options: Vec<volery_protocol::payload::AgentOption>,
 }
 
 fn caps_file() -> PathBuf {
@@ -256,7 +263,12 @@ pub fn save_caps(caps: &std::collections::HashMap<String, AgentCaps>) {
 }
 
 /// Models and modes from an ACP `SessionControls` record.
+fn modes_current(modes: Option<&serde_json::Value>) -> Option<String> {
+    modes.and_then(|m| m.get("currentModeId")).and_then(serde_json::Value::as_str).map(str::to_owned)
+}
+
 pub fn caps_from_controls(modes: Option<&serde_json::Value>, options: Option<&serde_json::Value>) -> AgentCaps {
+    let modes_val = modes;
     use volery_protocol::payload::Choice;
     let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
     let modes = modes
@@ -278,7 +290,40 @@ pub fn caps_from_controls(modes: Option<&serde_json::Value>, options: Option<&se
         })
         .filter_map(|c| Some(Choice { id: s(&c, "value")?, name: s(&c, "name")?, description: s(&c, "description") }))
         .collect();
-    AgentCaps { models, model_option: model.and_then(|o| s(o, "id")), modes }
+    AgentCaps {
+        models,
+        model_option: model.and_then(|o| s(o, "id")),
+        modes,
+        default_model: model.and_then(|o| o.get("currentValue")).and_then(serde_json::Value::as_str).map(str::to_owned),
+        default_mode: modes_current(modes_val),
+        options: options
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|o| o.get("type").and_then(serde_json::Value::as_str).is_none_or(|t| t == "select"))
+            .filter_map(|o| {
+                let choices: Vec<Choice> = o
+                    .get("options")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|c| match c.get("options").and_then(serde_json::Value::as_array) {
+                        Some(group) => group.clone(),
+                        None => vec![c.clone()],
+                    })
+                    .filter_map(|c| Some(Choice { id: s(&c, "value")?, name: s(&c, "name")?, description: s(&c, "description") }))
+                    .collect();
+                let id = s(o, "id")?;
+                (!choices.is_empty()).then(|| volery_protocol::payload::AgentOption {
+                    id,
+                    name: s(o, "name").unwrap_or_else(|| "Option".into()),
+                    category: s(o, "category"),
+                    default: o.get("currentValue").and_then(serde_json::Value::as_str).map(str::to_owned),
+                    choices,
+                })
+            })
+            .collect(),
+    }
 }
 
 pub fn agent_infos(specs: &[AgentSpec], signed_in: &std::collections::HashMap<String, bool>, caps: &std::collections::HashMap<String, AgentCaps>) -> Vec<AgentInfo> {
@@ -295,6 +340,9 @@ pub fn agent_infos(specs: &[AgentSpec], signed_in: &std::collections::HashMap<St
                 models: c.models,
                 model_option: c.model_option,
                 modes: c.modes,
+                default_model: c.default_model,
+                default_mode: c.default_mode,
+                options: c.options,
             }
         })
         .collect()

@@ -70,6 +70,8 @@ pub(crate) struct Live {
     agent: String,
     /// Set for a terminal running an agent's sign-in.
     login_for: Option<String>,
+    /// Seen this session's first controls report (the agent's own defaults).
+    controls_seen: bool,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -218,13 +220,23 @@ impl Daemon {
         });
     }
 
-    async fn learn_caps(&mut self, agent: &str, modes: Option<&Value>, options: Option<&Value>) {
-        let c = config::caps_from_controls(modes, options);
+    /// `first`: the session's first report, made before any choice was
+    /// applied, so its current model and mode are the agent's defaults.
+    async fn learn_caps(&mut self, agent: &str, modes: Option<&Value>, options: Option<&Value>, first: bool) {
+        let mut c = config::caps_from_controls(modes, options);
         if agent.is_empty() || (c.models.is_empty() && c.modes.is_empty()) {
             return;
         }
         let old = self.caps.get(agent);
-        if old.is_some_and(|o| o.models == c.models && o.modes == c.modes && o.model_option == c.model_option) {
+        if !first {
+            // Later reports carry the person's choices, not the agent's defaults.
+            c.default_model = old.and_then(|o| o.default_model.clone());
+            c.default_mode = old.and_then(|o| o.default_mode.clone());
+            for opt in &mut c.options {
+                opt.default = old.and_then(|o| o.options.iter().find(|x| x.id == opt.id)).and_then(|x| x.default.clone());
+            }
+        }
+        if old.is_some_and(|o| o.models == c.models && o.modes == c.modes && o.model_option == c.model_option && o.default_model == c.default_model && o.default_mode == c.default_mode && o.options == c.options) {
             return;
         }
         self.caps.insert(agent.to_owned(), c);
@@ -253,7 +265,7 @@ impl Daemon {
         match ev {
             SessEvent::Record { payload: Payload::SessionControls { modes, config_options, .. } } => {
                 let agent = self.probes.get(&sid).map(|(a, _)| a.clone()).unwrap_or_default();
-                self.learn_caps(&agent, modes.as_ref(), config_options.as_ref()).await;
+                self.learn_caps(&agent, modes.as_ref(), config_options.as_ref(), true).await;
                 self.to_sessiond(ToSessiond::Close { sid: hex(&sid) });
             }
             SessEvent::Failed { .. } | SessEvent::Ended { .. } => {
@@ -358,6 +370,7 @@ impl Daemon {
                     fleet_token: p.fleet_token,
                     agent: String::new(),
                     login_for: None,
+                    controls_seen: true,
                 },
             );
         }
@@ -704,7 +717,7 @@ impl Daemon {
     }
 
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
-        self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None });
+        self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false });
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, .. } = payload else {
             self.end_with_error(sid, "first message was not a session request".into()).await;
@@ -957,9 +970,11 @@ impl Daemon {
         }
         // Learn the agent's models and modes for the new-chat form.
         if let SessEvent::Record { payload: Payload::SessionControls { modes, config_options, .. } } = &ev
-            && let Some(agent) = self.sessions.get(&sid).map(|l| l.agent.clone())
+            && let Some(l) = self.sessions.get_mut(&sid)
         {
-            self.learn_caps(&agent, modes.as_ref(), config_options.as_ref()).await;
+            let (agent, first) = (l.agent.clone(), !l.controls_seen);
+            l.controls_seen = true;
+            self.learn_caps(&agent, modes.as_ref(), config_options.as_ref(), first).await;
         }
         match ev {
             SessEvent::Started { agent_name, .. } => tracing::debug!(session = %hex(&sid), ?agent_name, "agent ready"),

@@ -377,6 +377,12 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             let _ = ev.send(SessEvent::Started { agent_name: st.name, acp_session: st.id.to_string() });
             controls.modes = st.modes;
             controls.config_options = st.config_options;
+            // First report: the agent's own defaults, before anyone's choices.
+            if start.initial.is_some()
+                && let Some(p) = controls.payload()
+            {
+                let _ = ev.send(SessEvent::Record { payload: p });
+            }
             // The person's choices from the new-chat form, before the first prompt.
             if let Some(init) = &start.initial {
                 if let Some(m) = &init.mode

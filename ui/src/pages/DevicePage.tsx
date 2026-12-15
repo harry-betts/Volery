@@ -1,3 +1,4 @@
+import type { AgentOption } from "../generated/AgentOption";
 import clsx from "clsx";
 import { FileDiff, FolderOpen, GitBranch, Lock, MessageSquarePlus, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -61,6 +62,20 @@ function SessionList({ device, active }: { device: string; active?: string }) {
   );
 }
 
+/** "Default (recommended)" is only an alias when we know what the default is. */
+function visibleChoices(o: AgentOption) {
+  return o.choices.filter((c) => c.id === o.default || !(o.default && /^default\b/i.test(c.name)));
+}
+
+function choiceLabel(c: { id: string; name: string }, def: string | null | undefined) {
+  return c.id === def && !/^default\b/i.test(c.name) ? `${c.name} (default)` : c.name;
+}
+
+/** Model first, then effort, then the rest. */
+function rank(o: AgentOption) {
+  return o.category === "model" || o.id === "model" ? 0 : o.category === "thought_level" ? 1 : 2;
+}
+
 function NewChat({ device }: { device: string }) {
   const info = useStore((s) => s.info[device]);
   const online = useStore((s) => s.online.has(device));
@@ -73,17 +88,40 @@ function NewChat({ device }: { device: string }) {
   const agents = info?.agents ?? [];
   const chosen = agent || agents[0]?.id || "";
   const current = agents.find((a) => a.id === chosen);
-  const [model, setModel] = useState("");
+  // Only what the person changed; everything else stays at the agent's default.
+  const [picked, setPicked] = useState<Record<string, string>>({});
   const [mode, setMode] = useState("");
   const [signingIn, setSigningIn] = useState(false);
   const probed = useRef(new Set<string>());
   // The device learns an agent's models the first time (no prompt, nothing spent).
   useEffect(() => {
-    if (!online || !current || current.models.length || current.modes.length || current.signed_in === false || current.id === "volery-orchestrator") return;
+    if (!online || !current || (current.options.length && current.options.every((o) => o.default)) || (!current.options.length && current.default_mode) || current.signed_in === false || current.id === "volery-orchestrator") return;
     if (probed.current.has(current.id)) return;
     probed.current.add(current.id);
     void core.rpc(device, "agents.probe", { agent: current.id }).catch(() => {});
   }, [online, current, device]);
+  const settings: AgentOption[] = current?.options.length
+    ? // Mode has its own picker below.
+      current.options.filter((o) => o.category !== "mode").sort((a, b) => rank(a) - rank(b))
+    : current?.models.length && current.model_option
+      ? [{ id: current.model_option, name: "Model", category: "model", choices: current.models, default: current.default_model }]
+      : [];
+  const hasModel = settings.some((o) => o.category === "model" || o.id === "model");
+  const primary = settings.filter((o) => rank(o) < 2);
+  const extra = settings.filter((o) => rank(o) >= 2);
+  const [more, setMore] = useState(false);
+  const optionField = (o: AgentOption) => (
+    <Field key={o.id} label={o.name}>
+      <select className={inputClass} value={picked[o.id] ?? o.default ?? ""} onChange={(e) => setPicked((p) => ({ ...p, [o.id]: e.target.value }))}>
+        {!o.default && <option value="">Agent's default</option>}
+        {visibleChoices(o).map((c) => (
+          <option key={c.id} value={c.id} title={c.description ?? undefined}>
+            {choiceLabel(c, o.default)}
+          </option>
+        ))}
+      </select>
+    </Field>
+  );
 
   return (
     <div className="flex h-full flex-col">
@@ -118,7 +156,7 @@ function NewChat({ device }: { device: string }) {
                   value={chosen}
                   onChange={(e) => {
                     setAgent(e.target.value);
-                    setModel("");
+                    setPicked({});
                     setMode("");
                   }}
                 >
@@ -129,23 +167,21 @@ function NewChat({ device }: { device: string }) {
                   ))}
                 </select>
               </Field>
-              <Field label="Model">
-                <select className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} disabled={!current?.models.length}>
-                  <option value="">{current?.models.length ? "Agent's default" : current?.signed_in === false ? "Sign in first" : "Loading models…"}</option>
-                  {current?.models.map((m) => (
-                    <option key={m.id} value={m.id} title={m.description ?? undefined}>
-                      {m.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
+              {!hasModel && (
+                <Field label="Model">
+                  <select className={inputClass} disabled>
+                    <option>{current?.signed_in === false ? "Sign in first" : current?.id === "volery-orchestrator" ? "Set in device settings" : "Loading models…"}</option>
+                  </select>
+                </Field>
+              )}
+              {primary.map(optionField)}
               {current && current.modes.length > 1 && (
                 <Field label="Mode">
-                  <select className={inputClass} value={mode} onChange={(e) => setMode(e.target.value)}>
-                    <option value="">Agent's default</option>
+                  <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => setMode(e.target.value)}>
+                    {!current.default_mode && <option value="">Agent's default</option>}
                     {current.modes.map((m) => (
                       <option key={m.id} value={m.id} title={m.description ?? undefined}>
-                        {m.name}
+                        {choiceLabel(m, current.default_mode)}
                       </option>
                     ))}
                   </select>
@@ -165,6 +201,14 @@ function NewChat({ device }: { device: string }) {
                   <input className={clsx(inputClass, "pl-9")} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="e.g. fix/login-timeout" spellCheck={false} />
                 </div>
               </Field>
+              {extra.length > 0 && !more && (
+                <div className="sm:col-span-2">
+                  <button type="button" className="text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(true)}>
+                    More options ({extra.map((o) => o.name).join(", ")})
+                  </button>
+                </div>
+              )}
+              {more && extra.map(optionField)}
             </div>
           )}
           {picking && (
@@ -195,7 +239,11 @@ function NewChat({ device }: { device: string }) {
                 title: null,
                 prompt: text,
                 workspace: b ? { id: "", branch: b } : null,
-                start: model || mode ? { mode: mode || null, config: model && current?.model_option ? [[current.model_option, model]] : [] } : null,
+                start: (() => {
+                  const config = settings.filter((o) => picked[o.id] && picked[o.id] !== o.default).map((o): [string, string] => [o.id, picked[o.id]]);
+                  const m = mode && mode !== current?.default_mode ? mode : null;
+                  return m || config.length ? { mode: m, config } : null;
+                })(),
               });
               navigate(`/device/${device}/s/${session}`);
             }}

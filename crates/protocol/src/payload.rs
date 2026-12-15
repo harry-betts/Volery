@@ -483,6 +483,33 @@ pub struct AgentInfo {
     /// Modes the agent offered last time.
     #[serde(default)]
     pub modes: Vec<Choice>,
+    /// The model the agent uses unless told otherwise.
+    #[serde(default)]
+    pub default_model: Option<String>,
+    /// The mode the agent starts in.
+    #[serde(default)]
+    pub default_mode: Option<String>,
+    /// Every selectable setting the agent offers (model, effort, …), with defaults.
+    #[serde(default)]
+    pub options: Vec<AgentOption>,
+}
+
+/// A selectable agent setting (an ACP config option of type `select`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct AgentOption {
+    /// Option id (for `SetConfigOption` / `StartChoices.config`).
+    pub id: String,
+    /// Display name, e.g. "Model", "Effort".
+    pub name: String,
+    /// ACP category: `model`, `thought_level`, `mode`, …
+    #[serde(default)]
+    pub category: Option<String>,
+    /// The choices.
+    pub choices: Vec<Choice>,
+    /// What the agent uses unless told otherwise.
+    #[serde(default)]
+    pub default: Option<String>,
 }
 
 /// One choice of a model or mode.

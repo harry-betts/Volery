@@ -426,15 +426,15 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.rpc(nas, "agents.probe", serde_json::json!({ "agent": "mock" })).await.expect("probe starts");
     // Models and modes are learned from any session of the agent (earlier chats
     // here already taught the device), or from the probe.
-    let knows = |p: &Payload| matches!(p, Payload::DeviceInfo { agents, .. } if agents.iter().any(|a| a.id == "mock" && a.models.iter().any(|m| m.id == "mock-large") && a.modes.iter().any(|m| m.id == "plan") && a.model_option.as_deref() == Some("model")));
+    let knows = |p: &Payload| matches!(p, Payload::DeviceInfo { agents, .. } if agents.iter().any(|a| a.id == "mock" && a.models.iter().any(|m| m.id == "mock-large") && a.modes.iter().any(|m| m.id == "plan") && a.model_option.as_deref() == Some("model") && a.default_model.as_deref() == Some("mock-small") && a.options.iter().any(|o| o.id == "effort" && o.default.as_deref() == Some("medium"))));
     let latest_known = b.log.iter().rev().find(|(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { .. })).is_some_and(|(_, _, p)| knows(p));
     if !latest_known {
         b.until(30, |(s, f, p)| s.is_none() && *f == nas && knows(p)).await;
     }
-    let start = volery_protocol::payload::StartChoices { mode: Some("plan".into()), config: vec![("model".into(), serde_json::json!("mock-large"))] };
+    let start = volery_protocol::payload::StartChoices { mode: Some("plan".into()), config: vec![("model".into(), serde_json::json!("mock-large")), ("effort".into(), serde_json::json!("high"))] };
     let sid3 = b.open_with(nas, "mock", "first message", None, Some(start)).await;
     b.until(20, is_turn_end(sid3)).await;
-    assert!(b.text_of(sid3).contains("[mode: plan, model: mock-large]"), "{}", b.text_of(sid3));
+    assert!(b.text_of(sid3).contains("[mode: plan, model: mock-large] [effort: high]"), "{}", b.text_of(sid3));
 
     // ---- paging the stored history --------------------------------------
     match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {
