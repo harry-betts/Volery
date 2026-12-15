@@ -265,27 +265,40 @@ function AgentCatalog({ id, name, online, installed }: { id: string; name: strin
 
   return (
     <div className="mt-3 border-t border-border pt-3">
-      <button type="button" className="flex items-center gap-1.5 text-[14px] font-medium text-fg-soft hover:text-fg" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <ChevronDown className={`size-4 transition-transform ${open ? "" : "-rotate-90"}`} /> Add another agent
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className="flex flex-1 items-center gap-1.5 text-left text-[14px] font-medium text-fg-soft hover:text-fg"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+        >
+          <ChevronDown className={`size-4 transition-transform ${open ? "" : "-rotate-90"}`} /> Add another agent
+        </button>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={!online || checking}
+          onClick={() => void check()}
+          title={online ? `Look for newly installed agents on ${name}` : "The device is offline"}
+        >
+          {checking ? <Spinner /> : <RefreshCw className="size-4" />} Check again
+        </Button>
+      </div>
       {open && (
         <div className="mt-2">
-          <p className="text-[13.5px] leading-relaxed text-muted">Install one on the device with its command, then check again. Volery picks it up and you can sign it in here.</p>
+          <p className="text-[13.5px] leading-relaxed text-muted">
+            Install one on the device with its command, then press Check again. Volery picks it up and you can sign it in here.
+          </p>
           <div className="divide-y divide-border">
             {shown.map((a) => (
               <CatalogRow key={a.id} a={a} />
             ))}
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button size="sm" disabled={!online || checking} onClick={() => void check()} title={online ? undefined : "The device is offline"}>
-              {checking ? <Spinner /> : <RefreshCw className="size-4" />} Check again
+          {hidden > 0 && (
+            <Button size="sm" variant="ghost" className="mt-2" onClick={() => setAll(true)}>
+              Show all ({hidden} more)
             </Button>
-            {hidden > 0 && (
-              <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
-                Show all ({hidden} more)
-              </Button>
-            )}
-          </div>
+          )}
         </div>
       )}
     </div>

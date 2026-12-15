@@ -28,6 +28,31 @@
   --danger: #ff6b6b;
   --danger-soft: rgb(255 107 107 / 0.14);
   --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.25);
+  /* Code and terminal colours. */
+  --tok-keyword: #c792ea;
+  --tok-string: #a5d6a7;
+  --tok-number: #f7b267;
+  --tok-comment: #7f8899;
+  --tok-fn: #82aaff;
+  --tok-type: #ffcb6b;
+  --tok-literal: #f78c6c;
+  --tok-attr: #89ddff;
+  --term-0: #6b7280;
+  --term-1: #ff6b6b;
+  --term-2: #4fd18b;
+  --term-3: #f2c14e;
+  --term-4: #7aa2ff;
+  --term-5: #c792ea;
+  --term-6: #5fd7e6;
+  --term-7: #d0d4dc;
+  --term-8: #8d95a5;
+  --term-9: #ff8a8a;
+  --term-10: #7ee2a8;
+  --term-11: #ffd76e;
+  --term-12: #9bbcff;
+  --term-13: #dcaaf2;
+  --term-14: #8ae8f2;
+  --term-15: #ffffff;
   color-scheme: dark;
 }
 
@@ -51,6 +76,30 @@
   --danger: #c93636;
   --danger-soft: rgb(201 54 54 / 0.1);
   --shadow: 0 1px 2px rgb(16 24 40 / 0.06), 0 8px 24px rgb(16 24 40 / 0.06);
+  --tok-keyword: #8a2fc9;
+  --tok-string: #26803d;
+  --tok-number: #b35c00;
+  --tok-comment: #6b7280;
+  --tok-fn: #2450c8;
+  --tok-type: #9a6a00;
+  --tok-literal: #c2410c;
+  --tok-attr: #0e7490;
+  --term-0: #4b5563;
+  --term-1: #c93636;
+  --term-2: #138a4f;
+  --term-3: #9a6a00;
+  --term-4: #2f5fe0;
+  --term-5: #8a2fc9;
+  --term-6: #0e7490;
+  --term-7: #3a4150;
+  --term-8: #6b7280;
+  --term-9: #e04848;
+  --term-10: #1aa260;
+  --term-11: #b37d00;
+  --term-12: #4a76f0;
+  --term-13: #a04ad8;
+  --term-14: #1592ad;
+  --term-15: #151820;
   color-scheme: light;
 }
 
@@ -184,6 +233,87 @@
     font-size: 13px;
     line-height: 1.6;
   }
+  /* The language, in the top corner (the copy button takes the other one). */
+  .prose-chat pre[data-lang] {
+    padding-top: 2em;
+    position: relative;
+  }
+  .prose-chat pre[data-lang]::before {
+    content: attr(data-lang);
+    position: absolute;
+    top: 0.55em;
+    left: 1.25em;
+    font-family: var(--font-sans);
+    font-size: 11.5px;
+    color: var(--muted);
+    letter-spacing: 0.02em;
+  }
+  .prose-chat h5,
+  .prose-chat h6 {
+    font-weight: 600;
+    font-size: 0.95em;
+    color: var(--fg-soft);
+  }
+  .prose-chat del {
+    color: var(--muted);
+  }
+  .prose-chat li:has(> input[type="checkbox"]) {
+    list-style: none;
+    margin-left: -1.3em;
+  }
+  .prose-chat input[type="checkbox"] {
+    margin-right: 0.5em;
+    vertical-align: -0.1em;
+    accent-color: var(--accent);
+  }
+  .prose-chat .table-wrap {
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .prose-chat td[align="right"],
+  .prose-chat th[align="right"] {
+    text-align: right;
+  }
+  .prose-chat td[align="center"],
+  .prose-chat th[align="center"] {
+    text-align: center;
+  }
+  .tok-keyword {
+    color: var(--tok-keyword);
+  }
+  .tok-string {
+    color: var(--tok-string);
+  }
+  .tok-number {
+    color: var(--tok-number);
+  }
+  .tok-comment {
+    color: var(--tok-comment);
+    font-style: italic;
+  }
+  .tok-fn {
+    color: var(--tok-fn);
+  }
+  .tok-type {
+    color: var(--tok-type);
+  }
+  .tok-literal {
+    color: var(--tok-literal);
+  }
+  .tok-attr {
+    color: var(--tok-attr);
+  }
+  .tok-var {
+    color: var(--tok-attr);
+  }
+  /* Command output. */
+  .terminal {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+    white-space: pre;
+    color: var(--fg-soft);
+  }
   .prose-chat pre code {
     padding: 0;
     background: none;
@@ -239,4 +369,12 @@
 .cv-auto {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
+}
+
+@layer components {
+  /* Markdown inside tool output and subagent cards: a step smaller than replies. */
+  .prose-tool {
+    font-size: 14px;
+    line-height: 1.65;
+  }
 }

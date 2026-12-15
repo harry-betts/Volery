@@ -115,11 +115,20 @@ pub enum Payload {
     AgentMessage {
         /// Markdown text.
         text: String,
+        /// The tool call of the subagent that wrote it (Claude's Task/Agent
+        /// tool); none for the agent itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        parent: Option<String>,
     },
     /// Record: a finished segment of the agent's visible reasoning.
     Thought {
         /// Text.
         text: String,
+        /// As for [`Payload::AgentMessage`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        parent: Option<String>,
     },
     /// Record: a tool call in its final state.
     ToolCall {
@@ -137,6 +146,10 @@ pub enum Payload {
         output: String,
         /// File changes.
         diffs: Vec<FileDiff>,
+        /// The tool call of the subagent that made this call, if a subagent did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        parent: Option<String>,
     },
     /// Record: the agent's current plan.
     Plan {

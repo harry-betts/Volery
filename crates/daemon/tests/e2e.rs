@@ -239,7 +239,7 @@ impl Browser {
             {
                 // The durable records, not the live stream.
                 match p {
-                    Payload::AgentMessage { text } => t.push_str(text),
+                    Payload::AgentMessage { text, .. } => t.push_str(text),
                     Payload::ToolCall { output, .. } => t.push_str(output),
                     _ => {}
                 }
@@ -417,7 +417,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let before = b.log.len();
     b.say(sid2, Payload::Prompt { text: "are you back".into(), images: vec![] }).await;
     b.until(30, is_turn_end(sid2)).await;
-    let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text } if *s == Some(sid2) => Some(text.clone()), _ => None }).collect();
+    let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text, .. } if *s == Some(sid2) => Some(text.clone()), _ => None }).collect();
     assert!(reply.contains("are you back") && reply.contains("[mode: plan, model: mock-large]"), "resumed with its settings: {reply}");
 
     // ---- a new chat in its own workspace: what's sent while the worktree is

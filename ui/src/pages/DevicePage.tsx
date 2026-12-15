@@ -621,7 +621,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
         >
-          <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5 xl:max-w-4xl", embedded ? "px-4 py-4" : "px-4 py-6 sm:px-6 sm:py-8")}>
+          <div className={clsx("mx-auto flex max-w-4xl flex-col gap-5 xl:max-w-5xl 2xl:max-w-6xl", embedded ? "px-4 py-4" : "px-4 py-6 sm:px-6 sm:py-8")}>
             <ChatItems session={session} agentName={name} onResend={embedded ? undefined : resend} />
           </div>
         </div>
@@ -633,7 +633,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
           </div>
         ) : ended ? (
           <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
-            <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 xl:max-w-4xl">
+            <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 xl:max-w-5xl 2xl:max-w-6xl">
               <span className="flex-1 text-[14px] text-muted">{task ? "This task has ended." : "This chat has ended."}</span>
               <Button size="sm" variant="primary" onClick={() => newChatHere()}>
                 {task ? <Sparkles className="size-4" /> : <MessageSquarePlus className="size-4" />}{" "}
@@ -643,7 +643,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
           </div>
         ) : (
           <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
-            <div className="mx-auto max-w-3xl xl:max-w-4xl">
+            <div className="mx-auto max-w-4xl xl:max-w-5xl 2xl:max-w-6xl">
               <Composer
                 fill={fill}
                 working={session.status === "working"}

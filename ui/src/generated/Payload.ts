@@ -125,11 +125,20 @@ updates: Array<JsonValue>, } | { "type": "agent_message",
 /**
  * Markdown text.
  */
-text: string, } | { "type": "thought", 
+text: string, 
+/**
+ * The tool call of the subagent that wrote it (Claude's Task/Agent
+ * tool); none for the agent itself.
+ */
+parent?: string, } | { "type": "thought", 
 /**
  * Text.
  */
-text: string, } | { "type": "tool_call", 
+text: string, 
+/**
+ * As for [`Payload::AgentMessage`].
+ */
+parent?: string, } | { "type": "tool_call", 
 /**
  * ACP tool call id.
  */
@@ -157,7 +166,11 @@ output: string,
 /**
  * File changes.
  */
-diffs: Array<FileDiff>, } | { "type": "plan", 
+diffs: Array<FileDiff>, 
+/**
+ * The tool call of the subagent that made this call, if a subagent did.
+ */
+parent?: string, } | { "type": "plan", 
 /**
  * Entries.
  */

@@ -309,9 +309,14 @@ impl Daemon {
         // (approvals, the user's own prompts) are just noted.
         match payload {
             // Live updates are best-effort; the durable records describe the work.
-            Payload::AgentMessage { text } if role == Role::Device => {
+            // A subagent's messages are its own working notes; its result is its tool call's output.
+            Payload::AgentMessage { text, parent: None } if role == Role::Device => {
                 child.last_message = text.clone();
                 child.current.push_str(&text);
+            }
+            // A subagent's tool calls: only the files they changed (its summary is its tool call's output).
+            Payload::ToolCall { diffs, parent: Some(_), .. } if role == Role::Device => {
+                child.files.extend(diffs.iter().map(|d| d.path.clone()));
             }
             Payload::ToolCall { title, status, output, diffs, .. } if role == Role::Device => {
                 child.tools.push(format!("{title}: {status}"));

@@ -571,7 +571,7 @@ mod tests {
     #[test]
     fn events_survive_json() {
         for ev in [
-            SessEvent::Record { payload: Payload::AgentMessage { text: "hi".into() } },
+            SessEvent::Record { payload: Payload::AgentMessage { parent: None, text: "hi".into() } },
             SessEvent::TurnEnd { stop: "end_turn".into(), queued: 0 },
             SessEvent::PermissionGone { ask_ids: vec!["a1".into()], reason: "stopped".into() },
             SessEvent::Record { payload: Payload::Plan { entries: vec![] } },

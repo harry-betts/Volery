@@ -384,15 +384,15 @@ mod tests {
 
         let live = device.seal_live(&w.dev, &Payload::AgentUpdate { updates: vec![] }).unwrap();
         assert_eq!(live.header.kind, Kind::Live);
-        let rec = device.seal(&w.dev, &Payload::AgentMessage { text: "done".into() }).unwrap();
+        let rec = device.seal(&w.dev, &Payload::AgentMessage { parent: None, text: "done".into() }).unwrap();
         let acct = Unwrapper::Account(w.a.keyring.all_akks().collect());
-        assert_eq!(client.receive(&rec, &acct, &w.roster).unwrap(), Received::New(Payload::AgentMessage { text: "done".into() }));
+        assert_eq!(client.receive(&rec, &acct, &w.roster).unwrap(), Received::New(Payload::AgentMessage { parent: None, text: "done".into() }));
         assert_eq!(client.receive(&rec, &acct, &w.roster).unwrap(), Received::Duplicate);
 
         // Rotation, then a fresh browser view decrypts a page using only Open + Rekey.
         let rk = device.rekey(&w.dev, &targets(&w.roster, &[]).unwrap()).unwrap();
         device.forget_old_keys();
-        let late = device.seal(&w.dev, &Payload::AgentMessage { text: "after rotation".into() }).unwrap();
+        let late = device.seal(&w.dev, &Payload::AgentMessage { parent: None, text: "after rotation".into() }).unwrap();
         let mut fresh = Session::empty(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id));
         fresh.learn_keys(&[env.clone(), rk], &acct, &w.roster);
         assert!(matches!(fresh.receive(&rec, &acct, &w.roster).unwrap(), Received::New(_)));
@@ -442,7 +442,7 @@ mod tests {
         let sid = crate::new_id().unwrap();
         let mut device = Session::create(w.a.keyring.account, sid, Recipients::clients()).unwrap();
         let open = device.seal_open(&w.dev, &Payload::Prompt { text: "x".into(), images: vec![] }, &targets(&w.roster, &[]).unwrap()).unwrap();
-        let rec = device.seal(&w.dev, &Payload::AgentMessage { text: "before removal".into() }).unwrap();
+        let rec = device.seal(&w.dev, &Payload::AgentMessage { parent: None, text: "before removal".into() }).unwrap();
         let live = device.seal_live(&w.dev, &Payload::Cancel).unwrap();
         let mut removed = w.roster.clone();
         removed.entries.iter_mut().find(|e| e.id == w.dev.id).unwrap().revoked = true;
@@ -516,7 +516,7 @@ mod tests {
         let mut restored = Session::restore(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id), &child.export_keys());
         let rk = device.rekey(&w.dev, &targets(&roster, &[o.id]).unwrap()).unwrap();
         assert!(matches!(restored.receive(&rk, &o_unwrap, &roster).unwrap(), Received::New(_)));
-        let after = device.seal(&w.dev, &Payload::AgentMessage { text: "after".into() }).unwrap();
+        let after = device.seal(&w.dev, &Payload::AgentMessage { parent: None, text: "after".into() }).unwrap();
         assert!(matches!(restored.receive(&after, &o_unwrap, &roster).unwrap(), Received::New(_)));
         assert_eq!(restored.epoch(), 1);
         // A second opening for the child is still refused.

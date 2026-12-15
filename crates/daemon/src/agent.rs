@@ -64,6 +64,7 @@ pub enum Cmd {
 
 #[derive(Default)]
 struct Tool {
+    parent: Option<String>,
     title: String,
     kind: String,
     status: String,
@@ -72,11 +73,26 @@ struct Tool {
     diffs: Vec<FileDiff>,
 }
 
+/// What a subagent has said so far: its working notes, kept apart from the
+/// agent's own reply (several subagents may stream at once).
+#[derive(Default)]
+struct SubText {
+    text: String,
+    thought: String,
+}
+
+/// The subagent (its Task/Agent tool call) an update comes from: Claude's ACP
+/// adapter stamps `_meta.claudeCode.parentToolUseId` on everything a subagent does.
+fn parent_of(u: &Value) -> Option<String> {
+    u.pointer("/_meta/claudeCode/parentToolUseId").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
 /// Turns ACP `session/update`s into records at natural boundaries.
 #[derive(Default)]
 pub struct Compactor {
     text: String,
     thought: String,
+    sub: HashMap<String, SubText>,
     tools: HashMap<String, Tool>,
     order: Vec<String>,
     plan: Option<Vec<PlanEntry>>,
@@ -89,23 +105,59 @@ fn text_of(content: &Value) -> Option<&str> {
 impl Compactor {
     fn flush_text(&mut self, out: &mut Vec<Payload>) {
         if !self.thought.trim().is_empty() {
-            out.push(Payload::Thought { text: std::mem::take(&mut self.thought) });
+            out.push(Payload::Thought { parent: None, text: std::mem::take(&mut self.thought) });
         }
         self.thought.clear();
         if !self.text.trim().is_empty() {
-            out.push(Payload::AgentMessage { text: std::mem::take(&mut self.text) });
+            out.push(Payload::AgentMessage { parent: None, text: std::mem::take(&mut self.text) });
         }
         self.text.clear();
     }
 
+    /// A subagent's notes so far become records (before its next tool call, or when it ends).
+    fn flush_sub(&mut self, parent: &str, out: &mut Vec<Payload>) {
+        let Some(st) = self.sub.get_mut(parent) else { return };
+        if !st.thought.trim().is_empty() {
+            out.push(Payload::Thought { parent: Some(parent.to_owned()), text: std::mem::take(&mut st.thought) });
+        }
+        st.thought.clear();
+        if !st.text.trim().is_empty() {
+            out.push(Payload::AgentMessage { parent: Some(parent.to_owned()), text: std::mem::take(&mut st.text) });
+        }
+        st.text.clear();
+    }
+
+    fn flush_all(&mut self, out: &mut Vec<Payload>) {
+        for p in self.sub.keys().cloned().collect::<Vec<_>>() {
+            self.flush_sub(&p, out);
+        }
+        self.sub.clear();
+        self.flush_text(out);
+    }
+
     fn finish_tool(&mut self, id: &str, out: &mut Vec<Payload>) {
+        // A subagent's last words come before its tool call's record (its result).
+        self.flush_sub(id, out);
+        self.sub.remove(id);
         if let Some(t) = self.tools.remove(id) {
             self.order.retain(|x| x != id);
-            out.push(Payload::ToolCall { tool_call_id: id.to_owned(), title: t.title, kind: t.kind, status: t.status, input: t.input, output: t.output, diffs: t.diffs });
+            out.push(Payload::ToolCall {
+                tool_call_id: id.to_owned(),
+                title: t.title,
+                kind: t.kind,
+                status: t.status,
+                input: t.input,
+                output: t.output,
+                diffs: t.diffs,
+                parent: t.parent,
+            });
         }
     }
 
     fn merge(tool: &mut Tool, u: &Value) {
+        if let Some(p) = parent_of(u) {
+            tool.parent = Some(p);
+        }
         if let Some(t) = u.get("title").and_then(Value::as_str) {
             tool.title = t.to_owned();
         }
@@ -159,9 +211,22 @@ impl Compactor {
     pub fn on_update(&mut self, u: &Value) -> Vec<Payload> {
         let mut out = vec![];
         match u.get("sessionUpdate").and_then(Value::as_str) {
+            Some("agent_message_chunk" | "agent_thought_chunk") if parent_of(u).is_some() => {
+                let p = parent_of(u).unwrap_or_default();
+                let st = self.sub.entry(p.clone()).or_default();
+                let Some(t) = u.get("content").and_then(text_of) else { return out };
+                if u.get("sessionUpdate").and_then(Value::as_str) == Some("agent_thought_chunk") {
+                    st.thought.push_str(t);
+                } else {
+                    if !st.thought.is_empty() {
+                        out.push(Payload::Thought { parent: Some(p), text: std::mem::take(&mut st.thought) });
+                    }
+                    st.text.push_str(t);
+                }
+            }
             Some("agent_message_chunk") => {
                 if !self.thought.is_empty() {
-                    out.push(Payload::Thought { text: std::mem::take(&mut self.thought) });
+                    out.push(Payload::Thought { parent: None, text: std::mem::take(&mut self.thought) });
                 }
                 if let Some(t) = u.get("content").and_then(text_of) {
                     self.text.push_str(t);
@@ -173,7 +238,10 @@ impl Compactor {
                 }
             }
             Some("tool_call") => {
-                self.flush_text(&mut out);
+                match parent_of(u) {
+                    Some(p) => self.flush_sub(&p, &mut out),
+                    None => self.flush_text(&mut out),
+                }
                 let id = u.get("toolCallId").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let mut t = Tool { status: "pending".into(), kind: "other".into(), input: Value::Null, ..Default::default() };
                 Self::merge(&mut t, u);
@@ -215,14 +283,14 @@ impl Compactor {
     /// Before a permission question: the text so far becomes a record.
     pub fn before_question(&mut self) -> Vec<Payload> {
         let mut out = vec![];
-        self.flush_text(&mut out);
+        self.flush_all(&mut out);
         out
     }
 
     /// End of a turn: everything still open becomes a record.
     pub fn end_turn(&mut self, stopped: bool) -> Vec<Payload> {
         let mut out = vec![];
-        self.flush_text(&mut out);
+        self.flush_all(&mut out);
         for id in self.order.clone() {
             if let Some(t) = self.tools.get_mut(&id)
                 && !matches!(t.status.as_str(), "completed" | "failed")
@@ -757,7 +825,7 @@ mod tests {
         assert!(c.on_update(&chunk("Checking ")).is_empty());
         assert!(c.on_update(&chunk("disks.")).is_empty());
         let r = c.on_update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run", "kind": "execute", "status": "pending", "rawInput": {"command": "df -h"}}));
-        assert_eq!(r, vec![Payload::AgentMessage { text: "Checking disks.".into() }]);
+        assert_eq!(r, vec![Payload::AgentMessage { parent: None, text: "Checking disks.".into() }]);
         assert!(c.on_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "in_progress"})).is_empty());
         let r = c.on_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "/ 91%"}}]}));
         assert!(matches!(&r[..], [Payload::ToolCall { status, output, .. }] if status == "completed" && output == "/ 91%"));
@@ -765,8 +833,39 @@ mod tests {
         c.on_update(&json!({"sessionUpdate": "plan", "entries": [{"content": "a", "status": "completed"}]}));
         let r = c.end_turn(false);
         assert_eq!(r.len(), 2);
-        assert!(matches!(&r[0], Payload::AgentMessage { text } if text == "Done."));
+        assert!(matches!(&r[0], Payload::AgentMessage { text, .. } if text == "Done."));
         assert!(matches!(&r[1], Payload::Plan { .. }));
+    }
+
+    #[test]
+    fn subagents_keep_their_own_notes_and_tool_calls() {
+        let mut c = Compactor::default();
+        let meta = |p: &str| json!({"claudeCode": {"parentToolUseId": p}});
+        let say = |t: &str, p: Option<&str>| {
+            let mut u = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}});
+            if let Some(p) = p {
+                u["_meta"] = meta(p);
+            }
+            u
+        };
+        c.on_update(&say("Splitting the work.", None));
+        let r = c.on_update(&json!({"sessionUpdate": "tool_call", "toolCallId": "task1", "title": "Find callers", "kind": "think", "status": "in_progress", "rawInput": {"subagent_type": "Explore"}}));
+        assert_eq!(r, vec![Payload::AgentMessage { parent: None, text: "Splitting the work.".into() }]);
+        // Interleaved: the subagent's notes don't land in the agent's reply.
+        assert!(c.on_update(&say("Searching ", Some("task1"))).is_empty());
+        assert!(c.on_update(&say("Still thinking", None)).is_empty());
+        assert!(c.on_update(&say("src/.", Some("task1"))).is_empty());
+        let r = c.on_update(&json!({"sessionUpdate": "tool_call", "toolCallId": "g1", "title": "grep", "kind": "search", "status": "pending", "_meta": meta("task1")}));
+        assert_eq!(r, vec![Payload::AgentMessage { parent: Some("task1".into()), text: "Searching src/.".into() }]);
+        let r = c.on_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "g1", "status": "completed", "_meta": meta("task1")}));
+        assert!(matches!(&r[..], [Payload::ToolCall { tool_call_id, parent: Some(p), .. }] if tool_call_id == "g1" && p == "task1"));
+        c.on_update(&say("Found 3.", Some("task1")));
+        let r = c.on_update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "task1", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "3 callers"}}]}));
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0], Payload::AgentMessage { parent: Some("task1".into()), text: "Found 3.".into() });
+        assert!(matches!(&r[1], Payload::ToolCall { tool_call_id, parent: None, output, .. } if tool_call_id == "task1" && output == "3 callers"));
+        let r = c.end_turn(false);
+        assert_eq!(r, vec![Payload::AgentMessage { parent: None, text: "Still thinking".into() }]);
     }
 
     #[test]

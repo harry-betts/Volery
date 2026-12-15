@@ -1,7 +1,15 @@
 import clsx from "clsx";
 import {
+  ArrowRightLeft,
   ArrowUp,
+  Bot,
   Brain,
+  CornerDownRight,
+  FileText,
+  Globe,
+  Search,
+  Trash2,
+  Wrench,
   Check,
   ChevronRight,
   Copy,
@@ -23,7 +31,9 @@ import type { AgentInfo } from "../generated/AgentInfo";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment } from "../generated/Attachment";
+import { hasAnsi, parseAnsi } from "../lib/ansi";
 import { lineDiff } from "../lib/diff";
+import { highlight } from "../lib/highlight";
 import { core } from "../core";
 import type { Payload } from "../generated/Payload";
 import { type Item, type SessionState, discardFailed, getState, retrySend, toast, useStore } from "../lib/store";
@@ -228,10 +238,10 @@ function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>;
   );
 }
 
-function Thought({ it }: { it: Extract<Item, { kind: "thought" }> }) {
+function Thought({ it, nested }: { it: Extract<Item, { kind: "thought" }>; nested?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="ml-[42px] max-w-[80ch]">
+    <div className={clsx(!nested && "ml-[42px]")}>
       <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5 text-[13px] text-muted hover:text-fg-soft" aria-expanded={open}>
         <Brain className="size-3.5" /> Thinking <ChevronRight className={clsx("size-3.5 transition-transform", open && "rotate-90")} />
       </button>
@@ -246,33 +256,231 @@ function inputSummary(input: unknown): string | null {
   const c = i.command;
   if (Array.isArray(c)) return c.join(" ");
   if (typeof c === "string") return c;
-  for (const k of ["path", "file_path", "pattern", "query", "url"]) if (typeof i[k] === "string") return i[k] as string;
+  for (const k of ["path", "file_path", "notebook_path", "pattern", "query", "url"]) if (typeof i[k] === "string") return i[k] as string;
   return null;
 }
 
-function Tool({ it }: { it: Extract<Item, { kind: "tool" }> }) {
-  const [open, setOpen] = useState(false);
-  const summary = inputSummary(it.input);
-  const hasBody = !!it.output || it.diffs.length > 0;
-  const Icon = it.diffs.length ? FileDiff : Terminal;
+const KIND_ICON: Record<string, typeof Terminal> = {
+  read: FileText,
+  edit: FileDiff,
+  delete: Trash2,
+  move: ArrowRightLeft,
+  search: Search,
+  execute: Terminal,
+  think: Brain,
+  fetch: Globe,
+};
+
+type Output =
+  { view: "terminal"; body: string; exit?: number } | { view: "code"; body: string; lang: string } | { view: "markdown"; body: string } | { view: "plain"; body: string };
+
+/** How to show a tool's output. Agents often wrap it in a Markdown fence
+ * (Claude sends command output as ```console …```): that's unwrapped. */
+export function parseOutput(text: string, toolKind: string): Output {
+  const t = text.replace(/\s+$/, "");
+  const fence = /^(`{3,}|~{3,})([^\n`]*)\n([\s\S]*?)\n?\1$/.exec(t.trimStart());
+  const command = toolKind === "execute";
+  if (fence) {
+    const lang = fence[2].trim().toLowerCase();
+    const body = fence[3];
+    if (command || ["console", "shell", "sh", "bash", "terminal", "output", "text", "log"].includes(lang)) return withExit({ view: "terminal", body });
+    return lang ? { view: "code", body, lang } : { view: "plain", body };
+  }
+  if (command) return withExit({ view: "terminal", body: t });
+  if (/(^|\n)(```|#{1,6} |\s*[-*] |\s*\d+\. |\|.+\|)|\*\*[^*]+\*\*|`[^`\n]+`/.test(t)) return { view: "markdown", body: t };
+  return { view: "plain", body: t };
+}
+
+function withExit(o: { view: "terminal"; body: string }): Output {
+  const m = /^Exit code (\d+)\n?/.exec(o.body);
+  return m ? { view: "terminal", body: o.body.slice(m[0].length), exit: Number(m[1]) } : o;
+}
+
+function TerminalText({ text }: { text: string }) {
+  if (!hasAnsi(text)) return <>{text}</>;
   return (
-    <div className="ml-[42px] max-w-[80ch] overflow-hidden rounded-lg border border-border bg-surface">
-      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-2" aria-expanded={open} disabled={!hasBody}>
+    <>
+      {parseAnsi(text).map((r, i) => (
+        <span
+          key={i}
+          style={{
+            color: r.fg !== undefined ? `var(--term-${r.fg})` : undefined,
+            fontWeight: r.bold ? 600 : undefined,
+            opacity: r.dim ? 0.7 : undefined,
+            fontStyle: r.italic ? "italic" : undefined,
+            textDecoration: r.underline ? "underline" : undefined,
+          }}
+        >
+          {r.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
+const PREVIEW_LINES = 24;
+
+/** A tool's output: a terminal, highlighted code, Markdown or plain text; long ones folded. */
+function OutputView({ text, toolKind }: { text: string; toolKind: string }) {
+  const out = useMemo(() => parseOutput(text, toolKind), [text, toolKind]);
+  const [all, setAll] = useState(false);
+  const lines = out.body.split("\n");
+  const long = out.view !== "markdown" && lines.length > PREVIEW_LINES + 4;
+  const body = long && !all ? lines.slice(0, PREVIEW_LINES).join("\n") : out.body;
+  const html = useMemo(() => (out.view === "code" ? highlight(body, out.lang) : ""), [out, body]);
+  return (
+    <div className="relative">
+      {out.view === "terminal" && out.exit !== undefined && <div className="px-4 pt-2.5 text-[12px] font-medium text-danger">Exited with code {out.exit}</div>}
+      {out.view === "markdown" ? (
+        <div className="max-h-[32rem] overflow-auto px-4 py-3">
+          <Markdown text={out.body} className="prose-chat prose-tool" />
+        </div>
+      ) : out.view === "code" ? (
+        <pre className="terminal max-h-[32rem] overflow-auto px-4 py-3" dangerouslySetInnerHTML={{ __html: html }} />
+      ) : (
+        <pre className={clsx("terminal max-h-[32rem] overflow-auto px-4 py-3", out.view === "plain" && "whitespace-pre-wrap break-words")}>
+          {body ? <TerminalText text={body} /> : <span className="text-muted">(no output)</span>}
+        </pre>
+      )}
+      {long && (
+        <button type="button" onClick={() => setAll(!all)} className="w-full border-t border-border py-1.5 text-[12.5px] text-muted hover:bg-surface-2 hover:text-fg">
+          {all ? "Show less" : `Show all ${lines.length} lines`}
+        </button>
+      )}
+      <CopyButton text={out.body} className="absolute right-2 top-2" label="Copy output" />
+    </div>
+  );
+}
+
+function CopyButton({ text, className, label }: { text: string; className?: string; label: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      className={clsx("grid size-7 place-items-center rounded-md border border-border bg-surface text-muted hover:text-fg group-hover/tool:opacity-100", REVEAL, className)}
+      onClick={() =>
+        void copyText(text).then((ok) => {
+          if (!ok) return toast("Couldn't copy to the clipboard.", "error");
+          setDone(true);
+          setTimeout(() => setDone(false), 1500);
+        })
+      }
+    >
+      {done ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+    </button>
+  );
+}
+
+function StatusIcon({ status }: { status: string }) {
+  if (status === "pending" || status === "in_progress") return <LoaderCircle className="size-4 shrink-0 animate-spin text-accent" aria-label="Running" />;
+  if (status === "completed") return <Check className="size-4 shrink-0 text-ok" aria-label="Done" />;
+  if (status === "failed") return <X className="size-4 shrink-0 text-danger" aria-label="Failed" />;
+  return <Minus className="size-4 shrink-0 text-muted" aria-label="Stopped" />;
+}
+
+function Tool({ it, nested }: { it: Extract<Item, { kind: "tool" }>; nested?: boolean }) {
+  // A failed step shows why straight away.
+  const [open, setOpen] = useState(it.status === "failed");
+  const summary = inputSummary(it.input);
+  const description = typeof (it.input as { description?: unknown } | null)?.description === "string" ? (it.input as { description: string }).description : null;
+  const hasBody = !!it.output || it.diffs.length > 0;
+  const Icon = it.diffs.length ? FileDiff : (KIND_ICON[it.toolKind] ?? Wrench);
+  const command = it.toolKind === "execute";
+  const title = command && summary ? summary : it.title;
+  const detail = command ? (description ?? (it.title !== summary ? it.title : null)) : summary && summary !== it.title ? summary : null;
+  return (
+    <div className={clsx("group/tool overflow-hidden rounded-lg border border-border bg-surface", !nested && "ml-[42px]")}>
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className={clsx("flex w-full items-center gap-2.5 px-3 text-left hover:bg-surface-2", nested ? "py-1.5" : "py-2")}
+        aria-expanded={open}
+        disabled={!hasBody}
+      >
         <ChevronRight className={clsx("size-4 shrink-0 text-muted transition-transform", open && "rotate-90", !hasBody && "opacity-0")} />
         <Icon className="size-4 shrink-0 text-muted" />
-        <span className="shrink-0 text-[13.5px] text-fg">{it.title}</span>
-        {summary && summary !== it.title && <code className="min-w-0 flex-1 truncate text-[12.5px] text-muted">{summary}</code>}
-        <span className="flex-1" />
-        {(it.status === "pending" || it.status === "in_progress") && <LoaderCircle className="size-4 shrink-0 animate-spin text-accent" />}
-        {it.status === "completed" && <Check className="size-4 shrink-0 text-ok" />}
-        {it.status === "failed" && <X className="size-4 shrink-0 text-danger" />}
+        <span className={clsx("min-w-0 truncate text-fg", command ? "font-mono text-[12.5px]" : "text-[13.5px]", !detail && "flex-1")} title={title}>
+          {title}
+        </span>
+        {detail && <span className={clsx("min-w-0 flex-1 truncate text-muted", command ? "text-[12.5px]" : "font-mono text-[12px]")}>{detail}</span>}
+        <StatusIcon status={it.status} />
       </button>
       {open && (
         <div className="border-t border-border bg-bg">
           {it.diffs.map((d) => (
             <Diff key={d.path} path={d.path} oldText={d.oldText} newText={d.newText} />
           ))}
-          {it.output && <pre className="max-h-80 overflow-auto px-4 py-3 text-[13px] leading-[1.6] text-fg-soft">{it.output}</pre>}
+          {it.output && <OutputView text={it.output} toolKind={it.toolKind} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Whether a tool call ran a subagent (Claude's Task/Agent tool). */
+function isSubagent(it: Extract<Item, { kind: "tool" }>, hasChildren: boolean): boolean {
+  const i = it.input as { subagent_type?: unknown } | null;
+  return hasChildren || it.toolName === "Task" || it.toolName === "Agent" || typeof i?.subagent_type === "string";
+}
+
+function firstLine(s: string) {
+  return s
+    .trim()
+    .split("\n")[0]
+    .replace(/[#*`>]/g, "")
+    .trim();
+}
+
+/** A subagent: what it was asked, what it's doing, and its result, like Claude Code shows them. */
+function Subagent({ it, steps, renderStep }: { it: Extract<Item, { kind: "tool" }>; steps: Item[]; renderStep: (i: Item) => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const input = (it.input ?? {}) as { subagent_type?: string; description?: string; prompt?: string };
+  const running = it.status === "pending" || it.status === "in_progress";
+  const uses = steps.filter((x) => x.kind === "tool").length;
+  const last = [...steps].reverse().find((x) => x.kind === "tool" || (x.kind === "agent" && x.text.trim()));
+  const activity = last?.kind === "tool" ? (inputSummary(last.input) ?? last.title) : last?.kind === "agent" ? firstLine(last.text) : null;
+  const kind = input.subagent_type && input.subagent_type !== "general-purpose" ? input.subagent_type : "Subagent";
+  const title = input.description || it.title;
+  return (
+    <div className="ml-[42px] overflow-hidden rounded-lg border border-border bg-surface">
+      <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-2" aria-expanded={open}>
+        <ChevronRight className={clsx("size-4 shrink-0 text-muted transition-transform", open && "rotate-90")} />
+        <Bot className="size-4 shrink-0 text-accent" />
+        <span className="shrink-0 rounded-md bg-accent-soft px-1.5 py-px text-[12px] font-medium text-accent">{kind}</span>
+        <span className="min-w-0 flex-1 truncate text-[13.5px] text-fg">{title}</span>
+        <span className="shrink-0 text-[12.5px] tabular-nums text-muted">
+          {uses} {uses === 1 ? "step" : "steps"}
+        </span>
+        <StatusIcon status={it.status} />
+      </button>
+      {!open && running && activity && (
+        <div className="flex items-center gap-2 border-t border-border px-3 py-1.5 pl-[3.25rem] text-[12.5px] text-muted">
+          <CornerDownRight className="size-3.5 shrink-0" />
+          <span className="min-w-0 truncate font-mono">{activity}</span>
+        </div>
+      )}
+      {open && (
+        <div className="flex flex-col gap-2 border-t border-border bg-bg px-3 py-3">
+          {input.prompt && (
+            <details className="group/p rounded-lg border border-border bg-surface px-3 py-2">
+              <summary className="cursor-pointer list-none text-[12.5px] font-medium text-muted hover:text-fg">
+                <ChevronRight className="mb-px mr-1 inline size-3.5 transition-transform group-open/p:rotate-90" />
+                Instructions it was given
+              </summary>
+              <div className="mt-2 whitespace-pre-wrap text-[13px] leading-relaxed text-fg-soft">{input.prompt}</div>
+            </details>
+          )}
+          {steps.length === 0 && <p className="text-[13px] text-muted">{running ? "Starting…" : "No steps recorded."}</p>}
+          {steps.map((x) => (
+            <div key={x.id}>{renderStep(x)}</div>
+          ))}
+        </div>
+      )}
+      {it.output && !running && (
+        <div className="border-t border-border px-4 py-3">
+          <div className="mb-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Result</div>
+          <Markdown text={it.output} className="prose-chat prose-tool" />
         </div>
       )}
     </div>
@@ -315,7 +523,7 @@ function Diff({ path, oldText, newText }: { path: string; oldText: string | null
 
 function Plan({ it }: { it: Extract<Item, { kind: "plan" }> }) {
   return (
-    <div className="ml-[42px] max-w-[80ch] rounded-lg border border-border bg-surface px-4 py-3">
+    <div className="ml-[42px] rounded-lg border border-border bg-surface px-4 py-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-fg">
         <ListChecks className="size-4 text-muted" /> Plan
       </div>
@@ -397,7 +605,7 @@ export function PermissionCard({
     const allowed = it.state === "allowed";
     const why = withdrawnReason(it.reason);
     return (
-      <div className={clsx("flex max-w-[80ch] items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
+      <div className={clsx("flex items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
         {allowed ? <Check className="size-4 shrink-0 text-ok" /> : why !== null ? <Minus className="size-4 shrink-0 text-muted" /> : <X className="size-4 shrink-0 text-danger" />}
         <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{it.summary}</code>
         <span className="shrink-0 text-muted">{why !== null ? `Not needed any more${why ? ` (${why})` : ""}` : capitalise(it.reason ?? (allowed ? "Allowed" : "Denied"))}</span>
@@ -420,7 +628,7 @@ export function PermissionCard({
   const words = permissionWording(it.toolKind, it.summary);
   const diffs = it.diffs ?? [];
   return (
-    <div className={clsx("max-w-[80ch] rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
+    <div className={clsx("rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
       <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
         <ShieldAlert className="size-[18px] shrink-0 text-warn" />
         {it.orchestrated ? `The orchestrator's agent asks: ${words.title.toLowerCase()}` : words.title}
@@ -495,6 +703,39 @@ function LoadEarlier({ session }: { session: SessionState }) {
   );
 }
 
+/** Splits a chat into its top-level items and, per subagent tool call, the steps that subagent took. */
+function groupSubagents(shown: Item[]): { top: Item[]; steps: Map<string, Item[]> } {
+  const calls = new Set(shown.flatMap((i) => (i.kind === "tool" ? [i.toolCallId] : [])));
+  const steps = new Map<string, Item[]>();
+  const top: Item[] = [];
+  for (const it of shown) {
+    const p = (it as { parent?: string }).parent;
+    if (!p) {
+      top.push(it);
+      continue;
+    }
+    let list = steps.get(p);
+    if (!list) {
+      steps.set(p, (list = []));
+      if (!calls.has(p))
+        top.push({
+          kind: "tool",
+          id: `sub-${p}`,
+          toolCallId: p,
+          title: "Subagent",
+          toolKind: "think",
+          status: "in_progress",
+          input: null,
+          output: "",
+          diffs: [],
+          toolName: "Task",
+        });
+    }
+    list.push(it);
+  }
+  return { top, steps };
+}
+
 export function ChatItems({ session, agentName, onResend }: { session: SessionState; agentName: string; onResend?: Resend }) {
   const waiting = session.items.some((i) => i.kind === "permission" && i.state === "pending");
   // Durable records, then what's streaming in for the current turn.
@@ -504,10 +745,14 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
   for (let i = shown.length - 1; i >= 0 && mine < 0; i--) if (shown[i].kind === "user" && (shown[i] as { mine: boolean }).mine) mine = i;
   const failed = mine >= 0 && shown.slice(mine + 1).some((i) => i.kind === "note" && i.tone === "error");
   const retry = onResend && failed && session.status !== "working" ? (shown[mine] as Extract<Item, { kind: "user" }>) : null;
+  // What subagents did goes inside their card. A subagent whose own tool call
+  // isn't here (an older page, or a reload while it runs) gets a card anyway,
+  // where its first step was.
+  const { top, steps } = useMemo(() => groupSubagents(shown), [shown]);
   return (
     <>
       <LoadEarlier session={session} />
-      {shown
+      {top
         .filter((it) => !isQuietResolution(it))
         .map((it) => (
           // Off-screen items skip layout and paint: long chats stay fast.
@@ -522,9 +767,22 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
           </Button>
         </div>
       )}
-      {session.status === "working" && !waiting && !session.live.some((i) => i.kind === "agent") && <Working />}
+      {session.status === "working" && !waiting && !session.live.some((i) => i.kind === "agent" && !i.parent) && <Working />}
     </>
   );
+
+  function renderStep(it: Item): React.ReactNode {
+    switch (it.kind) {
+      case "agent":
+        return it.text.trim() ? <Markdown text={it.text} className="prose-chat prose-tool px-1" /> : null;
+      case "thought":
+        return <Thought it={it} nested />;
+      case "tool":
+        return steps.has(it.toolCallId) || isSubagent(it, false) ? <Subagent it={it} steps={steps.get(it.toolCallId) ?? []} renderStep={renderStep} /> : <Tool it={it} nested />;
+      default:
+        return renderItem(it);
+    }
+  }
 
   function renderItem(it: Item) {
     switch (it.kind) {
@@ -535,7 +793,11 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
       case "thought":
         return <Thought key={it.id} it={it} />;
       case "tool":
-        return <Tool key={it.id} it={it} />;
+        return isSubagent(it, steps.has(it.toolCallId)) ? (
+          <Subagent key={it.id} it={it} steps={steps.get(it.toolCallId) ?? []} renderStep={renderStep} />
+        ) : (
+          <Tool key={it.id} it={it} />
+        );
       case "plan":
         return <Plan key={it.id} it={it} />;
       case "permission":

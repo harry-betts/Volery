@@ -46,9 +46,22 @@ export type Item =
       error?: string;
       localId?: string;
     }
-  | { kind: "agent"; id: string; text: string; done: boolean; at: number }
-  | { kind: "thought"; id: string; text: string }
-  | { kind: "tool"; id: string; toolCallId: string; title: string; toolKind: string; status: string; input: unknown; output: string; diffs: Diff[] }
+  // `parent`: the tool call of the subagent (Claude's Task/Agent tool) that did it.
+  | { kind: "agent"; id: string; text: string; done: boolean; at: number; parent?: string }
+  | { kind: "thought"; id: string; text: string; parent?: string }
+  | {
+      kind: "tool";
+      id: string;
+      toolCallId: string;
+      title: string;
+      toolKind: string;
+      status: string;
+      input: unknown;
+      output: string;
+      diffs: Diff[];
+      parent?: string;
+      toolName?: string;
+    }
   | { kind: "plan"; id: string; entries: { content: string; status: string }[] }
   | {
       kind: "permission";
@@ -395,25 +408,47 @@ function toolOutput(content: unknown): { text: string; diffs: Diff[] } {
   return { text, diffs };
 }
 
+/** Claude's ACP adapter marks what a subagent does with its Task tool call's id. */
+function claudeMeta(u: Record<string, unknown>): { parent?: string; toolName?: string } {
+  const m = (u._meta as { claudeCode?: { parentToolUseId?: unknown; toolName?: unknown } } | undefined)?.claudeCode;
+  return {
+    parent: typeof m?.parentToolUseId === "string" && m.parentToolUseId ? m.parentToolUseId : undefined,
+    toolName: typeof m?.toolName === "string" ? m.toolName : undefined,
+  };
+}
+
+/** The last item from the same speaker (the agent, or one subagent): several subagents stream at once. */
+function lastOf(items: Item[], parent: string | undefined): number {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if ((it as { parent?: string }).parent === parent && it.kind !== "plan") return i;
+  }
+  return -1;
+}
+
 /** Applies one streaming ACP update to the live overlay. */
 function applyLive(items: Item[], u: Record<string, unknown>, at: number) {
-  const last = items[items.length - 1];
+  const { parent, toolName } = claudeMeta(u);
+  const li = lastOf(items, parent);
+  const last = li >= 0 ? items[li] : undefined;
   switch (u.sessionUpdate) {
     case "agent_message_chunk": {
       const t = textOf(u.content);
-      if (last?.kind === "agent") items[items.length - 1] = { ...last, text: last.text + t };
-      else items.push({ kind: "agent", id: nid(), text: t, done: false, at });
+      if (last?.kind === "agent") items[li] = { ...last, text: last.text + t };
+      else items.push({ kind: "agent", id: nid(), text: t, done: false, at, parent });
       break;
     }
     case "agent_thought_chunk": {
       const t = textOf(u.content);
-      if (last?.kind === "thought") items[items.length - 1] = { ...last, text: last.text + t };
-      else items.push({ kind: "thought", id: nid(), text: t });
+      if (last?.kind === "thought") items[li] = { ...last, text: last.text + t };
+      else items.push({ kind: "thought", id: nid(), text: t, parent });
       break;
     }
     case "tool_call": {
       const { text, diffs } = toolOutput(u.content);
       items.push({
+        parent,
+        toolName,
         kind: "tool",
         id: nid(),
         toolCallId: String(u.toolCallId),
@@ -638,15 +673,16 @@ function onSessionEnvelope(ev: CoreEvent) {
         }
         break;
       case "agent_message":
-        place(sess, idx, { kind: "agent", id: nid(), text: p.text, done: true, at });
-        dropLive((i) => i.kind === "agent");
+        place(sess, idx, { kind: "agent", id: nid(), text: p.text, done: true, at, parent: p.parent });
+        dropLive((i) => i.kind === "agent" && i.parent === p.parent);
         break;
       case "thought":
-        place(sess, idx, { kind: "thought", id: nid(), text: p.text });
-        dropLive((i) => i.kind === "thought");
+        place(sess, idx, { kind: "thought", id: nid(), text: p.text, parent: p.parent });
+        dropLive((i) => i.kind === "thought" && i.parent === p.parent);
         break;
       case "tool_call":
         place(sess, idx, {
+          parent: p.parent,
           kind: "tool",
           id: nid(),
           toolCallId: p.tool_call_id,

@@ -181,6 +181,13 @@ async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled:
         }
     }
 
+    if (lower.contains("markdown") || lower.contains("format")) && !say(&out, &sid, MARKDOWN_SAMPLE, &cancelled, delay).await {
+        return "cancelled";
+    }
+    if lower.contains("subagent") && !subagents(&out, &sid, &cancelled).await {
+        return "cancelled";
+    }
+
     if lower.contains("run") || lower.contains("delete") || lower.contains("clean") {
         let cmd = "docker image prune -a --filter \"until=720h\"";
         update(&out, &sid, json!({"sessionUpdate": "tool_call", "toolCallId": "exec-1", "title": "Run command", "kind": "execute", "status": "pending", "rawInput": {"command": cmd}})).await;
@@ -207,6 +214,77 @@ async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled:
 }
 
 /// Runs the mock agent on stdin/stdout until stdin closes.
+const MARKDOWN_SAMPLE: &str = r#"
+
+## What I found
+
+The pool is **91% full**. Most of it is *old Docker images* and ~~logs~~ build caches.
+
+| Path | Size | Last used |
+|---|---:|---|
+| `/var/lib/docker` | 318 GB | 2 months ago |
+| `/home/nas/.cache` | 12 GB | today |
+
+1. Prune images older than 30 days
+   - keeps anything a running container uses
+   - `--filter "until=720h"`
+2. Clear the build cache
+
+- [x] Checked the mounts
+- [ ] Prune (needs your approval)
+
+> Nothing has been deleted yet.
+
+```rust
+fn reclaim(pool: &Pool) -> Result<u64> {
+    let freed = pool.prune(Duration::from_secs(30 * 86_400))?;
+    Ok(freed) // bytes
+}
+```
+
+```bash
+docker image prune -a --filter "until=720h"  # 318 GB
+```
+
+See [the Docker docs](https://docs.docker.com/engine/manage-resources/pruning/)."#;
+
+/// Plays a Task tool call that runs two subagents in parallel, the way Claude's
+/// ACP adapter reports them (`_meta.claudeCode.parentToolUseId`).
+async fn subagents(out: &Out, sid: &str, cancelled: &AtomicBool) -> bool {
+    let tick = || tokio::time::sleep(std::time::Duration::from_millis(350));
+    let meta = |p: &str| json!({"claudeCode": {"parentToolUseId": p}});
+    for (id, kind, desc) in [("task-a", "Explore", "Find what fills the pool"), ("task-b", "general-purpose", "Check the backup logs")] {
+        update(out, sid, json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": desc, "kind": "think", "status": "in_progress",
+            "rawInput": {"subagent_type": kind, "description": desc, "prompt": format!("{desc} on the NAS and report back briefly.")},
+            "_meta": {"claudeCode": {"toolName": "Task"}}})).await;
+    }
+    let steps: [(&str, Value); 8] = [
+        ("task-a", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Listing the biggest directories first."}})),
+        ("task-a", json!({"sessionUpdate": "tool_call", "toolCallId": "a-du", "title": "du -xh /mnt/tank --max-depth=1 | sort -h | tail -4", "kind": "execute", "status": "in_progress", "rawInput": {"command": "du -xh /mnt/tank --max-depth=1 | sort -h | tail -4"}})),
+        ("task-b", json!({"sessionUpdate": "tool_call", "toolCallId": "b-grep", "title": "grep -c ERROR /var/log/backup.log", "kind": "search", "status": "in_progress", "rawInput": {"pattern": "ERROR", "path": "/var/log/backup.log"}})),
+        ("task-a", json!({"sessionUpdate": "tool_call_update", "toolCallId": "a-du", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "```console\n12G\t/mnt/tank/home\n48G\t/mnt/tank/media\n318G\t/mnt/tank/docker\n\u{1b}[1;32m378G\t/mnt/tank\u{1b}[0m\n```"}}]})),
+        ("task-b", json!({"sessionUpdate": "tool_call_update", "toolCallId": "b-grep", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "0"}}]})),
+        ("task-b", json!({"sessionUpdate": "tool_call", "toolCallId": "b-read", "title": "Read /var/log/backup.log", "kind": "read", "status": "completed", "rawInput": {"file_path": "/var/log/backup.log"}, "content": [{"type": "content", "content": {"type": "text", "text": "```\n02:00 backup started\n02:41 backup finished: 1.2 TB, 0 errors\n```"}}]})),
+        ("task-a", json!({"sessionUpdate": "tool_call", "toolCallId": "a-fail", "title": "docker system df", "kind": "execute", "status": "failed", "rawInput": {"command": "docker system df"}, "content": [{"type": "content", "content": {"type": "text", "text": "```console\nExit code 1\npermission denied while trying to connect to the Docker daemon socket\n```"}}]})),
+        ("task-a", json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Docker's directory is the big one."}})),
+    ];
+    for (parent, mut u) in steps {
+        if cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        tick().await;
+        u["_meta"] = meta(parent);
+        update(out, sid, u).await;
+    }
+    tick().await;
+    update(out, sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "task-b", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "Backups are healthy: last run **02:00–02:41**, 1.2 TB, no errors."}}]})).await;
+    tick().await;
+    update(out, sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "task-a", "status": "completed",
+        "content": [{"type": "content", "content": {"type": "text", "text": "`/mnt/tank/docker` holds **318 GB** of the 378 GB used. `docker system df` needs root."}}]})).await;
+    say(out, sid, "Both helpers are done: Docker images take most of the space, and backups are fine.", cancelled, 25).await
+}
+
 pub async fn main() {
     let out: Out = Arc::new(Mutex::new(tokio::io::stdout()));
     let waiters: Waiters = Arc::new(std::sync::Mutex::new(HashMap::new()));

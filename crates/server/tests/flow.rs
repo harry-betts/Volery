@@ -133,7 +133,7 @@ async fn full_flow() {
     let live = d_sess.seal_live(&device, &Payload::AgentUpdate { updates: vec![serde_json::json!({"sessionUpdate": "agent_message_chunk"})] }).unwrap();
     assert!(matches!(dev_conn.request(Request::Send { env: live }).await.unwrap(), Response::Sent { cursor: 0 }));
     for i in 0..5 {
-        let rec = d_sess.seal(&device, &Payload::AgentMessage { text: format!("part {i}") }).unwrap();
+        let rec = d_sess.seal(&device, &Payload::AgentMessage { parent: None, text: format!("part {i}") }).unwrap();
         match dev_conn.request(Request::Send { env: rec }).await.unwrap() {
             Response::Sent { cursor } => assert_eq!(cursor, i + 1, "server assigns the next index"),
             r => panic!("{r:?}"),
@@ -472,13 +472,13 @@ async fn devices_write_only_their_sessions() {
     let mut forged = Session::create(account_id, sid, Recipients::clients()).unwrap();
     let e = b_conn.request(Request::Send { env: forged.seal(b, &Payload::Cancel).unwrap() }).await.unwrap_err();
     assert!(e.to_string().contains("forbidden"), "{e}");
-    a_conn.request(Request::Send { env: sess.seal(a, &Payload::AgentMessage { text: "ok".into() }).unwrap() }).await.unwrap();
+    a_conn.request(Request::Send { env: sess.seal(a, &Payload::AgentMessage { parent: None, text: "ok".into() }).unwrap() }).await.unwrap();
     // B orchestrates a session on A: both may write.
     let sid2 = volery_core::new_id().unwrap();
     let mut child = Session::create(account_id, sid2, Recipients::endpoint_and_clients(a.id)).unwrap();
     b_conn.request(Request::Send { env: child.seal_open(b, &open, &targets(&f.roster, &[a.id]).unwrap()).unwrap() }).await.unwrap();
     b_conn.request(Request::Send { env: child.seal(b, &Payload::Cancel).unwrap() }).await.unwrap();
-    a_conn.request(Request::Send { env: child.seal(a, &Payload::AgentMessage { text: "done".into() }).unwrap() }).await.unwrap();
+    a_conn.request(Request::Send { env: child.seal(a, &Payload::AgentMessage { parent: None, text: "done".into() }).unwrap() }).await.unwrap();
 }
 
 /// Sync streams a backlog larger than one batch, and its cursor is the last one sent.
