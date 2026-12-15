@@ -150,6 +150,169 @@ function HistoryCard({ admin }: { admin: boolean }) {
   );
 }
 
+/** Recovery keys are 56 characters in 14 groups; dashes, spaces and case don't matter (the core normalises them). */
+const KIT_CHARS = 56;
+function kitLength(kit: string): number {
+  return kit.replace(/[\s-]/g, "").length;
+}
+
+function errText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+function RecoveryKeyInput({ value, onChange, disabled, autoFocus }: { value: string; onChange: (v: string) => void; disabled?: boolean; autoFocus?: boolean }) {
+  const n = kitLength(value);
+  return (
+    <Field label="Recovery key" hint={n > 0 && n !== KIT_CHARS ? `${n} of ${KIT_CHARS} characters` : "The 14 groups of 4 from your recovery kit. Dashes and spaces are optional."}>
+      <textarea
+        className={`${inputClass} h-20 resize-none py-2 font-mono text-[14px] tracking-[0.04em]`}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="XXXX-XXXX-…"
+        disabled={disabled}
+        autoFocus={autoFocus}
+        spellCheck={false}
+        autoComplete="off"
+      />
+    </Field>
+  );
+}
+
+function UpgradeRecoveryCard({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) => void }) {
+  const [kit, setKit] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  return (
+    <Card title="Finish setting up your recovery key" icon={KeyRound}>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">
+        Your account was created before recovery keys protected the backup themselves. Enter your recovery key once so browsers you remove are locked out for good. The key is used
+        here only and is never stored or sent.
+      </p>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setError(null);
+          setWorking(true);
+          setBusy(true);
+          core
+            .upgradeRecovery(kit.trim())
+            .then(
+              () => {
+                setKit("");
+                toast("Recovery key set up. Removed browsers are now locked out for good.");
+              },
+              (err) => setError(errText(err)),
+            )
+            .finally(() => {
+              setWorking(false);
+              setBusy(false);
+            });
+        }}
+      >
+        <RecoveryKeyInput value={kit} onChange={setKit} disabled={working} />
+        {error && <p className="text-[14px] text-danger">{error}</p>}
+        <div className="flex justify-end">
+          <Button variant="primary" type="submit" disabled={busy || kitLength(kit) !== KIT_CHARS}>
+            {working ? (
+              <>
+                <Spinner /> Setting up…
+              </>
+            ) : (
+              "Set up recovery key"
+            )}
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
+
+function RemoveBrowser({
+  target,
+  upgradeNeeded,
+  onClose,
+  setBusy,
+}: {
+  target: { id: string; name: string };
+  upgradeNeeded: boolean;
+  onClose: () => void;
+  setBusy: (b: boolean) => void;
+}) {
+  const [kit, setKit] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState<null | "upgrading" | "removing">(null);
+
+  const remove = async (withKit: boolean) => {
+    setError(null);
+    setBusy(true);
+    try {
+      if (withKit) {
+        setWorking("upgrading");
+        await core.upgradeRecovery(kit.trim());
+      }
+      setWorking("removing");
+      await core.rosterEdit("revoke", target.id);
+      toast(`${target.name} removed. Account keys replaced.`);
+      onClose();
+    } catch (e) {
+      setError(errText(e));
+      setWorking(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal title={`Remove ${target.name}?`} onClose={() => !working && onClose()}>
+      <p className="text-[14.5px] leading-relaxed text-fg-soft">
+        That browser loses access straight away. The account keys are replaced too, so it can't read anything new even if it kept a copy of the old ones. Your other browsers get
+        the new keys automatically.
+      </p>
+      {upgradeNeeded && (
+        <div className="mt-4 flex flex-col gap-3">
+          <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
+            {target.name} can only be fully locked out after you enter your recovery key. Without it, that browser could still open your recovery backup.
+          </p>
+          <RecoveryKeyInput value={kit} onChange={setKit} disabled={!!working} autoFocus />
+        </div>
+      )}
+      {error && <p className="mt-3 text-[14px] text-danger">{error}</p>}
+      <div className="mt-6 flex flex-wrap justify-end gap-2">
+        <Button onClick={onClose} disabled={!!working}>
+          Cancel
+        </Button>
+        {upgradeNeeded ? (
+          <>
+            <Button variant="ghost" disabled={!!working} onClick={() => void remove(false)}>
+              Remove without the key
+            </Button>
+            <Button variant="danger" disabled={!!working || kitLength(kit) !== KIT_CHARS} onClick={() => void remove(true)}>
+              {working ? (
+                <>
+                  <Spinner /> {working === "upgrading" ? "Setting up key…" : "Removing…"}
+                </>
+              ) : (
+                "Enter key and remove"
+              )}
+            </Button>
+          </>
+        ) : (
+          <Button variant="danger" disabled={!!working} onClick={() => void remove(false)}>
+            {working ? (
+              <>
+                <Spinner /> Removing…
+              </>
+            ) : (
+              "Remove browser"
+            )}
+          </Button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 function Card({ title, icon: Icon, children, action }: { title: string; icon: typeof KeyRound; children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
@@ -224,6 +387,9 @@ export function Settings() {
   const version = useStore((s) => s.roster?.version);
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const keysCurrent = useStore((s) => s.roster?.keysCurrent ?? true);
+  const upgradeNeeded = useStore((s) => s.roster?.recoveryUpgradeNeeded ?? false);
+  // A roster change is in flight: the worker runs them one at a time.
+  const [rosterBusy, setRosterBusy] = useState(false);
   const [test, setTest] = useState<{ value: SelfTestResult; ms: number } | null>(null);
   const [linking, setLinking] = useState(false);
   const [forget, setForget] = useState(false);
@@ -253,8 +419,9 @@ export function Settings() {
         }
       >
         {!keysCurrent && (
-          <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] text-fg-soft">
-            Another browser replaced the account keys after removing a browser. This browser will receive the new keys the next time that browser is online.
+          <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
+            Another browser replaced the account keys after removing a browser, and this one is waiting for them. Open Volery on that browser (or any other up-to-date browser of
+            yours) and this one gets the new keys within a minute. If none of your other browsers is available, sign out here and recover with your recovery key.
           </p>
         )}
         <div className="divide-y divide-border">
@@ -273,18 +440,30 @@ export function Settings() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() =>
-                    void core.rosterEdit("admin", c.id, c.admin ? "off" : "on").then(
-                      () => toast(c.admin ? `${c.name} is now a member.` : `${c.name} is now an admin.`),
-                      (e) => toast(String(e), "error"),
-                    )
-                  }
+                  disabled={rosterBusy}
+                  onClick={() => {
+                    setRosterBusy(true);
+                    void core
+                      .rosterEdit("admin", c.id, c.admin ? "off" : "on")
+                      .then(
+                        () => toast(c.admin ? `${c.name} is now a member.` : `${c.name} is now an admin.`),
+                        (e) => toast(errText(e), "error"),
+                      )
+                      .finally(() => setRosterBusy(false));
+                  }}
                 >
                   {c.admin ? "Make member" : "Make admin"}
                 </Button>
               )}
               {!c.isMe && admin && (
-                <Button size="sm" variant="ghost" onClick={() => setRemoving({ id: c.id, name: c.name })} title="Remove this browser and replace the account keys">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={rosterBusy}
+                  onClick={() => setRemoving({ id: c.id, name: c.name })}
+                  title="Remove this browser and replace the account keys"
+                  aria-label={`Remove ${c.name}`}
+                >
                   <Trash2 className="size-4" />
                 </Button>
               )}
@@ -292,6 +471,8 @@ export function Settings() {
           ))}
         </div>
       </Card>
+
+      {admin && upgradeNeeded && <UpgradeRecoveryCard busy={rosterBusy} setBusy={setRosterBusy} />}
 
       <NotificationsCard />
 
@@ -359,30 +540,7 @@ export function Settings() {
       </Card>
 
       {linking && <LinkBrowser onClose={() => setLinking(false)} />}
-      {removing && (
-        <Modal title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)}>
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">
-            That browser loses access straight away. The account keys are replaced too, so it can't read anything new even if it kept a copy of the old ones. Your other browsers
-            get the new keys automatically.
-          </p>
-          <div className="mt-6 flex justify-end gap-2">
-            <Button onClick={() => setRemoving(null)}>Cancel</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                const r = removing;
-                setRemoving(null);
-                void core.rosterEdit("revoke", r.id).then(
-                  () => toast(`${r.name} removed. Account keys replaced.`),
-                  (e) => toast(String(e), "error"),
-                );
-              }}
-            >
-              Remove browser
-            </Button>
-          </div>
-        </Modal>
-      )}
+      {removing && <RemoveBrowser target={removing} upgradeNeeded={upgradeNeeded} onClose={() => setRemoving(null)} setBusy={setRosterBusy} />}
       {forget && (
         <Modal title="Delete this browser's keys?" onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">Make sure another browser is linked or you have your recovery key. Otherwise you lose access.</p>
