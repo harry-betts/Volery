@@ -8,7 +8,7 @@
 import init, { Client, LinkRequest, decodeServerFrame, frameFetchBackup, recoverClient, selfTest } from "./pkg/volery_core_wasm.js";
 import type { Payload } from "../generated/Payload";
 import type { TaskSpec } from "../generated/TaskSpec";
-import type { RpcMethods, WorkerEvent } from "./types";
+import type { CoreEvent, RpcMethods, SessionMeta, WorkerEvent } from "./types";
 
 const ready = init();
 let client: Client | null = null;
@@ -91,6 +91,14 @@ let rid = 1;
 const pending = new Map<number, (r: Reply) => void>();
 let lastCursor = 0;
 let authed = false;
+/** Oldest `updated` time in the loaded session index (for paging further back). */
+let sessionsBefore: number | null = null;
+/** Sessions whose keys and latest records we've loaded. */
+const loaded = new Set<string>();
+const loading = new Map<string, Promise<void>>();
+/** RPC requests waiting for the device's reply. */
+const rpcWaiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+const PAGE = 200;
 let backoff = 1000;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let wantConnection = false;
@@ -161,7 +169,7 @@ function onFrame(bytes: Uint8Array) {
   const push = f.push;
   switch (push.t) {
     case "deliver":
-      deliver(push.cursor as number, push.env as Uint8Array);
+      deliver(push.cursor as number, (push.index as number | null) ?? null, push.env as Uint8Array);
       break;
     case "roster":
       try {
@@ -187,15 +195,72 @@ function onFrame(bytes: Uint8Array) {
   }
 }
 
-function deliver(cursor: number, env: Uint8Array) {
+function deliver(cursor: number, index: number | null, env: Uint8Array) {
   if (!client) return;
-  lastCursor = Math.max(lastCursor, cursor);
+  if (index === null) lastCursor = Math.max(lastCursor, cursor);
+  let ev: CoreEvent | null;
   try {
-    const ev = client.receive(env);
-    if (ev) emit({ type: "envelope", cursor, ev });
+    ev = client.receive(env, index ?? undefined) as CoreEvent | null;
   } catch (e) {
     emit({ type: "warning", message: `Rejected a message that failed verification: ${String(e)}` });
+    return;
   }
+  if (!ev) return;
+  switch (ev.kind) {
+    case "unknown_session":
+      // Activity in a session we haven't loaded (e.g. started by the orchestrator).
+      void loadHistory(ev.session!).catch(() => {});
+      return;
+    case "rpc_reply": {
+      if (ev.payload.type !== "rpc_reply") return;
+      const w = rpcWaiting.get(ev.payload.id);
+      if (!w) return;
+      rpcWaiting.delete(ev.payload.id);
+      clearTimeout(w.timer);
+      if (ev.payload.error) w.reject(new Error(ev.payload.error));
+      else w.resolve(ev.payload.result);
+      return;
+    }
+    case "keyring":
+      // Another browser rotated the account keys; we've been given the new ones.
+      void saveClient();
+      emit({ type: "roster", roster: client.rosterView() });
+      return;
+  }
+  emit({ type: "envelope", ev });
+}
+
+/** Fetches a page of a session's records (latest first page, or before `before`). */
+async function loadHistory(session: string, before?: number): Promise<void> {
+  const key = `${session}:${before ?? "latest"}`;
+  const running = loading.get(key);
+  if (running) return running;
+  const p = (async () => {
+    const r = await request((id) => Client.frameGetRecords(id, session, before ?? undefined, PAGE));
+    client!.learnKeys(session, r.keys as Uint8Array[]);
+    // The opening message (title, agent) even when it's not on this page.
+    for (const k of r.keys as Uint8Array[]) deliver(0, null, k);
+    const records = r.records as { index: number; env: Uint8Array }[];
+    for (const rec of records) deliver(0, rec.index, rec.env);
+    loaded.add(session);
+    emit({ type: "history", session, oldest: records.length ? records[0].index : 0, count: r.count as number });
+  })().finally(() => loading.delete(key));
+  loading.set(key, p);
+  return p;
+}
+
+/** Makes sure we hold a session's keys before sealing into it. */
+async function ensureSession(session: string) {
+  if (!loaded.has(session)) await loadHistory(session);
+}
+
+async function loadSessions(before: number | null) {
+  const r = await request((id) => Client.frameListSessions(id, before ?? undefined, 50));
+  const metas = (r.sessions as (SessionMeta & { open: Uint8Array })[]) ?? [];
+  // Decrypt each session's opening message (title, agent, task).
+  for (const m of metas) deliver(0, 0, m.open);
+  if (metas.length) sessionsBefore = metas[metas.length - 1].updated;
+  emit({ type: "sessions", metas: metas.map(({ open: _, ...m }) => m), more: metas.length === 50 });
 }
 
 async function refreshRoster() {
@@ -217,6 +282,15 @@ async function connect() {
     const p = await request((id) => Client.frameSimple(id, "presence"));
     emit({ type: "presence-all", online: p.online as string[] });
     emit({ type: "connection", state: "syncing" });
+    // Device state (status, running sessions, approvals) and our keyring, if rotated.
+    const slots = await request((id) => Client.frameSimple(id, "get_slots"));
+    for (const env of slots.slots as Uint8Array[]) deliver(0, null, env);
+    await loadSessions(null);
+    // Reload sessions we were looking at before a reconnect.
+    for (const sid of [...loaded]) {
+      loaded.delete(sid);
+      void loadHistory(sid).catch(() => {});
+    }
     await request((id) => Client.frameSync(id, lastCursor));
     emit({ type: "connection", state: "online" });
   } catch (e) {
@@ -356,6 +430,8 @@ const methods: RpcMethods = {
   },
 
   async rosterEdit(op, endpoint, name) {
+    const view = client!.rosterView() as { endpoints: { id: string; role: string }[] };
+    const isBrowser = op === "revoke" && view.endpoints.some((e) => e.id === endpoint && e.role === "client");
     try {
       await request((id) =>
         op === "rename" ? client!.frameRename(id, endpoint, name ?? "") : op === "revoke" ? client!.frameRevoke(id, endpoint) : client!.frameSetOrchestrator(id, endpoint),
@@ -365,7 +441,43 @@ const methods: RpcMethods = {
       throw e;
     }
     emit({ type: "roster", roster: client!.commitRoster() });
+    if (isBrowser) {
+      // The account keys were rotated: keep them, re-seal the recovery backup,
+      // and hand them to the remaining browsers (wrapped to each browser's own key).
+      await saveClient();
+      await request((id) => client!.frameUpdateBackup(id));
+      await send(client!.sealKeyringSlot());
+    }
     return { ok: true };
+  },
+
+  async moreSessions() {
+    await loadSessions(sessionsBefore);
+    return { ok: true };
+  },
+
+  async loadHistory(session, before) {
+    await loadHistory(session, before);
+    return { ok: true };
+  },
+
+  async deleteSession(session) {
+    await request((id) => Client.frameDeleteSession(id, session));
+    return { ok: true };
+  },
+
+  async rpc(device, method, params) {
+    const reqId = crypto.randomUUID();
+    const env = client!.sealRpc(device, reqId, method, params ?? null);
+    const result = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        rpcWaiting.delete(reqId);
+        reject(new Error("The device didn't answer (is it online?)"));
+      }, 20_000);
+      rpcWaiting.set(reqId, { resolve, reject, timer });
+    });
+    await send(env);
+    return result;
   },
 
   async openSession(p) {
@@ -383,11 +495,13 @@ const methods: RpcMethods = {
       origin: null,
       task: r.task,
     });
+    loaded.add(r.session);
     await send(r.envelope);
     return { session: r.session };
   },
 
   async sendInSession(session, payload) {
+    await ensureSession(session);
     const env = client!.sealInSession(session, payload);
     emitOwn(session, null, false, payload);
     await send(env);
@@ -417,14 +531,15 @@ const methods: RpcMethods = {
 };
 
 // Our own envelopes don't come back to this connection, so show them locally.
-// (After a reload they arrive through history sync and are verified like any other.)
+// (After a reload they arrive through history and are verified like any other.)
 function emitOwn(session: string, device: string | null, isOpen: boolean, payload: Payload) {
   emit({
     type: "envelope",
-    cursor: 0,
     ev: {
       kind: "session",
       session,
+      index: isOpen ? 0 : null,
+      slot: null,
       envelopeId: crypto.randomUUID(),
       from: client!.endpointId(),
       fromRole: "client",

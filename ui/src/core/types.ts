@@ -6,8 +6,9 @@ import type { TaskSpec } from "../generated/TaskSpec";
 
 export interface EndpointView {
   id: string;
-  role: "client" | "device";
+  role: "client" | "device" | "recovery";
   name: string;
+  admin: boolean;
   orchestratorHost: boolean;
   revoked: boolean;
   addedAt: number;
@@ -19,20 +20,37 @@ export interface RosterView {
   version: number;
   account: string;
   endpoints: EndpointView[];
+  /** This browser may add and remove devices and browsers. */
+  iAmAdmin: boolean;
+  /** False while another browser rotated the account keys and ours are pending. */
+  keysCurrent: boolean;
 }
 
 export interface CoreEvent {
-  kind: "session" | "direct";
+  /** Stored session envelopes are "session"; "live" are streaming updates (not stored). */
+  kind: "session" | "live" | "slot" | "direct" | "rpc_reply" | "keyring" | "unknown_session";
   session: string | null;
+  /** Server index of a stored session envelope (0 = its opening message). */
+  index: number | null;
+  slot: string | null;
   envelopeId: string;
   from: string;
-  fromRole: "client" | "device";
+  fromRole: "client" | "device" | "recovery";
   device: string | null;
   isOpen: boolean;
   mine: boolean;
   /** Sender's clock, Unix ms. */
   ts: number;
   payload: Payload;
+}
+
+/** One row of the server's session index. */
+export interface SessionMeta {
+  session: string;
+  device: string | null;
+  created: number;
+  updated: number;
+  count: number;
 }
 
 export interface EnrolPending {
@@ -51,7 +69,9 @@ export type WorkerEvent =
   | { type: "roster"; roster: RosterView }
   | { type: "presence"; endpoint: string; online: boolean }
   | { type: "presence-all"; online: string[] }
-  | { type: "envelope"; cursor: number; ev: CoreEvent }
+  | { type: "envelope"; ev: CoreEvent }
+  | { type: "sessions"; metas: SessionMeta[]; more: boolean }
+  | { type: "history"; session: string; oldest: number; count: number }
   | ({ type: "enrol-pending" } & EnrolPending)
   | { type: "linked"; accountId: string; endpointId: string; safetyCode: string }
   | { type: "removed" }
@@ -85,6 +105,26 @@ export interface OpenSessionArgs {
   task?: TaskSpec | null;
 }
 
+export interface DirEntry {
+  name: string;
+  dir: boolean;
+}
+export interface DirListing {
+  path: string;
+  parent: string | null;
+  git: boolean;
+  truncated: boolean;
+  entries: DirEntry[];
+}
+export interface GitStatus {
+  branch: string | null;
+  files: { status: string; path: string }[];
+}
+export interface GitDiff {
+  diff: string;
+  truncated: boolean;
+}
+
 export interface RpcMethods {
   start(server: string): Promise<StartResult>;
   createAccount(name: string, signupToken?: string): Promise<Me & { recoveryKit: string }>;
@@ -95,9 +135,16 @@ export interface RpcMethods {
   verifyEnrolment(p: EnrolPending): Promise<{ hostname: string; os: string; safetyCode: string }>;
   approveDevice(p: EnrolPending, name: string): Promise<{ ok: true }>;
   rosterEdit(op: "rename" | "revoke" | "orchestrator", endpoint: string, name?: string): Promise<{ ok: true }>;
+  /** Loads the next page of the session index (older than what's loaded). */
+  moreSessions(): Promise<{ ok: true }>;
+  /** Loads a session's latest records, or the page before `before`. */
+  loadHistory(session: string, before?: number): Promise<{ ok: true }>;
   openSession(p: OpenSessionArgs): Promise<{ session: string }>;
   sendInSession(session: string, payload: Payload): Promise<{ ok: true }>;
+  deleteSession(session: string): Promise<{ ok: true }>;
   sendPolicy(device: string, policy: DevicePolicy): Promise<{ ok: true }>;
+  /** Encrypted request to a device: `fs.list`, `git.status`, `git.diff`, `agents.list`. */
+  rpc(device: string, method: string, params?: unknown): Promise<unknown>;
   selfTest(): Promise<{ value: SelfTestResult; ms: number }>;
   forgetBrowser(): Promise<{ ok: true }>;
 }

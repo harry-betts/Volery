@@ -78,6 +78,10 @@ pub struct Client {
     sessions: HashMap<Id, Session>,
     join_codes: HashMap<String, JoinCode>,
     pending: Option<(Roster, SignedRoster)>,
+    /// Rotated keyring waiting for its roster (removing a browser) to be accepted.
+    pending_keyring: Option<Keyring>,
+    /// Recovery signer, set by `recoverClient` until this browser is in the roster.
+    recovery: Option<(Id, sig::SigningKey)>,
     /// Set right after account creation until the server confirms.
     genesis: Option<(Vec<u8>, Vec<u8>, SignedRoster)>,
     recovery_kit: Option<String>,
@@ -89,6 +93,7 @@ struct EndpointView {
     id: String,
     role: &'static str,
     name: String,
+    admin: bool,
     orchestrator_host: bool,
     revoked: bool,
     added_at: u64,
@@ -102,14 +107,22 @@ struct RosterView {
     version: u64,
     account: String,
     endpoints: Vec<EndpointView>,
+    /// This browser may change the roster (add/remove devices and browsers).
+    i_am_admin: bool,
+    /// False while another browser rotated the account keys and we haven't got them yet.
+    keys_current: bool,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Event {
-    /// "session" | "direct"
+    /// "session" | "live" | "slot" | "direct" | "rpc_reply" | "keyring" | "unknown_session"
     kind: &'static str,
     session: Option<String>,
+    /// Server-assigned index of a stored session envelope.
+    index: Option<u64>,
+    /// Slot name, for slots.
+    slot: Option<String>,
     envelope_id: String,
     from: String,
     from_role: &'static str,
@@ -138,6 +151,8 @@ impl Client {
             sessions: HashMap::new(),
             join_codes: HashMap::new(),
             pending: None,
+            pending_keyring: None,
+            recovery: None,
         })
     }
 
@@ -153,6 +168,8 @@ impl Client {
             sessions: HashMap::new(),
             join_codes: HashMap::new(),
             pending: None,
+            pending_keyring: None,
+            recovery: None,
             genesis: None,
             recovery_kit: None,
         })
@@ -217,6 +234,7 @@ impl Client {
             "get_roster" => Request::GetRoster,
             "create_enrol_token" => Request::CreateEnrolToken,
             "presence" => Request::Presence,
+            "get_slots" => Request::GetSlots,
             _ => return Err(JsError::new("unknown frame kind")),
         };
         Ok(frame(rid, msg))
@@ -225,6 +243,21 @@ impl Client {
     #[wasm_bindgen(js_name = frameSync)]
     pub fn frame_sync(rid: u32, after: f64) -> Vec<u8> {
         frame(rid, Request::Sync { after: after as u64 })
+    }
+
+    #[wasm_bindgen(js_name = frameListSessions)]
+    pub fn frame_list_sessions(rid: u32, before: Option<f64>, limit: u32) -> Vec<u8> {
+        frame(rid, Request::ListSessions { before: before.map(|b| b as u64), limit })
+    }
+
+    #[wasm_bindgen(js_name = frameGetRecords)]
+    pub fn frame_get_records(rid: u32, session: &str, before: Option<f64>, limit: u32) -> Result<Vec<u8>, JsError> {
+        Ok(frame(rid, Request::GetRecords { session: id(session)?, before: before.map(|b| b as u64), limit }))
+    }
+
+    #[wasm_bindgen(js_name = frameDeleteSession)]
+    pub fn frame_delete_session(rid: u32, session: &str) -> Result<Vec<u8>, JsError> {
+        Ok(frame(rid, Request::DeleteSession { session: id(session)? }))
     }
 
     #[wasm_bindgen(js_name = frameSend)]
@@ -238,7 +271,7 @@ impl Client {
     #[wasm_bindgen(js_name = applyChain)]
     pub fn apply_chain(&mut self, chain: Vec<js_sys::Uint8Array>) -> Result<JsValue, JsError> {
         let chain: Vec<SignedRoster> = chain.iter().map(|b| uncbor(&b.to_vec())).collect::<Result<_, _>>()?;
-        let r = SignedRoster::verify_chain(&chain, Some(&self.keyring.ark_fingerprint())).map_err(js)?;
+        let r = SignedRoster::verify_chain(&chain, Some(&self.keyring.fpr)).map_err(js)?;
         if r.account != self.keyring.account {
             return Err(JsError::new("roster belongs to a different account"));
         }
@@ -277,7 +310,9 @@ impl Client {
                 role: match e.role {
                     Role::Client => "client",
                     Role::Device => "device",
+                    Role::Recovery => "recovery",
                 },
+                admin: e.admin,
                 name: account::open_name(&self.keyring.ask, &r.account, &e.id, &e.name_ct).unwrap_or_else(|_| "(unnamed)".into()),
                 orchestrator_host: e.orchestrator_host,
                 revoked: e.revoked,
@@ -286,12 +321,22 @@ impl Client {
                 is_me: e.id == self.me.id,
             })
             .collect();
-        to_js(&RosterView { version: r.version, account: hex(&r.account), endpoints })
+        to_js(&RosterView {
+            version: r.version,
+            account: hex(&r.account),
+            endpoints,
+            i_am_admin: r.is_admin(&self.me.id),
+            keys_current: r.akk_pk == self.keyring.akk_pk.as_bytes().to_vec(),
+        })
     }
 
     fn propose(&mut self, rid: u32, edit: impl FnOnce(&mut Roster)) -> Result<Vec<u8>, JsError> {
         let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
-        let (r, s) = account::next_roster(&self.keyring, prev_s, prev, edit).map_err(js)?;
+        let (signer, key) = match &self.recovery {
+            Some((rid_, k)) => (*rid_, k),
+            None => (self.me.id, &self.me.sig),
+        };
+        let (r, s) = account::next_roster(signer, key, prev_s, prev, edit).map_err(js)?;
         self.pending = Some((r, s.clone()));
         Ok(frame(rid, Request::PublishRoster { roster: s }))
     }
@@ -303,12 +348,16 @@ impl Client {
             self.roster = Some(r);
             self.chain.push(s);
         }
+        if let Some(k) = self.pending_keyring.take() {
+            self.keyring = k;
+        }
         self.roster_view()
     }
 
     #[wasm_bindgen(js_name = discardRoster)]
     pub fn discard_roster(&mut self) {
         self.pending = None;
+        self.pending_keyring = None;
     }
 
     #[wasm_bindgen(js_name = frameRename)]
@@ -327,6 +376,16 @@ impl Client {
         let eid = id(endpoint)?;
         if eid == self.me.id {
             return Err(JsError::new("you can't remove the browser you're using"));
+        }
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        if prev.entry(&eid).map(|e| e.role) == Some(Role::Client) {
+            // Removing a browser rotates the account keys (ADR 0006): it keeps
+            // nothing that can read new history. Then call `frameUpdateBackup`
+            // and send `sealKeyringSlot` so the other browsers get the new keys.
+            let (r, s, kr) = account::remove_client(&self.me, &self.keyring, prev_s, prev, &eid).map_err(js)?;
+            self.pending = Some((r, s.clone()));
+            self.pending_keyring = Some(kr);
+            return Ok(frame(rid, Request::PublishRoster { roster: s }));
         }
         self.propose(rid, |r| {
             if let Some(e) = r.entries.iter_mut().find(|e| e.id == eid) {
@@ -352,7 +411,7 @@ impl Client {
     /// Builds the join code for an enrolment token (remembers the pairing secret).
     #[wasm_bindgen(js_name = makeJoinCode)]
     pub fn make_join_code(&mut self, server: &str, token: &str) -> Result<String, JsError> {
-        let code = JoinCode::new(server, token, self.keyring.ark_fingerprint()).map_err(js)?;
+        let code = JoinCode::new(server, token, self.keyring.fpr).map_err(js)?;
         let s = code.encode();
         self.join_codes.insert(token.to_owned(), code);
         Ok(s)
@@ -437,39 +496,117 @@ impl Client {
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         let dev = id(device)?;
         let p = Payload::PolicyUpdate { policy: serde_wasm_bindgen::from_value(policy)? };
-        let env = session::seal_direct(self.keyring.account, &self.me, Recipients::endpoint_and_clients(dev), Kind::Policy, &session::targets(roster, &[dev]).map_err(js)?, &p)
-            .map_err(js)?;
+        let name = format!("policy:{}", hex(&dev));
+        let env = session::seal_slot(self.keyring.account, &self.me, Recipients::endpoint_and_clients(dev), &name, &session::targets(roster, &[dev]).map_err(js)?, &p).map_err(js)?;
         Ok(env.to_cbor())
     }
 
-    /// Verifies and decrypts a delivered envelope. Returns an event object, or
-    /// `null` for duplicates. Throws if the envelope fails verification.
-    pub fn receive(&mut self, envelope: &[u8]) -> Result<JsValue, JsError> {
+    /// Seals an RPC request to `device` (`fs.list`, `git.status`, `git.diff`, `agents.list`).
+    #[wasm_bindgen(js_name = sealRpc)]
+    pub fn seal_rpc(&self, device: &str, request_id: &str, method: &str, params: JsValue) -> Result<Vec<u8>, JsError> {
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let dev = id(device)?;
+        let params: serde_json::Value = if params.is_null() || params.is_undefined() { serde_json::Value::Null } else { serde_wasm_bindgen::from_value(params)? };
+        let p = Payload::RpcRequest { id: request_id.into(), method: method.into(), params };
+        let to = Recipients { endpoints: vec![dev], clients: false };
+        let env = session::seal_direct(self.keyring.account, &self.me, to, Kind::Rpc, &session::endpoint_targets(roster, &[dev]).map_err(js)?, &p).map_err(js)?;
+        Ok(env.to_cbor())
+    }
+
+    /// After a key rotation: the re-sealed backup for the recovery kit.
+    #[wasm_bindgen(js_name = frameUpdateBackup)]
+    pub fn frame_update_backup(&self, rid: u32) -> Result<Vec<u8>, JsError> {
+        Ok(frame(rid, Request::UpdateBackup { backup_id: self.keyring.backup_id.clone(), backup: account::seal_backup(&self.keyring).map_err(js)? }))
+    }
+
+    /// After a key rotation: the new keyring for the other (remaining) browsers,
+    /// wrapped to each of their own keys — never to the old account key.
+    #[wasm_bindgen(js_name = sealKeyringSlot)]
+    pub fn seal_keyring_slot(&self) -> Result<Vec<u8>, JsError> {
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let others: Vec<Id> = roster.live(Role::Client).filter(|e| e.id != self.me.id).map(|e| e.id).collect();
+        let p = Payload::KeyringUpdate { keyring: ::hex::encode(self.keyring.export()) };
+        let to = Recipients { endpoints: others.clone(), clients: false };
+        let env = session::seal_slot(self.keyring.account, &self.me, to, "keyring", &session::endpoint_targets(roster, &others).map_err(js)?, &p).map_err(js)?;
+        Ok(env.to_cbor())
+    }
+
+    /// Prepares to page a session's history: learns its keys from the `Open`
+    /// and `Rekey` envelopes the server returned with the page.
+    #[wasm_bindgen(js_name = learnKeys)]
+    pub fn learn_keys(&mut self, session: &str, keys: Vec<js_sys::Uint8Array>) -> Result<(), JsError> {
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let sid = id(session)?;
+        let envs: Vec<Envelope> = keys.iter().map(|b| Envelope::from_cbor(&b.to_vec())).collect::<Result<_, _>>().map_err(js)?;
+        let unwrap = Unwrapper::Account(self.keyring.all_akks().collect());
+        let s = self.sessions.entry(sid).or_insert_with(|| {
+            let endpoints = envs.iter().find(|e| e.header.kind == Kind::Open).map(|e| e.header.to.endpoints.clone()).unwrap_or_default();
+            Session::empty(self.keyring.account, sid, Recipients { endpoints, clients: true })
+        });
+        s.learn_keys(&envs, &unwrap, roster);
+        Ok(())
+    }
+
+    /// Verifies and decrypts a delivered envelope (`index`: its session index,
+    /// if known). Returns an event object, or `null` for duplicates. Throws if
+    /// the envelope fails verification.
+    pub fn receive(&mut self, envelope: &[u8], index: Option<f64>) -> Result<JsValue, JsError> {
         let env = Envelope::from_cbor(envelope).map_err(js)?;
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         let from_role = match roster.entry(&env.header.from).map(|e| e.role) {
             Some(Role::Client) => "client",
             Some(Role::Device) => "device",
+            Some(Role::Recovery) => "recovery",
             None => return Err(JsError::new("sender is not in the roster (or was removed)")),
         };
         let unwrap = Unwrapper::Account(self.keyring.all_akks().collect());
         let h = &env.header;
         let mine = h.from == self.me.id;
-        let (kind, payload, is_open) = match h.session {
-            None => ("direct", session::open_direct(&env, &unwrap, roster).map_err(js)?.1, false),
+        let mut kind = match h.kind {
+            Kind::Live => "live",
+            Kind::Slot => "slot",
+            Kind::RpcReply => "rpc_reply",
+            Kind::Direct | Kind::Rpc => "direct",
+            Kind::Open | Kind::Record | Kind::Rekey => "session",
+        };
+        let (payload, is_open) = match h.session {
+            None if h.slot.as_deref() == Some("keyring") => {
+                // New account keys after another browser was removed: wrapped to us.
+                if !roster.is_admin(&h.from) {
+                    return Err(JsError::new("keyring update from a non-admin"));
+                }
+                let mine_unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
+                match session::open_direct(&env, &mine_unwrap, roster) {
+                    Ok((_, Payload::KeyringUpdate { keyring })) => {
+                        let kr = Keyring::import(&::hex::decode(&keyring).map_err(js)?).map_err(js)?;
+                        if kr.account != self.keyring.account || kr.akk_pk.as_bytes().to_vec() != roster.akk_pk {
+                            // An older rotation (or not ours): the roster names the current key.
+                            return Ok(JsValue::NULL);
+                        }
+                        self.keyring = kr;
+                        kind = "keyring";
+                        (Payload::KeyringUpdate { keyring: String::new() }, false)
+                    }
+                    // Not wrapped to us (we were added later, or it's stale).
+                    _ => return Ok(JsValue::NULL),
+                }
+            }
+            None => (session::open_direct(&env, &unwrap, roster).map_err(js)?.1, false),
             Some(sid) => {
                 if let Some(s) = self.sessions.get_mut(&sid) {
                     match s.receive(&env, &unwrap, roster).map_err(js)? {
-                        Received::New(p) => ("session", p, h.kind == Kind::Open),
+                        Received::New(p) => (p, h.kind == Kind::Open),
                         Received::Duplicate => return Ok(JsValue::NULL),
                     }
                 } else if h.kind == Kind::Open {
-                    let recipients = Recipients { endpoints: h.to.endpoints.clone(), clients: true, ephemeral: false };
+                    let recipients = Recipients { endpoints: h.to.endpoints.clone(), clients: true };
                     let (s, p) = Session::join(&env, &unwrap, roster, recipients).map_err(js)?;
                     self.sessions.insert(sid, s);
-                    ("session", p, true)
+                    (p, true)
                 } else {
-                    return Err(JsError::new("message for a session whose start we never saw"));
+                    // A session we haven't loaded yet: the UI fetches it.
+                    kind = "unknown_session";
+                    (Payload::Cancel, false)
                 }
             }
         };
@@ -477,6 +614,8 @@ impl Client {
         to_js(&Event {
             kind,
             session: h.session.map(|s| hex(&s)),
+            index: index.map(|i| i as u64),
+            slot: h.slot.clone(),
             envelope_id: hex(&h.id),
             from: hex(&h.from),
             from_role,
@@ -498,6 +637,7 @@ impl Client {
 
     /// Verifies the new browser's offer and proposes a roster including it.
     #[wasm_bindgen(js_name = frameApproveLink)]
+    #[allow(clippy::too_many_arguments)]
     pub fn frame_approve_link(&mut self, rid: u32, code: &str, endpoint: &str, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], name: &str) -> Result<Vec<u8>, JsError> {
         let c = LinkCode::decode(code).map_err(js)?;
         let eid = id(endpoint)?;
@@ -561,6 +701,8 @@ impl LinkRequest {
             sessions: HashMap::new(),
             join_codes: HashMap::new(),
             pending: None,
+            pending_keyring: None,
+            recovery: None,
             genesis: None,
             recovery_kit: None,
         })
@@ -577,7 +719,7 @@ pub fn frame_fetch_backup(rid: u32, kit: &str) -> Result<Vec<u8>, JsError> {
 /// Then: `frameGetRosterFor` → `applyChain` → `frameAddSelf` → `commitRoster`.
 #[wasm_bindgen(js_name = recoverClient)]
 pub fn recover_client(kit: &str, backup: &[u8]) -> Result<Client, JsError> {
-    let keyring = account::open_backup(kit, backup).map_err(js)?;
+    let (keyring, rec_id, rec_key) = account::open_backup(kit, backup).map_err(js)?;
     Ok(Client {
         keyring,
         me: Identity::generate().map_err(js)?,
@@ -586,6 +728,8 @@ pub fn recover_client(kit: &str, backup: &[u8]) -> Result<Client, JsError> {
         sessions: HashMap::new(),
         join_codes: HashMap::new(),
         pending: None,
+        pending_keyring: None,
+        recovery: Some((rec_id, rec_key)),
         genesis: None,
         recovery_kit: None,
     })
@@ -602,9 +746,10 @@ impl Client {
     #[wasm_bindgen(js_name = frameAddSelf)]
     pub fn frame_add_self(&mut self, rid: u32, name: &str) -> Result<Vec<u8>, JsError> {
         let entry = account::entry_for(&self.keyring, Role::Client, self.me.id, self.me.sig_pk(), self.me.kem_pk_bytes(), name).map_err(js)?;
-        let f = self.propose(rid, |r| r.entries.push(entry))?;
+        // Signed by the recovery key from the kit; afterwards this browser is an admin.
+        self.propose(rid, |r| r.entries.push(entry))?;
+        self.recovery = None;
         let Some((_, s)) = &self.pending else { return Err(JsError::new("no roster")) };
-        let _ = f;
         Ok(frame(rid, Request::PublishRosterFor { account: self.keyring.account, roster: s.clone() }))
     }
 }

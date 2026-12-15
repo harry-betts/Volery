@@ -13,7 +13,7 @@ export function TaskList() {
   const tasks = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.task)
-      .sort((a, b) => b.order - a.order),
+      .sort((a, b) => b.created - a.created),
   );
   return (
     <div className="mx-auto max-w-3xl px-8 py-8">
@@ -178,7 +178,7 @@ export function TaskView() {
   const childIds = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.origin?.orchestrator_session === sid)
-      .sort((a, b) => a.order - b.order)
+      .sort((a, b) => a.created - b.created)
       .map((x) => x.id),
   );
   const children = useStore((s) => childIds.map((id) => s.sessions[id]));

@@ -22,11 +22,10 @@ js-sys.workspace = true
 
 [features]
 # Builds known-answer tests into the module (used by scripts/wasm-kat.mjs, never shipped).
-kat = ["dep:serde_json", "dep:libcrux-ml-dsa"]
+kat = ["dep:libcrux-ml-dsa"]
 
 [dependencies.serde_json]
 workspace = true
-optional = true
 
 [dependencies.libcrux-ml-dsa]
 workspace = true

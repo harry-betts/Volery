@@ -1,6 +1,11 @@
 // UI state: everything the app shows, built from verified core events.
 // A tiny external store (useSyncExternalStore) with rAF-batched notifications
-// so history sync doesn't re-render per message.
+// so loading history doesn't re-render per message.
+//
+// Sessions are built from durable **records** (ordered by their server index)
+// plus a **live** overlay of streaming updates for the turn in progress, which
+// is dropped piece by piece as the matching records arrive (ADR 0006).
+// Device status, running sessions and pending approvals come from **slots**.
 
 import { useRef, useSyncExternalStore } from "react";
 import { type ConnectionState, type CoreEvent, type EnrolPending, type Me, type RosterView, onCoreEvent } from "../core";
@@ -8,6 +13,7 @@ import type { AgentInfo } from "../generated/AgentInfo";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { Load } from "../generated/Load";
 import type { Payload } from "../generated/Payload";
+import type { PendingApproval } from "../generated/PendingApproval";
 import type { TaskOrigin } from "../generated/TaskOrigin";
 import type { TaskSpec } from "../generated/TaskSpec";
 
@@ -21,21 +27,13 @@ export interface DeviceInfo {
   at: number;
 }
 
+type Diff = { path: string; oldText: string | null; newText: string };
+
 export type Item =
   | { kind: "user"; id: string; text: string; author: string; mine: boolean; at: number }
   | { kind: "agent"; id: string; text: string; done: boolean; at: number }
   | { kind: "thought"; id: string; text: string }
-  | {
-      kind: "tool";
-      id: string;
-      toolCallId: string;
-      title: string;
-      toolKind: string;
-      status: string;
-      input: unknown;
-      output: string;
-      diffs: { path: string; oldText: string | null; newText: string }[];
-    }
+  | { kind: "tool"; id: string; toolCallId: string; title: string; toolKind: string; status: string; input: unknown; output: string; diffs: Diff[] }
   | { kind: "plan"; id: string; entries: { content: string; status: string }[] }
   | {
       kind: "permission";
@@ -50,19 +48,37 @@ export type Item =
     }
   | { kind: "note"; id: string; text: string; tone: "muted" | "error" };
 
+/** An item with its position in the session (record index; own unsent messages get fractions). */
+type Placed = { idx: number; item: Item };
+
 export interface SessionState {
   id: string;
   device: string;
   agent: string;
   title: string;
   cwd: string;
-  order: number;
   status: "working" | "idle" | "ended";
+  /** Records, in order. */
   items: Item[];
+  /** Streaming overlay for the turn in progress. */
+  live: Item[];
+  placed: Placed[];
   task: TaskSpec | null;
   origin: TaskOrigin | null;
   openedBy: "me" | "client" | "orchestrator";
+  /** When it was opened (sender's clock, ms). */
+  created: number;
   lastActivity: number;
+  /** Records stored on the server. */
+  count: number;
+  /** Lowest record index loaded, or null before the first page. */
+  oldest: number | null;
+  /** A page of history was fetched (or we opened it here and saw it all). */
+  loaded: boolean;
+  /** Status from the session's own records (the device's live list overrides it). */
+  recordStatus: "working" | "idle" | "ended";
+  /** Resolutions seen before their request (paging can split them). */
+  resolutions: Record<string, { allowed: boolean; reason?: string }>;
 }
 
 export interface State {
@@ -74,7 +90,12 @@ export interface State {
   roster: RosterView | null;
   online: Set<string>;
   info: Record<string, DeviceInfo>;
+  /** Per device: its running sessions and their state ("working" | "idle" | "waiting"). */
+  deviceLive: Record<string, Record<string, string>>;
+  /** Per device: permission questions waiting for a person. */
+  approvals: Record<string, PendingApproval[]>;
   sessions: Record<string, SessionState>;
+  moreSessions: boolean;
   enrolPending: EnrolPending[];
   toasts: { id: number; text: string; tone: "info" | "error" }[];
   removed: boolean;
@@ -90,7 +111,10 @@ let state: State = {
   roster: null,
   online: new Set(),
   info: {},
+  deviceLive: {},
+  approvals: {},
   sessions: {},
+  moreSessions: false,
   enrolPending: [],
   toasts: [],
   removed: false,
@@ -169,18 +193,29 @@ export function liveDevices(s: State) {
   return (s.roster?.endpoints ?? []).filter((e) => e.role === "device" && !e.revoked);
 }
 
-export function pendingApprovals(s: State) {
-  const out: { session: SessionState; item: Extract<Item, { kind: "permission" }> }[] = [];
-  for (const sess of Object.values(s.sessions)) {
-    if (sess.status === "ended") continue;
-    for (const it of sess.items) if (it.kind === "permission" && it.state === "pending") out.push({ session: sess, item: it });
+export type Approval = { session: Pick<SessionState, "id" | "device" | "title">; item: Extract<Item, { kind: "permission" }> };
+
+/** Everything waiting for a decision, from the devices' approval slots (so it
+ * works without loading each session's history). */
+export function pendingApprovals(s: State): Approval[] {
+  const out: Approval[] = [];
+  for (const [device, list] of Object.entries(s.approvals)) {
+    for (const a of list) {
+      const sess = s.sessions[a.session];
+      // Prefer the session's own item: it updates the moment we answer.
+      const own = sess?.items.find((i): i is Extract<Item, { kind: "permission" }> => i.kind === "permission" && i.requestId === a.request_id);
+      if (own && own.state !== "pending") continue;
+      out.push({
+        session: { id: a.session, device, title: sess?.title ?? "" },
+        item: own ?? { kind: "permission", id: `${a.session}:${a.request_id}`, requestId: a.request_id, tool: a.tool, summary: a.summary, risk: a.risk, orchestrated: a.orchestrated, state: "pending" },
+      });
+    }
   }
   return out;
 }
 
 // ------------------------------------------------------------ reducer --
 
-let order = 0;
 let itemSeq = 0;
 const nid = () => `i${itemSeq++}`;
 
@@ -189,9 +224,9 @@ function textOf(content: unknown): string {
   return c?.type === "text" && typeof c.text === "string" ? c.text : "";
 }
 
-function toolOutput(content: unknown): { text: string; diffs: Extract<Item, { kind: "tool" }>["diffs"] } {
+function toolOutput(content: unknown): { text: string; diffs: Diff[] } {
   let text = "";
-  const diffs: Extract<Item, { kind: "tool" }>["diffs"] = [];
+  const diffs: Diff[] = [];
   for (const c of (Array.isArray(content) ? content : []) as Record<string, unknown>[]) {
     if (c.type === "content") text += (text ? "\n" : "") + textOf(c.content);
     else if (c.type === "diff") diffs.push({ path: String(c.path ?? ""), oldText: (c.oldText as string) ?? null, newText: String(c.newText ?? "") });
@@ -200,12 +235,13 @@ function toolOutput(content: unknown): { text: string; diffs: Extract<Item, { ki
   return { text, diffs };
 }
 
-function applyUpdate(items: Item[], u: Record<string, unknown>, at: number) {
+/** Applies one streaming ACP update to the live overlay. */
+function applyLive(items: Item[], u: Record<string, unknown>, at: number) {
   const last = items[items.length - 1];
   switch (u.sessionUpdate) {
     case "agent_message_chunk": {
       const t = textOf(u.content);
-      if (last?.kind === "agent" && !last.done) items[items.length - 1] = { ...last, text: last.text + t };
+      if (last?.kind === "agent") items[items.length - 1] = { ...last, text: last.text + t };
       else items.push({ kind: "agent", id: nid(), text: t, done: false, at });
       break;
     }
@@ -216,7 +252,6 @@ function applyUpdate(items: Item[], u: Record<string, unknown>, at: number) {
       break;
     }
     case "tool_call": {
-      closeAgent(items);
       const { text, diffs } = toolOutput(u.content);
       items.push({
         kind: "tool",
@@ -249,76 +284,122 @@ function applyUpdate(items: Item[], u: Record<string, unknown>, at: number) {
       }
       break;
     }
-    case "plan":
-      items.push({ kind: "plan", id: nid(), entries: ((u.entries as { content: string; status: string }[]) ?? []).map((e) => ({ content: e.content, status: e.status })) });
+    case "plan": {
+      const entries = ((u.entries as { content: string; status: string }[]) ?? []).map((e) => ({ content: e.content, status: e.status }));
+      const i = items.findIndex((x) => x.kind === "plan");
+      if (i >= 0) items[i] = { kind: "plan", id: items[i].id, entries };
+      else items.push({ kind: "plan", id: nid(), entries });
       break;
+    }
     default:
       break;
   }
 }
 
-function closeAgent(items: Item[]) {
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if (it.kind === "agent" && !it.done) items[i] = { ...it, done: true };
+/** Places `item` at record position `idx`, keeping the list ordered. */
+function place(sess: SessionState, idx: number, item: Item) {
+  const p = sess.placed;
+  let i = p.length;
+  while (i > 0 && p[i - 1].idx > idx) i--;
+  p.splice(i, 0, { idx, item });
+}
+
+function findPermission(sess: SessionState, requestId: string): number {
+  for (let i = sess.placed.length - 1; i >= 0; i--) {
+    const it = sess.placed[i].item;
+    if (it.kind === "permission" && it.requestId === requestId) return i;
+  }
+  return -1;
+}
+
+const LIVE_STATUS: Record<string, SessionState["status"]> = { working: "working", waiting: "working", idle: "idle" };
+
+/** The device's own list of running sessions is the truth about what's alive. */
+function withStatus(s: State, sess: SessionState): SessionState {
+  let status = sess.recordStatus;
+  const live = s.deviceLive[sess.device];
+  if (status !== "ended" && live) {
+    const st = live[sess.id];
+    if (st) status = LIVE_STATUS[st] ?? "working";
+    // Not running on the device (and not just opened): it's over.
+    else if (Date.now() - sess.lastActivity > 30_000) status = "ended";
+  }
+  return status === sess.status ? sess : { ...sess, status };
+}
+
+function newSession(id: string, ev: CoreEvent): SessionState {
+  return {
+    id,
+    device: ev.device ?? "",
+    agent: "",
+    title: "",
+    cwd: "",
+    status: "idle",
+    items: [],
+    live: [],
+    placed: [],
+    task: null,
+    origin: null,
+    openedBy: ev.mine ? "me" : ev.fromRole === "device" ? "orchestrator" : "client",
+    created: ev.ts || Date.now(),
+    lastActivity: ev.ts || Date.now(),
+    count: 0,
+    oldest: null,
+    loaded: ev.mine && ev.isOpen,
+    recordStatus: ev.mine && ev.isOpen ? "working" : "idle",
+    resolutions: {},
+  };
+}
+
+function onSlot(ev: CoreEvent) {
+  const p = ev.payload as Payload;
+  if (ev.fromRole !== "device") return;
+  const dev = ev.from;
+  if (p.type === "device_info") {
+    setState((s) => ({ info: { ...s.info, [dev]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load, policy: p.policy, at: ev.ts } } }));
+  } else if (p.type === "live_sessions") {
+    setState((s) => {
+      const deviceLive = { ...s.deviceLive, [dev]: Object.fromEntries(p.sessions.map((x) => [x.id, x.state])) };
+      const next = { ...s, deviceLive };
+      const sessions = { ...s.sessions };
+      for (const x of Object.values(sessions)) if (x.device === dev) sessions[x.id] = withStatus(next, x);
+      return { deviceLive, sessions };
+    });
+  } else if (p.type === "pending_approvals") {
+    setState((s) => ({ approvals: { ...s.approvals, [dev]: p.approvals } }));
   }
 }
 
-function onEnvelope(ev: CoreEvent) {
+function onSessionEnvelope(ev: CoreEvent) {
   const p = ev.payload as Payload;
-  if (ev.kind === "direct") {
-    if (p.type === "device_info" && ev.fromRole === "device") {
-      setState((s) => {
-        const prev = s.info[ev.from];
-        // History replays older infos; keep the newest. Stored infos carry no load figures.
-        if (prev && prev.at > ev.ts) return {};
-        return { info: { ...s.info, [ev.from]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load ?? prev?.load ?? null, policy: p.policy, at: ev.ts } } };
-      });
-    }
-    if (p.type === "sessions_ended" && ev.fromRole === "device") {
-      setState((s) => {
-        const sessions = { ...s.sessions };
-        for (const id of p.sessions) {
-          const x = sessions[id];
-          if (x && x.status !== "ended") {
-            sessions[id] = {
-              ...x,
-              status: "ended",
-              items: [
-                ...x.items.map((it) => (it.kind === "permission" && it.state === "pending" ? { ...it, state: "denied" as const, reason: "the device restarted" } : it)),
-                { kind: "note" as const, id: nid(), text: `Session ended: ${p.reason}.`, tone: "muted" as const },
-              ],
-            };
-          }
-        }
-        return { sessions };
-      });
-    }
-    return;
-  }
   const sid = ev.session!;
   setState((s) => {
     const prev = s.sessions[sid];
     if (!prev && !ev.isOpen) return {};
     const at = ev.ts || Date.now();
-    const sess: SessionState = prev
-      ? { ...prev, items: [...prev.items], lastActivity: Math.max(prev.lastActivity, at) }
-      : {
-          id: sid,
-          device: ev.device ?? "",
-          agent: "",
-          title: "",
-          cwd: "",
-          order: order++,
-          status: "working",
-          items: [],
-          task: null,
-          origin: null,
-          openedBy: ev.mine ? "me" : ev.fromRole === "device" ? "orchestrator" : "client",
-          lastActivity: at,
-        };
+    const sess: SessionState = prev ? { ...prev, placed: [...prev.placed], live: [...prev.live], resolutions: { ...prev.resolutions } } : newSession(sid, ev);
+    sess.lastActivity = Math.max(sess.lastActivity, at);
+    if (!sess.device && ev.device) sess.device = ev.device;
+
+    if (ev.kind === "live") {
+      if (p.type === "agent_update") for (const u of p.updates) applyLive(sess.live, u as Record<string, unknown>, at);
+      if (sess.recordStatus !== "ended") sess.recordStatus = "working";
+      sess.items = sess.placed.map((x) => x.item);
+      return { sessions: { ...s.sessions, [sid]: withStatus(s, sess) } };
+    }
+
+    const maxIdx = sess.placed.length ? sess.placed[sess.placed.length - 1].idx : -1;
+    // Our own messages aren't echoed back: place them right after what we have.
+    const idx = ev.index ?? (ev.isOpen ? 0 : Math.floor(maxIdx) + 0.5);
+    const isNew = idx > maxIdx;
+    if (ev.index !== null) {
+      sess.count = Math.max(sess.count, ev.index + 1);
+      sess.oldest = sess.oldest === null ? ev.index : Math.min(sess.oldest, ev.index);
+    }
     const author = ev.mine ? "You" : ev.fromRole === "device" ? "Orchestrator" : endpointName(s, ev.from);
-    const items = sess.items;
+    const dropLive = (pred: (i: Item) => boolean) => {
+      if (isNew) sess.live = sess.live.filter((i) => !pred(i));
+    };
     switch (p.type) {
       case "session_open":
         sess.agent = p.agent;
@@ -326,21 +407,41 @@ function onEnvelope(ev: CoreEvent) {
         sess.title = p.title || p.prompt.split("\n")[0].slice(0, 80);
         sess.task = p.task;
         sess.origin = p.origin;
-        items.push({ kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at });
+        place(sess, idx, { kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at });
         break;
       case "prompt":
-        closeAgent(items);
-        items.push({ kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at });
-        sess.status = "working";
+        place(sess, idx, { kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at });
+        if (isNew) sess.recordStatus = "working";
         break;
-      case "agent_update":
-        // Agents also send housekeeping updates between turns, so this doesn't
-        // change status: only prompts start a turn and turn_end finishes it.
-        for (const u of p.updates) applyUpdate(items, u as Record<string, unknown>, at);
+      case "agent_message":
+        place(sess, idx, { kind: "agent", id: nid(), text: p.text, done: true, at });
+        dropLive((i) => i.kind === "agent");
         break;
-      case "permission_request":
-        closeAgent(items);
-        items.push({
+      case "thought":
+        place(sess, idx, { kind: "thought", id: nid(), text: p.text });
+        dropLive((i) => i.kind === "thought");
+        break;
+      case "tool_call":
+        place(sess, idx, {
+          kind: "tool",
+          id: nid(),
+          toolCallId: p.tool_call_id,
+          title: p.title,
+          toolKind: p.kind,
+          status: p.status,
+          input: p.input,
+          output: p.output,
+          diffs: p.diffs.map((d) => ({ path: d.path, oldText: d.old_text, newText: d.new_text })),
+        });
+        dropLive((i) => i.kind === "tool" && i.toolCallId === p.tool_call_id);
+        break;
+      case "plan":
+        place(sess, idx, { kind: "plan", id: nid(), entries: p.entries });
+        dropLive((i) => i.kind === "plan");
+        break;
+      case "permission_request": {
+        const early = sess.resolutions[p.request_id];
+        place(sess, idx, {
           kind: "permission",
           id: nid(),
           requestId: p.request_id,
@@ -348,46 +449,56 @@ function onEnvelope(ev: CoreEvent) {
           summary: p.summary,
           risk: p.risk,
           orchestrated: p.orchestrated,
-          state: "pending",
+          state: early ? (early.allowed ? "allowed" : "denied") : "pending",
+          reason: early?.reason,
         });
+        dropLive((i) => i.kind === "agent");
         break;
+      }
       case "permission_resolved":
       case "permission_response": {
-        for (let i = items.length - 1; i >= 0; i--) {
-          const it = items[i];
-          if (it.kind === "permission" && it.requestId === p.request_id) {
-            const allowed = p.decision === "allow";
-            items[i] = { ...it, state: allowed ? "allowed" : "denied", reason: p.type === "permission_resolved" ? p.reason : it.reason };
-            break;
-          }
-        }
+        const allowed = p.decision === "allow";
+        const reason = p.type === "permission_resolved" ? p.reason : undefined;
+        const i = findPermission(sess, p.request_id);
+        if (i >= 0) {
+          const it = sess.placed[i].item as Extract<Item, { kind: "permission" }>;
+          sess.placed[i] = { idx: sess.placed[i].idx, item: { ...it, state: allowed ? "allowed" : "denied", reason: reason ?? it.reason } };
+        } else sess.resolutions[p.request_id] = { allowed, reason };
         break;
       }
       case "turn_end":
-        closeAgent(items);
-        if (p.stop_reason === "cancelled") items.push({ kind: "note", id: nid(), text: "Stopped.", tone: "muted" });
-        else if (p.stop_reason !== "end_turn") items.push({ kind: "note", id: nid(), text: `Turn ended: ${p.stop_reason.replace(/_/g, " ")}`, tone: "muted" });
-        if (sess.status !== "ended") sess.status = "idle";
+        if (p.stop_reason === "cancelled") place(sess, idx, { kind: "note", id: nid(), text: "Stopped.", tone: "muted" });
+        else if (p.stop_reason !== "end_turn") place(sess, idx, { kind: "note", id: nid(), text: `Turn ended: ${p.stop_reason.replace(/_/g, " ")}`, tone: "muted" });
+        if (isNew) {
+          sess.live = [];
+          if (sess.recordStatus !== "ended") sess.recordStatus = "idle";
+        }
         break;
       case "cancel":
-        if (!ev.mine) items.push({ kind: "note", id: nid(), text: `${author} asked the agent to stop.`, tone: "muted" });
+        if (!ev.mine) place(sess, idx, { kind: "note", id: nid(), text: `${author} asked the agent to stop.`, tone: "muted" });
         break;
       case "session_close":
-        items.push({ kind: "note", id: nid(), text: `${author} closed this chat.`, tone: "muted" });
+        place(sess, idx, { kind: "note", id: nid(), text: `${author} closed this chat.`, tone: "muted" });
         break;
       case "session_end":
-        closeAgent(items);
-        sess.status = "ended";
-        items.push({ kind: "note", id: nid(), text: p.summary && p.summary !== "closed" ? `Session ended: ${p.summary}` : "Session ended.", tone: "muted" });
+        place(sess, idx, { kind: "note", id: nid(), text: p.summary && p.summary !== "closed" ? `Session ended: ${p.summary}` : "Session ended.", tone: "muted" });
+        sess.recordStatus = "ended";
+        sess.live = [];
         break;
       case "error":
-        items.push({ kind: "note", id: nid(), text: p.message, tone: "error" });
+        place(sess, idx, { kind: "note", id: nid(), text: p.message, tone: "error" });
         break;
       default:
         break;
     }
-    return { sessions: { ...s.sessions, [sid]: sess } };
+    sess.items = sess.placed.map((x) => x.item);
+    return { sessions: { ...s.sessions, [sid]: withStatus(s, sess) } };
   });
+}
+
+function onEnvelope(ev: CoreEvent) {
+  if (ev.kind === "slot") onSlot(ev);
+  else if (ev.kind === "session" || ev.kind === "live") onSessionEnvelope(ev);
 }
 
 onCoreEvent((e) => {
@@ -396,7 +507,7 @@ onCoreEvent((e) => {
       setState({ connection: e.state, connectionError: e.error });
       break;
     case "roster":
-      setState({ roster: e.roster });
+      setState((s) => ({ roster: e.roster, removed: s.removed || e.roster.endpoints.some((x) => x.isMe && x.revoked) }));
       break;
     case "presence":
       setState((s) => {
@@ -411,6 +522,23 @@ onCoreEvent((e) => {
       break;
     case "envelope":
       onEnvelope(e.ev);
+      break;
+    case "sessions":
+      setState((s) => {
+        const sessions = { ...s.sessions };
+        for (const m of e.metas) {
+          const x = sessions[m.session];
+          if (x) sessions[m.session] = withStatus(s, { ...x, count: Math.max(x.count, m.count), lastActivity: Math.max(x.lastActivity, m.updated) });
+        }
+        return { sessions, moreSessions: e.more };
+      });
+      break;
+    case "history":
+      setState((s) => {
+        const x = s.sessions[e.session];
+        if (!x) return {};
+        return { sessions: { ...s.sessions, [e.session]: withStatus(s, { ...x, loaded: true, count: Math.max(x.count, e.count), oldest: Math.min(x.oldest ?? e.oldest, e.oldest) }) } };
+      });
       break;
     case "enrol-pending":
       setState((s) => ({ enrolPending: [...s.enrolPending.filter((p) => p.token !== e.token), e] }));

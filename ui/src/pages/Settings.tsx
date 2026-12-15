@@ -74,9 +74,12 @@ export function Settings() {
   const me = useStore((s) => s.me);
   const clients = useStore((s) => (s.roster?.endpoints ?? []).filter((e) => e.role === "client" && !e.revoked));
   const version = useStore((s) => s.roster?.version);
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const keysCurrent = useStore((s) => s.roster?.keysCurrent ?? true);
   const [test, setTest] = useState<{ value: SelfTestResult; ms: number } | null>(null);
   const [linking, setLinking] = useState(false);
   const [forget, setForget] = useState(false);
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
 
   const run = () => {
     setTest(null);
@@ -90,7 +93,12 @@ export function Settings() {
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-8 py-8">
       <PageHeader title="Settings" />
 
-      <Card title="Browsers" icon={Monitor} action={<Button size="sm" onClick={() => setLinking(true)}><Link2 className="size-4" /> Link a browser</Button>}>
+      <Card title="Browsers" icon={Monitor} action={admin && <Button size="sm" onClick={() => setLinking(true)}><Link2 className="size-4" /> Link a browser</Button>}>
+        {!keysCurrent && (
+          <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] text-fg-soft">
+            Another browser replaced the account keys after removing a browser. This browser will receive the new keys the next time that browser is online.
+          </p>
+        )}
         <div className="divide-y divide-border">
           {clients.map((c) => (
             <div key={c.id} className="flex items-center gap-3 py-2.5">
@@ -100,14 +108,15 @@ export function Settings() {
                 </div>
                 <div className="text-[12.5px] text-muted">
                   Safety code <code>{c.safetyCode}</code>
+                  {!c.admin && " · can't change the account"}
                 </div>
               </div>
-              {!c.isMe && (
+              {!c.isMe && admin && (
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => void core.rosterEdit("revoke", c.id).then(() => toast(`${c.name} removed.`), (e) => toast(String(e), "error"))}
-                  title="Remove this browser"
+                  onClick={() => setRemoving({ id: c.id, name: c.name })}
+                  title="Remove this browser and replace the account keys"
                 >
                   <Trash2 className="size-4" />
                 </Button>
@@ -162,6 +171,26 @@ export function Settings() {
       </Card>
 
       {linking && <LinkBrowser onClose={() => setLinking(false)} />}
+      {removing && (
+        <Modal title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            That browser loses access straight away. The account keys are replaced too, so it can't read anything new even if it kept a copy of the old ones. Your other browsers get the new keys automatically.
+          </p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button onClick={() => setRemoving(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const r = removing;
+                setRemoving(null);
+                void core.rosterEdit("revoke", r.id).then(() => toast(`${r.name} removed. Account keys replaced.`), (e) => toast(String(e), "error"));
+              }}
+            >
+              Remove browser
+            </Button>
+          </div>
+        </Modal>
+      )}
       {forget && (
         <Modal title="Delete this browser's keys?" onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">Make sure another browser is linked or you have your recovery key. Otherwise you lose access.</p>

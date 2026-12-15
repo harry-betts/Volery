@@ -85,7 +85,7 @@ pub fn create_account(client_name: &str) -> Result<NewAccount> {
     let account = crate::new_id()?;
     let rs = Zeroizing::new(rng::random_array::<32>()?);
     let rk = recovery_keys(&rs)?;
-    let keyring = Keyring::generate(account, rk.backup_key, rk.backup_id.clone())?;
+    let mut keyring = Keyring::generate(account, rk.backup_key, rk.backup_id.clone())?;
     let identity = Identity::generate()?;
     let mut recovery = entry_for(&keyring, Role::Recovery, rk.id, rk.sig.verifying_key().as_bytes().to_vec(), vec![], "Recovery key")?;
     recovery.admin = false;
@@ -98,6 +98,7 @@ pub fn create_account(client_name: &str) -> Result<NewAccount> {
     };
     let signed = roster.sign(identity.id, &identity.sig)?;
     signed.verify_genesis(None)?;
+    keyring.fpr = signed.digest();
     let backup = seal_backup(&keyring)?;
     Ok(NewAccount { backup_id: keyring.backup_id.clone(), keyring, identity, roster, signed, backup, recovery_kit: Zeroizing::new(encode_kit(&rs)) })
 }

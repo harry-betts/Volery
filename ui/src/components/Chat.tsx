@@ -179,7 +179,7 @@ function Plan({ it }: { it: Extract<Item, { kind: "plan" }> }) {
   );
 }
 
-export function PermissionCard({ it, session, compact }: { it: Extract<Item, { kind: "permission" }>; session: SessionState; compact?: boolean }) {
+export function PermissionCard({ it, session, compact }: { it: Extract<Item, { kind: "permission" }>; session: Pick<SessionState, "id">; compact?: boolean }) {
   const [busy, setBusy] = useState(false);
   const riskTone = { low: "text-ok", medium: "text-warn", high: "text-danger" }[it.risk];
 
@@ -243,11 +243,37 @@ function isQuietResolution(it: Item) {
   return it.kind === "permission" && it.state === "allowed" && !!it.reason && /^allowed (by device policy|for this session)/.test(it.reason);
 }
 
+function LoadEarlier({ session }: { session: SessionState }) {
+  const [busy, setBusy] = useState(false);
+  if (session.oldest === null || session.oldest <= 0) return null;
+  return (
+    <div className="flex justify-center">
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          void core
+            .loadHistory(session.id, session.oldest!)
+            .catch((e) => toast(String(e instanceof Error ? e.message : e), "error"))
+            .finally(() => setBusy(false));
+        }}
+      >
+        {busy ? "Loading…" : `Show earlier messages (${session.oldest})`}
+      </Button>
+    </div>
+  );
+}
+
 export function ChatItems({ session, agentName }: { session: SessionState; agentName: string }) {
   const waiting = session.items.some((i) => i.kind === "permission" && i.state === "pending");
+  // Durable records, then what's streaming in for the current turn.
+  const shown = session.live.length ? [...session.items, ...session.live] : session.items;
   return (
     <>
-      {session.items.filter((it) => !isQuietResolution(it)).map((it) => {
+      <LoadEarlier session={session} />
+      {shown.filter((it) => !isQuietResolution(it)).map((it) => {
         switch (it.kind) {
           case "user":
             return <UserMessage key={it.id} it={it} />;
@@ -269,7 +295,7 @@ export function ChatItems({ session, agentName }: { session: SessionState; agent
             );
         }
       })}
-      {session.status === "working" && !waiting && <Working />}
+      {session.status === "working" && !waiting && !session.live.some((i) => i.kind === "agent") && <Working />}
     </>
   );
 }

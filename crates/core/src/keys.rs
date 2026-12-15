@@ -100,6 +100,11 @@ pub struct KeyringSecrets {
     /// Older AKK seeds, kept so history wrapped before a rotation stays readable.
     #[serde(default)]
     old_akk_seeds: Vec<Vec<u8>>,
+    /// Account fingerprint (genesis roster digest), so linked and recovered
+    /// browsers pin the same roster chain as the first one.
+    #[serde(default)]
+    #[zeroize(skip)]
+    fpr: [u8; 32],
 }
 
 /// Expanded keyring.
@@ -118,6 +123,8 @@ pub struct Keyring {
     pub backup_key: aead::Key,
     /// Backup locator.
     pub backup_id: Vec<u8>,
+    /// Account fingerprint: digest of the genesis roster.
+    pub fpr: [u8; 32],
 }
 
 impl Keyring {
@@ -130,6 +137,7 @@ impl Keyring {
             backup_id,
             ask: rng::random_array::<32>()?.to_vec(),
             old_akk_seeds: vec![],
+            fpr: [0; 32],
         })
     }
 
@@ -148,6 +156,7 @@ impl Keyring {
             ask: aead::Key::from_bytes(volery_crypto::encoding::array(&s.ask)?),
             backup_key: aead::Key::from_bytes(volery_crypto::encoding::array(&s.backup_key)?),
             backup_id: s.backup_id.clone(),
+            fpr: s.fpr,
         })
     }
 
@@ -159,6 +168,7 @@ impl Keyring {
             backup_id: self.backup_id.clone(),
             ask: self.ask.as_bytes().to_vec(),
             old_akk_seeds: self.old_akks.iter().map(|k| k.as_bytes().to_vec()).collect(),
+            fpr: self.fpr,
         }
     }
 

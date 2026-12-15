@@ -1,8 +1,9 @@
 import clsx from "clsx";
-import { FolderOpen, Lock, MessageSquarePlus, Settings2, Sparkles, X } from "lucide-react";
+import { FileDiff, FolderOpen, Lock, MessageSquarePlus, Settings2, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ChatItems, Composer } from "../components/Chat";
+import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { Badge, Button, Field, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import { type SessionState, toast, useStore } from "../lib/store";
@@ -16,8 +17,9 @@ function SessionList({ device, active }: { device: string; active?: string }) {
   const sessions = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.device === device)
-      .sort((a, b) => b.order - a.order),
+      .sort((a, b) => b.lastActivity - a.lastActivity),
   );
+  const more = useStore((s) => s.moreSessions);
   return (
     <div className="hidden w-64 shrink-0 flex-col border-r border-border lg:flex">
       <div className="p-3">
@@ -47,6 +49,11 @@ function SessionList({ device, active }: { device: string; active?: string }) {
             )}
           </Link>
         ))}
+        {more && (
+          <Button size="sm" variant="ghost" onClick={() => void core.moreSessions().catch((e) => toast(String(e), "error"))}>
+            Load older chats
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -58,6 +65,7 @@ function NewChat({ device }: { device: string }) {
   const name = useStore((s) => s.roster?.endpoints.find((e) => e.id === device)?.name ?? "this device");
   const [agent, setAgent] = useState("");
   const [cwd, setCwd] = useState("");
+  const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const agents = info?.agents ?? [];
   const chosen = agent || agents[0]?.id || "";
@@ -86,9 +94,25 @@ function NewChat({ device }: { device: string }) {
                 </select>
               </Field>
               <Field label="Folder" hint="Leave empty for the home folder.">
-                <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
+                <div className="flex gap-2">
+                  <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
+                  <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
+                    <FolderOpen className="size-4" />
+                  </Button>
+                </div>
               </Field>
             </div>
+          )}
+          {picking && (
+            <FolderPicker
+              device={device}
+              start={cwd}
+              onClose={() => setPicking(false)}
+              onPick={(p) => {
+                setCwd(p);
+                setPicking(false);
+              }}
+            />
           )}
         </div>
       </div>
@@ -116,10 +140,17 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
   const name = agentName(info, session.agent);
+  const online = useStore((s) => s.online.has(session.device));
+  const [changes, setChanges] = useState(false);
+
+  // History is fetched when a chat is first opened, not at sign-in.
+  useEffect(() => {
+    if (!session.loaded) void core.loadHistory(session.id).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"));
+  }, [session.id, session.loaded]);
 
   useEffect(() => {
     if (stick.current) void bottom.current?.scrollIntoView({ block: "end" });
-  }, [session.items]);
+  }, [session.items, session.live]);
 
   const ended = session.status === "ended";
   return (
@@ -140,6 +171,12 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             </p>
           </div>
           <span className="flex-1" />
+          {session.cwd && (
+            <Button size="sm" variant="ghost" disabled={!online} onClick={() => setChanges(true)} title={online ? "Uncommitted changes in this folder" : "The device is offline"}>
+              <FileDiff className="size-4" /> Changes
+            </Button>
+          )}
+          {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
           <span className="hidden xl:inline-flex">
             <Badge tone="ok">
               <Lock className="size-3" /> Post-quantum E2EE
