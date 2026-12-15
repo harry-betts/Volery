@@ -1,0 +1,34 @@
+# Volery cloud device: voleryd as an always-on device in a container
+# (DESIGN.md §12, "cloud device"). Agents run inside it with their own tools;
+# git, the GitHub CLI and Node (for npx-based ACP adapters) are included.
+#
+#   docker build -f deploy/Dockerfile.device -t volery-device .
+#   docker run -d --init --name volery-device \
+#     -e VOLERY_JOIN_CODE='v1.…'   # from the web app: Add device → "Already have voleryd installed?"
+#     -v volery-device:/home/volery volery-device
+#
+# Approve it in the browser after comparing the safety code printed in
+# `docker logs volery-device`. The code is only needed the first time.
+
+FROM rust:1-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release -p voleryd
+
+FROM node:22-bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates git openssh-client curl gnupg tini \
+ && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli.gpg \
+ && echo "deb [signed-by=/usr/share/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
+ && apt-get update && apt-get install -y --no-install-recommends gh \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --create-home --shell /bin/bash volery
+COPY --from=build /src/target/release/voleryd /usr/local/bin/voleryd
+COPY deploy/device-entrypoint.sh /usr/local/bin/volery-device
+USER volery
+WORKDIR /home/volery
+ENV VOLERY_HOME=/home/volery/.config/volery
+VOLUME /home/volery
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/volery-device"]

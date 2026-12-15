@@ -59,3 +59,15 @@ Replace the binaries and restart. Devices: re-run the install command's download
 ## Backups
 
 Back up `VOLERY_DB` with `VOLERY_DB=… volery-server backup /backups/volery-$(date +%F).db`: it makes a consistent copy while the server runs. `/healthz` answers `ok` while the database does (for load balancers and uptime checks). It's useless without your keys: everything sensitive in it is encrypted on your devices.
+
+## A cloud device (always-on agents in a container)
+
+`deploy/Dockerfile.device` packages `voleryd` with git, the GitHub CLI and Node (for the npx-based agent adapters) as a device that's always on: handy as a task host for the orchestrator, or to give agents a clean, disposable machine. This is the image the hosted service runs per customer.
+
+```bash
+docker build -f deploy/Dockerfile.device -t volery-device .
+docker run -d --init --name volery-device -e VOLERY_JOIN_CODE='v1.…' -v volery-device:/home/volery volery-device
+docker logs -f volery-device   # compare the safety code, then approve in the browser
+```
+
+The join code is only needed on first start; the device's keys, workspaces and agent logins live in the volume. Sign agents in inside the container once (e.g. `docker exec -it volery-device claude` for Claude Code), or use the built-in orchestrator with your own key.
