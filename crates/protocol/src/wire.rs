@@ -151,6 +151,13 @@ pub enum Request {
     },
     /// Latest slot envelopes of the account (clients only).
     GetSlots,
+    /// Account settings (clients only).
+    GetSettings,
+    /// Delete sessions with no activity for this many days; 0 keeps everything (admin clients only).
+    SetRetention {
+        /// Days.
+        days: u32,
+    },
     /// Delete a session and all its records (admin clients only).
     DeleteSession {
         /// Session.
@@ -226,6 +233,15 @@ pub enum Response {
         signup: String,
         /// Whether any account exists yet.
         has_accounts: bool,
+        /// Release signing public key (hex) this server's downloads are signed
+        /// with, if the operator configured one. Join codes pin it.
+        #[serde(default)]
+        release_key: Option<String>,
+    },
+    /// Account settings.
+    Settings {
+        /// Retention in days (0 = keep forever).
+        retention_days: u32,
     },
     /// Encrypted keyring backup.
     Backup {

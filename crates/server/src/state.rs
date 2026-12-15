@@ -48,12 +48,14 @@ pub struct Config {
     pub signup: Signup,
     /// Stored bytes allowed per account; 0 = unlimited (self-hosting default).
     pub quota_bytes: u64,
+    /// Release signing public key (hex), advertised so join codes can pin it.
+    pub release_key: Option<String>,
 }
 
 impl Config {
     /// Unlimited storage: the self-hosting default.
     pub fn new(name: impl Into<String>, signup: Signup) -> Self {
-        Self { name: name.into(), signup, quota_bytes: 0 }
+        Self { name: name.into(), signup, quota_bytes: 0, release_key: None }
     }
 }
 
@@ -146,6 +148,23 @@ impl AppState {
         }
         u.insert(*account, used + bytes);
         true
+    }
+
+    /// Deletes sessions past their account's retention. Returns how many.
+    pub fn sweep_retention(&self) -> usize {
+        self.sweep_retention_at(crate::db::now_ms() as u64)
+    }
+
+    /// [`sweep_retention`](Self::sweep_retention) as if it were `now_ms`.
+    pub fn sweep_retention_at(&self, now_ms: u64) -> usize {
+        let Ok(expired) = self.db.expired_sessions(now_ms) else { return 0 };
+        for (account, session) in &expired {
+            if let Err(e) = self.db.delete_session(account, session) {
+                tracing::error!("retention sweep: {e}");
+            }
+            self.recount(account);
+        }
+        expired.len()
     }
 
     /// Forget cached usage (after deletions); it's recounted on next use.

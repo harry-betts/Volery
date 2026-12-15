@@ -235,6 +235,7 @@ impl Client {
             "create_enrol_token" => Request::CreateEnrolToken,
             "presence" => Request::Presence,
             "get_slots" => Request::GetSlots,
+            "get_settings" => Request::GetSettings,
             _ => return Err(JsError::new("unknown frame kind")),
         };
         Ok(frame(rid, msg))
@@ -253,6 +254,11 @@ impl Client {
     #[wasm_bindgen(js_name = frameGetRecords)]
     pub fn frame_get_records(rid: u32, session: &str, before: Option<f64>, limit: u32) -> Result<Vec<u8>, JsError> {
         Ok(frame(rid, Request::GetRecords { session: id(session)?, before: before.map(|b| b as u64), limit }))
+    }
+
+    #[wasm_bindgen(js_name = frameSetRetention)]
+    pub fn frame_set_retention(rid: u32, days: u32) -> Vec<u8> {
+        frame(rid, Request::SetRetention { days })
     }
 
     #[wasm_bindgen(js_name = frameDeleteSession)]

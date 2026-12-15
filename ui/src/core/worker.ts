@@ -461,6 +461,16 @@ const methods: RpcMethods = {
     return { ok: true };
   },
 
+  async getSettings() {
+    const r = await request((id) => Client.frameSimple(id, "get_settings"));
+    return { retentionDays: r.retentionDays as number };
+  },
+
+  async setRetention(days) {
+    await request((id) => Client.frameSetRetention(id, days));
+    return { ok: true };
+  },
+
   async deleteSession(session) {
     await request((id) => Client.frameDeleteSession(id, session));
     return { ok: true };

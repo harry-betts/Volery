@@ -144,6 +144,8 @@ export interface RpcMethods {
   openSession(p: OpenSessionArgs): Promise<{ session: string }>;
   sendInSession(session: string, payload: Payload): Promise<{ ok: true }>;
   deleteSession(session: string): Promise<{ ok: true }>;
+  getSettings(): Promise<{ retentionDays: number }>;
+  setRetention(days: number): Promise<{ ok: true }>;
   sendPolicy(device: string, policy: DevicePolicy): Promise<{ ok: true }>;
   /** Encrypted request to a device: `fs.list`, `git.status`, `git.diff`, `agents.list`. */
   rpc(device: string, method: string, params?: unknown): Promise<unknown>;

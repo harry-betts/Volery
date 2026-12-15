@@ -24,13 +24,18 @@ async fn start_server() -> String {
 }
 
 async fn start_server_with(config: Config) -> String {
+    start_server_state(config).await.0
+}
+
+async fn start_server_state(config: Config) -> (String, volery_server::state::Shared) {
     let _ = tracing_subscriber::fmt().with_env_filter("volery_server=debug").with_test_writer().try_init();
     let path = std::env::temp_dir().join(format!("volery-test-{}.db", volery_core::id_hex(&volery_core::new_id().unwrap())));
     let st = AppState::new(volery_server::db::Db::open(&path).unwrap(), config).unwrap();
+    let handle = st.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, volery_server::api(st)).await.unwrap() });
-    format!("http://{addr}")
+    (format!("http://{addr}"), handle)
 }
 
 async fn next_push(rx: &mut UnboundedReceiver<Push>) -> Push {
@@ -295,4 +300,29 @@ async fn rate_limits_and_quota() {
     assert!(e.contains("quota") && i <= 3, "{i}: {e}");
     // Live traffic isn't stored, so it doesn't count.
     c.request(Request::Send { env: sess.seal_live(&acct.identity, &big).unwrap() }).await.unwrap();
+}
+
+/// Retention: admins set it; sessions idle longer than that are swept.
+#[tokio::test]
+async fn retention() {
+    let (server, st) = start_server_state(Config::new("test", Signup::First)).await;
+    let acct = create_account("browser").unwrap();
+    let (c, _) = Connection::connect(&server).await.unwrap();
+    c.request(Request::CreateAccount { roster: acct.signed.clone(), backup_id: acct.backup_id.clone(), backup: acct.backup.clone(), signup_token: None }).await.unwrap();
+    c.authenticate(acct.keyring.account, &acct.identity).await.unwrap();
+    let sid = volery_core::new_id().unwrap();
+    let mut sess = Session::create(acct.keyring.account, sid, Recipients::clients()).unwrap();
+    c.request(Request::Send { env: sess.seal_open(&acct.identity, &Payload::Prompt { text: "x".into() }, &targets(&acct.roster, &[]).unwrap()).unwrap() }).await.unwrap();
+
+    assert!(matches!(c.request(Request::GetSettings).await.unwrap(), Response::Settings { retention_days: 0 }));
+    let later = volery_core::now_ms() + 2 * 86_400_000;
+    assert_eq!(st.sweep_retention_at(later), 0, "keep forever by default");
+    c.request(Request::SetRetention { days: 1 }).await.unwrap();
+    assert!(matches!(c.request(Request::GetSettings).await.unwrap(), Response::Settings { retention_days: 1 }));
+    assert_eq!(st.sweep_retention_at(volery_core::now_ms()), 0, "fresh sessions stay");
+    assert_eq!(st.sweep_retention_at(later), 1);
+    match c.request(Request::ListSessions { before: None, limit: 10 }).await.unwrap() {
+        Response::Sessions { sessions } => assert!(sessions.is_empty()),
+        r => panic!("{r:?}"),
+    }
 }

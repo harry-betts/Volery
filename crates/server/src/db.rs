@@ -118,6 +118,8 @@ impl Db {
                  kem_pk BLOB NOT NULL, mac BLOB NOT NULL, account BLOB, wrapped BLOB,
                  created INTEGER NOT NULL);",
         )?;
+        // Added after v2's first release: ignore "duplicate column" on existing databases.
+        let _ = conn.execute("ALTER TABLE accounts ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -320,6 +322,33 @@ impl Db {
         let envs: i64 = c.query_row("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM envs WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
         let slots: i64 = c.query_row("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM slots WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
         Ok((envs + slots) as u64)
+    }
+
+    pub fn retention_days(&self, account: &Id) -> DbResult<u32> {
+        self.c().query_row("SELECT retention_days FROM accounts WHERE id = ?1", params![account.to_vec()], |r| r.get(0))
+    }
+
+    pub fn set_retention_days(&self, account: &Id, days: u32) -> DbResult<()> {
+        self.c().execute("UPDATE accounts SET retention_days = ?2 WHERE id = ?1", params![account.to_vec(), days])?;
+        Ok(())
+    }
+
+    /// Sessions past their account's retention at server time `now_ms`.
+    pub fn expired_sessions(&self, now_ms: u64) -> DbResult<Vec<(Id, Id)>> {
+        let c = self.c();
+        let mut s = c.prepare(
+            "SELECT s.account, s.id FROM sessions s JOIN accounts a ON a.id = s.account
+             WHERE a.retention_days > 0 AND s.updated < ?1 - a.retention_days * 86400000",
+        )?;
+        let rows = s.query_map(params![now_ms as i64], |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut out = vec![];
+        for r in rows {
+            let (a, id) = r?;
+            if let (Ok(a), Ok(id)) = (a.try_into(), id.try_into()) {
+                out.push((a, id));
+            }
+        }
+        Ok(out)
     }
 
     pub fn delete_session(&self, account: &Id, session: &Id) -> DbResult<()> {

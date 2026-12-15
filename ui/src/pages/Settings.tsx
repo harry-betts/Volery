@@ -1,4 +1,4 @@
-import { CheckCircle2, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { CheckCircle2, History, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
 import { type SelfTestResult, core } from "../core";
@@ -10,6 +10,52 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
       <span className="text-muted">{label}</span>
       <span className="text-right text-fg">{value}</span>
     </div>
+  );
+}
+
+const RETENTION = [
+  { days: 0, label: "Keep forever" },
+  { days: 30, label: "30 days" },
+  { days: 90, label: "90 days" },
+  { days: 365, label: "1 year" },
+];
+
+function HistoryCard({ admin }: { admin: boolean }) {
+  const [days, setDays] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    core.getSettings().then((s) => setDays(s.retentionDays), () => setDays(null));
+  }, []);
+  const options = days !== null && !RETENTION.some((o) => o.days === days) ? [...RETENTION, { days, label: `${days} days` }] : RETENTION;
+  return (
+    <Card title="History" icon={History}>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">Chats with no activity for this long are deleted from the server, for every browser. Running chats are never cut short while active.</p>
+      <Field label="Keep chat history">
+        <select
+          className={inputClass}
+          disabled={!admin || days === null || busy}
+          value={days ?? 0}
+          onChange={(e) => {
+            const d = Number(e.target.value);
+            setBusy(true);
+            core
+              .setRetention(d)
+              .then(() => {
+                setDays(d);
+                toast(d ? `Chats idle for ${d} days will be deleted.` : "History is kept forever.");
+              }, (err) => toast(String(err instanceof Error ? err.message : err), "error"))
+              .finally(() => setBusy(false));
+          }}
+        >
+          {options.map((o) => (
+            <option key={o.days} value={o.days}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </Field>
+      {!admin && <p className="mt-2 text-[12.5px] text-muted">Only admin browsers can change this.</p>}
+    </Card>
   );
 }
 
@@ -125,6 +171,8 @@ export function Settings() {
           ))}
         </div>
       </Card>
+
+      <HistoryCard admin={admin} />
 
       <Card title="Encryption" icon={ShieldCheck} action={<Button size="sm" onClick={run}><RefreshCw className="size-4" /> Self-test</Button>}>
         {!test ? (

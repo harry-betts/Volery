@@ -180,7 +180,21 @@ impl Conn {
                 version: env!("CARGO_PKG_VERSION").into(),
                 signup: self.st.config.signup.label().into(),
                 has_accounts: self.st.db.has_accounts().map_err(internal)?,
+                release_key: self.st.config.release_key.clone(),
             }),
+            Request::GetSettings => {
+                let (account, _) = self.client()?;
+                Ok(Response::Settings { retention_days: self.st.db.retention_days(&account).map_err(internal)? })
+            }
+            Request::SetRetention { days } => {
+                let (account, endpoint) = self.client()?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                if !r.is_admin(&endpoint) {
+                    return Err(err("forbidden", "only admins can change retention"));
+                }
+                self.st.db.set_retention_days(&account, days.min(36_500)).map_err(internal)?;
+                Ok(Response::Ok)
+            }
             Request::CreateAccount { roster, backup_id, backup, signup_token } => self.create_account(roster, backup_id, backup, signup_token),
             Request::FetchBackup { backup_id } => match self.st.db.backup(&backup_id).map_err(internal)? {
                 Some((account, backup)) => Ok(Response::Backup { account, backup }),
