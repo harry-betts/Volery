@@ -4,6 +4,7 @@ description = "Volery cryptography: suite 0x01 (X-Wing KEM, Ed25519+ML-DSA-65 co
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 libcrux-ml-kem.workspace = true

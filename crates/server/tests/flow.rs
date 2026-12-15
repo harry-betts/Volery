@@ -769,6 +769,9 @@ async fn web_app_has_security_headers() {
         assert_eq!(head.matches("content-security-policy:").count(), 1, "{p}");
     }
     assert!(http_head(addr, "/devices/abc", "").await.starts_with("http/1.1 200"));
+    // The version, for the device installer (not the web app's index.html).
+    let head = http_head(addr, "/v1/version", "").await;
+    assert!(head.starts_with("http/1.1 200") && head.contains("text/plain"), "{head}");
     // Behind a TLS proxy: HSTS too.
     let head = http_head(addr, "/", "X-Forwarded-Proto: https\r\n").await;
     assert!(head.contains("strict-transport-security: max-age=31536000"), "{head}");

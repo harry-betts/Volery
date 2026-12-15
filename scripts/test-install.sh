@@ -77,12 +77,31 @@ run --upgrade || true
 check "other errors don't blame glibc" '! grep -q "C library" "$W/out" && grep -q "nothing was changed" "$W/out"'
 check "no temp files left after a failure" '[ "$(ls -A "$H/opt/bin")" = voleryd ]'
 
-# 4. Not joined: --upgrade says where to get the install command.
+# 4. The server has no voleryd for this platform: the release of the server's
+# version is used (VOLERY_RELEASES stands in for GitHub), checked against its own sums.
+state null; old 'echo old'
+rm -f "$DL/$NAME" "$DL/SHA256SUMS"
+mkdir -p "$W/srv/v1" "$W/srv/rel/v9.9.9"
+printf '9.9.9' > "$W/srv/v1/version"
+printf '#!/bin/sh\necho from-release\n' > "$W/srv/rel/v9.9.9/$NAME"
+(cd "$W/srv/rel/v9.9.9" && if command -v sha256sum >/dev/null 2>&1; then sha256sum "$NAME"; else shasum -a 256 "$NAME"; fi > SHA256SUMS)
+VOLERY_RELEASES="http://127.0.0.1:$PORT/rel" run --upgrade && st=0 || st=$?
+check "a platform the server lacks comes from the release of its version" '[ "$st" = 0 ] && [ "$("$H/opt/bin/voleryd")" = from-release ] && grep -q "release v9.9.9" "$W/out"'
+printf '#!/bin/sh\necho tampered\n' > "$W/srv/rel/v9.9.9/$NAME"
+old 'echo old'
+VOLERY_RELEASES="http://127.0.0.1:$PORT/rel" run --upgrade && st=0 || st=$?
+check "a release download that doesn't match its sums is refused" '[ "$st" != 0 ] && [ "$("$H/opt/bin/voleryd")" = old ]'
+rm -rf "$W/srv/rel/v9.9.9"
+VOLERY_RELEASES="http://127.0.0.1:$PORT/rel" run --upgrade && st=0 || st=$?
+check "no build anywhere says so" '[ "$st" != 0 ] && grep -q "in release v9.9.9 either" "$W/out"'
+release 'echo new'
+
+# 5. Not joined: --upgrade says where to get the install command.
 rm -f "$H/dev/state.json"
 run --upgrade || true
 check "upgrading a machine that isn't a device names the Devices page" 'grep -q "Devices → Add device" "$W/out"'
 
-# 5. sessiond is replaced after an upgrade only when no chats are open.
+# 6. sessiond is replaced after an upgrade only when no chats are open.
 sed -n '/^SESSIOND_NOTE=""/,/^}/p' "$INST" > "$W/fn.sh"
 cat > "$W/sessiond.sh" <<'EOF'
 . "$1/fn.sh"

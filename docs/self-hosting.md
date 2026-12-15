@@ -10,18 +10,26 @@ There are two ways to run the server: **Docker** (server, web app and device dow
 
 ```bash
 # 1. Point your domain's DNS at this machine (ports 80 and 443 open).
-# 2. Start the server and Caddy (automatic HTTPS):
+# 2. Get the compose file and start the server and Caddy (automatic HTTPS):
+git clone https://github.com/harry-betts/Volery && cd Volery
 VOLERY_DOMAIN=volery.example.com docker compose -f deploy/docker-compose.yml up -d
 # 3. Open https://volery.example.com and create your account right away.
 ```
 
+This runs the published image, `ghcr.io/harry-betts/volery` (amd64 and arm64). Pin a version with `VOLERY_VERSION=0.1.0` (the tags are on the [releases page](https://github.com/harry-betts/Volery/releases)), or build the image from your checkout instead with `docker compose -f deploy/docker-compose.yml up -d --build`.
+
 Put `VOLERY_DOMAIN=…` in `deploy/.env` so later `docker compose` commands don't need it. Only the first account may sign up (`VOLERY_SIGNUP=first`), so create yours before sharing the address. To build just the image: `docker build -f deploy/Dockerfile -t volery .`.
 
-The image serves `voleryd` for Linux devices of the server's own CPU architecture. It's a static (musl) build, so it runs on any Linux distribution, old or new, and comes with `SHA256SUMS` for the installer to check. For devices of another platform, see [Devices on other platforms](#devices-on-other-platforms).
+The image serves `voleryd` for Linux devices of the server's own CPU architecture. It's a static (musl) build, so it runs on any Linux distribution, old or new, and comes with `SHA256SUMS` for the installer to check. For any other platform (a Mac, or an arm64 device with an x86_64 server), the installer downloads `voleryd` from the [GitHub release](https://github.com/harry-betts/Volery/releases) of your server's version and checks it against that release's `SHA256SUMS`. See also [Devices on other platforms](#devices-on-other-platforms).
+
+### From a release
+
+Each [release](https://github.com/harry-betts/Volery/releases) has `volery-server` for Linux (static, x86_64 and arm64), the web app (`volery-ui.tar.gz`), `voleryd` for Linux and macOS, `install.sh` and `SHA256SUMS`. For the systemd setup below: save `volery-server-linux-<arch>` as `/opt/volery/volery-server` (and `chmod +x` it), unpack the web app into `/opt/volery/ui` (`sudo mkdir -p /opt/volery/ui && sudo tar -xzf volery-ui.tar.gz -C /opt/volery/ui`), and put the `voleryd-*` files, `install.sh` and `SHA256SUMS` in `/opt/volery/downloads` so your server hands them to devices. Then continue with [Run](#2-run), skipping its first `cp` line.
 
 ### From source
 
 ```bash
+git clone https://github.com/harry-betts/Volery && cd Volery
 scripts/build-release.sh
 ```
 
@@ -46,7 +54,7 @@ Set `TARGETS` when building, for example:
 | Linux, static | `x86_64-unknown-linux-musl` | `rustup target add …` and musl-gcc (`musl-tools`) |
 | macOS | `aarch64-apple-darwin x86_64-apple-darwin` | building on a Mac |
 
-macOS binaries can only be built on a Mac: build there and copy `dist/downloads/voleryd-darwin-*` into the server's downloads directory, then rebuild `SHA256SUMS` there (`sha256sum voleryd-* install.sh > SHA256SUMS`, or `shasum -a 256` on a Mac). With Docker, mount such a directory over the image's: `-v ./downloads:/srv/downloads:ro` (or a `volumes:` entry in the compose file). A device whose platform the server lacks gets a plain message saying so from the installer.
+macOS binaries can only be built on a Mac: build there and copy `dist/downloads/voleryd-darwin-*` into the server's downloads directory, then rebuild `SHA256SUMS` there (`sha256sum voleryd-* install.sh > SHA256SUMS`, or `shasum -a 256` on a Mac). With Docker, mount such a directory over the image's: `-v ./downloads:/srv/downloads:ro` (or a `volumes:` entry in the compose file). A device whose platform the server lacks gets `voleryd` from the GitHub release of the server's version instead; if that release has none either, the installer says so.
 
 ## 2. Run
 
@@ -112,7 +120,7 @@ To keep agents away from your own files, install voleryd for a dedicated user (s
 ```bash
 sudo useradd --create-home volery-agent
 sudo loginctl enable-linger volery-agent
-sudo -iu volery-agent sh -c 'curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- <join-code>'
+sudo -iu volery-agent sh -c 'curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- <join-code>'
 ```
 
 If the installer can't reach that user's systemd session (common under `sudo -u` or `su`), it still finishes joining and prints the two commands that start the service.
@@ -123,20 +131,22 @@ If the installer can't reach that user's systemd session (common under `sudo -u`
 
 ## Upgrading
 
-**Server (Docker)**: `git pull`, then `docker compose -f deploy/docker-compose.yml up -d --build`. **Server (systemd)**: rebuild, copy `dist/` to `/opt/volery/` again, `sudo systemctl restart volery-server`.
+**Server (Docker)**: `git pull`, then `docker compose -f deploy/docker-compose.yml pull && docker compose -f deploy/docker-compose.yml up -d` (or `up -d --build` if you build the image yourself). **Server (systemd)**: rebuild, copy `dist/` to `/opt/volery/` again, `sudo systemctl restart volery-server`.
 
 **Devices**: run the installer again with `--upgrade` instead of the join code. The device keeps its keys and account, and the installer restarts the service:
 
 ```bash
-curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- --upgrade
+curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- --upgrade
 ```
+
+Your server serves the same script at `https://YOUR-SERVER/download/install.sh`, if you'd rather not fetch it from GitHub.
 
 Pasting the original install command again does the same on a device that's already joined. The installer finds where the first install put `voleryd` and the device's state from the existing service, so custom `VOLERY_PREFIX` and `VOLERY_HOME` don't need repeating.
 
 - **With signed releases** (the server sets `VOLERY_RELEASE_PUBKEY`, and the downloads include `SHA256SUMS.sig`): devices pin the release key when they join. On such a device the installer runs `voleryd update`, which installs the new binary only if the pinned key signed it, and it never falls back to an unsigned download. If the server's release isn't signed, the upgrade stops and changes nothing. `voleryd update` on the device does the same; restart the service afterwards (`systemctl --user restart voleryd`, or on a Mac `launchctl unload ~/Library/LaunchAgents/dev.volery.voleryd.plist && launchctl load ~/Library/LaunchAgents/dev.volery.voleryd.plist`). It prints the exact command, including how to restart `sessiond` too (see below).
 - **Without a pinned key**, the installer downloads the new `voleryd` and checks it only against `SHA256SUMS` from the same server, and says so.
 
-The Docker image's checksums aren't signed (the release key stays offline): to use signed upgrades with Docker, sign `SHA256SUMS` with `volery-release` and mount that downloads directory over `/srv/downloads`.
+The Docker image's and GitHub releases' checksums aren't signed (the release key stays offline and never touches CI): to use signed upgrades with Docker, sign `SHA256SUMS` with `volery-release` and mount that downloads directory over `/srv/downloads`.
 
 Running agents live in `sessiond`, a helper that outlives `voleryd` restarts so open chats keep going. It keeps running the previous version until it restarts. The installer restarts it too when no chats are open on the device; otherwise it prints the command to restart it once they're done (open chats resume after that, but a reply in progress or an open terminal ends). Rebooting the device also does it.
 

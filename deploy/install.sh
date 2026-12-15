@@ -1,18 +1,24 @@
 #!/bin/sh
 # Volery device installer.
 #
+# Project: https://github.com/harry-betts/Volery
+#
 # Install (the web app's Add device shows this command with your code):
-#   curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- <join-code>
+#   curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- <join-code>
 #
 # Upgrade a device that's already joined (the device keeps its keys and
 # account; a device that pinned a release key only installs a signed release,
 # through `voleryd update`; the existing service decides where voleryd and the
 # device state live):
-#   curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- --upgrade
+#   curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- --upgrade
 #
-# Downloads voleryd from your own Volery server, asks to join your account
-# (approve it in the browser after comparing the safety code), then installs a
-# per-user service so it starts at login and survives reboots.
+# Your server also serves this script at https://YOUR-SERVER/download/install.sh.
+#
+# Downloads voleryd from your own Volery server (so it matches the server's
+# version), or, when the server has no build for this platform, the release of
+# the same version from GitHub. Then asks to join your account (approve it in
+# the browser after comparing the safety code), and installs a per-user service
+# so it starts at login and survives reboots.
 #
 # Options (environment):
 #   VOLERY_SERVER   server base URL (on an upgrade, defaults to the joined server)
@@ -21,6 +27,9 @@
 #                   (default: $XDG_CONFIG_HOME/volery, i.e. ~/.config/volery);
 #                   the service is set up to use the same directory
 #   VOLERY_NO_SERVICE=1   don't install the systemd/launchd service
+#   VOLERY_RELEASES base URL of release downloads, used when the server has no
+#                   voleryd for this platform
+#                   (default: https://github.com/harry-betts/Volery/releases/download)
 set -eu
 
 say() { printf '%s\n' "$*" >&2; }
@@ -141,6 +150,19 @@ elif [ -n "${VOLERY_SERVER:-}" ]; then
   else
     die "neither curl nor wget is installed"
   fi
+  SUMS_URL="${VOLERY_SERVER%/}/download/SHA256SUMS"
+  if [ "$status" = 404 ] && command -v curl >/dev/null 2>&1; then
+    # No build for this platform on the server: the published release of the
+    # server's own version, checked against that release's checksums.
+    VER=$(curl -fsS "${VOLERY_SERVER%/}/v1/version" 2>/dev/null | tr -cd '0-9A-Za-z.+-' || true)
+    [ -n "$VER" ] || die "the server at ${VOLERY_SERVER%/} has no voleryd for $OS/$ARCH and doesn't say which version it runs. Ask its admin to build one (docs/self-hosting.md, \"Devices on other platforms\")."
+    BASE="${VOLERY_RELEASES:-https://github.com/harry-betts/Volery/releases/download}/v$VER"
+    URL="$BASE/$NAME"
+    SUMS_URL="$BASE/SHA256SUMS"
+    say "The server has no voleryd for $OS/$ARCH; downloading release v$VER from $URL"
+    status=$(curl -sSL -o "$TMP" -w '%{http_code}' "$URL" 2>/dev/null) || status=000
+    [ "$status" = 200 ] || die "there's no voleryd for $OS/$ARCH in release v$VER either (HTTP $status). Ask the server's admin to build one (docs/self-hosting.md, \"Devices on other platforms\")."
+  fi
   case "$status" in
     200) ;;
     404) die "the server at ${VOLERY_SERVER%/} has no voleryd for $OS/$ARCH. Ask its admin to build one (docs/self-hosting.md, \"Devices on other platforms\")." ;;
@@ -149,7 +171,7 @@ elif [ -n "${VOLERY_SERVER:-}" ]; then
   esac
   # Check the download against the release checksums (signed with the
   # offline release key; `volery-release verify` checks that signature).
-  if fetch "${VOLERY_SERVER%/}/download/SHA256SUMS" "$SUMS" 2>/dev/null; then
+  if fetch "$SUMS_URL" "$SUMS" 2>/dev/null; then
     want=$(awk -v f="$NAME" '$2 == f || $2 == "*" f { print $1 }' "$SUMS")
     if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$TMP" | cut -d' ' -f1); else got=$(shasum -a 256 "$TMP" | cut -d' ' -f1); fi
     [ -n "$want" ] || die "$NAME is not listed in the release checksums"

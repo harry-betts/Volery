@@ -4,6 +4,7 @@ description = "Volery client core compiled to WebAssembly for the browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

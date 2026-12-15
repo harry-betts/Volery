@@ -1,0 +1,213 @@
+# Publishes a release when a version tag is pushed (git tag v0.1.0 && git push origin v0.1.0):
+#   - a GitHub Release with voleryd for Linux (static, x86_64 and arm64) and
+#     macOS (arm64 and x86_64), the server for Linux, the web app, install.sh
+#     and SHA256SUMS. The device installer falls back to these when a server
+#     has no voleryd for a device's platform, always the release of the
+#     server's own version.
+#   - the server image ghcr.io/harry-betts/volery:<version> and :latest
+#     (amd64 and arm64), which deploy/docker-compose.yml uses.
+# SHA256SUMS here is not signed: the release key stays offline and never
+# touches CI (see docs/self-hosting.md, "Upgrading"). Devices that pinned a
+# release key only install releases signed with it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/harry-betts/volery
+
+jobs:
+  version:
+    name: Tag matches the crate version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in Cargo.toml ($version)."
+            exit 1
+          fi
+
+  linux:
+    name: Linux ${{ matrix.arch }} (static)
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # Built in Alpine (musl) so the binaries run on any Linux, old or new,
+      # the same way deploy/Dockerfile builds voleryd.
+      - name: Build voleryd and volery-server
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src rust:1-alpine sh -euc '
+            apk add --no-cache musl-dev cmake clang perl make linux-headers
+            cargo build --release --locked -p voleryd -p volery-server
+          '
+          mkdir -p out
+          sudo cp target/release/voleryd "out/voleryd-linux-${{ matrix.arch }}"
+          sudo cp target/release/volery-server "out/volery-server-linux-${{ matrix.arch }}"
+          sudo chown -R "$(id -u)" out
+          out/voleryd-linux-${{ matrix.arch }} help >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: out/*
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { arch: aarch64, target: aarch64-apple-darwin }
+          - { arch: x86_64, target: x86_64-apple-darwin }
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build voleryd
+        run: |
+          cargo build --release --locked -p voleryd --target ${{ matrix.target }}
+          mkdir -p out
+          cp target/${{ matrix.target }}/release/voleryd out/voleryd-darwin-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwin-${{ matrix.arch }}
+          path: out/*
+
+  ui:
+    name: Web app
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install wasm-bindgen (matching Cargo.lock)
+        run: cargo install wasm-bindgen-cli --locked --version "$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')"
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui run wasm
+      - run: npm --prefix ui run build
+      - run: mkdir -p out && tar -czf out/volery-ui.tar.gz -C ui/dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui
+          path: out/*
+
+  release:
+    name: GitHub Release
+    needs: [version, linux, macos, ui]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cp deploy/install.sh artifacts/
+          cd artifacts
+          chmod 755 voleryd-* volery-server-*
+          sha256sum voleryd-* volery-server-* volery-ui.tar.gz install.sh > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" artifacts/* --title "Volery $GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  image:
+    name: Server image (${{ matrix.platform }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/harry-betts/Volery
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=${{ github.ref_type == 'tag' }}
+      - name: Keep the digest
+        run: |
+          mkdir -p digests
+          d="${{ steps.build.outputs.digest }}"
+          touch "digests/${d#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/*
+
+  image-manifest:
+    name: Server image (tags)
+    if: github.ref_type == 'tag'
+    needs: [version, image]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Tag the multi-platform image
+        working-directory: digests
+        run: |
+          docker buildx imagetools create -t "$IMAGE:${{ needs.version.outputs.version }}" -t "$IMAGE:latest" $(printf "$IMAGE@sha256:%s " *)
+          docker buildx imagetools inspect "$IMAGE:${{ needs.version.outputs.version }}"

@@ -1,6 +1,7 @@
 import { CheckCircle2, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { core } from "../core";
+import { INSTALL_SCRIPT_URL } from "../lib/project";
 import { setState, toast, useStore } from "../lib/store";
 import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "./ui";
 
@@ -69,7 +70,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
     () =>
       code
         ? {
-            install: `curl -fsSL ${origin}/download/install.sh | VOLERY_SERVER=${origin} sh -s -- ${code.code}`,
+            install: `curl -fsSL ${INSTALL_SCRIPT_URL} | VOLERY_SERVER=${origin} sh -s -- ${code.code}`,
             manual: `voleryd join ${code.code}`,
           }
         : null,

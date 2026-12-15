@@ -2,6 +2,12 @@
   "name": "volery-ui",
   "private": true,
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/harry-betts/Volery.git",
+    "directory": "ui"
+  },
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
     "wasm": "cd .. && cargo build -q -p volery-core-wasm --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir ui/src/core/pkg target/wasm32-unknown-unknown/release/volery_core_wasm.wasm",

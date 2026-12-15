@@ -88,7 +88,17 @@ pub fn api(st: state::Shared) -> Router {
         );
         (StatusCode::OK, body)
     }
-    Router::new().route("/v1/ws", get(ws)).route("/healthz", get(health)).route("/metrics", get(metrics)).with_state(st)
+    // The server's version, so the device installer can fetch the matching
+    // voleryd release when this server has no build for a platform.
+    async fn version() -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+    Router::new()
+        .route("/v1/ws", get(ws))
+        .route("/v1/version", get(version))
+        .route("/healthz", get(health))
+        .route("/metrics", get(metrics))
+        .with_state(st)
 }
 
 /// The whole server: the API, `/download/` and, with `ui_dir`, the web app,

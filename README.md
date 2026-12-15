@@ -1,5 +1,8 @@
 # Volery
 
+[![CI](https://github.com/harry-betts/Volery/actions/workflows/ci.yml/badge.svg)](https://github.com/harry-betts/Volery/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/harry-betts/Volery?include_prereleases&sort=semver)](https://github.com/harry-betts/Volery/releases)
+
 A self-hostable, end-to-end encrypted, post-quantum control plane for the AI agents on all your devices. Chat with the agent on any machine from your browser, approve what it wants to do, or give one task to several machines and let an orchestrator coordinate them.
 
 > A volery is a flock of birds: many acting as one.
@@ -11,7 +14,28 @@ A self-hostable, end-to-end encrypted, post-quantum control plane for the AI age
 
 **Status:** design v0.4 ([DESIGN.md](DESIGN.md)) with roadmap phases R1–R3 built: durable encrypted history, restart-safe sessions, per-browser admin keys, push, the Inbox, a built-in orchestrator, coding workspaces with review, terminals and git, choosing model/effort/mode per chat, and signing agents in to their providers from the web. Hosted-business and app work (R4/R5) is partly done; see the roadmap (§15).
 
-## Quick start (development)
+## Get started
+
+**1. Run the server** (any Linux machine with Docker; your domain's DNS pointing at it, ports 80 and 443 open):
+
+```bash
+git clone https://github.com/harry-betts/Volery && cd Volery
+VOLERY_DOMAIN=volery.example.com docker compose -f deploy/docker-compose.yml up -d
+```
+
+Open `https://volery.example.com` and create your account straight away (only the first account may sign up). Using Tailscale instead of a public domain, building from source, and running without Docker are covered in [docs/self-hosting.md](docs/self-hosting.md).
+
+**2. Add your devices.** In the web app, open Devices → Add device and run the command it shows on the machine. It looks like this:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.sh | VOLERY_SERVER=https://volery.example.com sh -s -- <join-code>
+```
+
+The installer downloads `voleryd` from your server (or, for platforms your server has no build for, the matching [release](https://github.com/harry-betts/Volery/releases) from GitHub), asks to join your account and sets up a service. Compare the safety code in the terminal with the browser, approve, and the device's agents show up.
+
+Prebuilt binaries and the web app for each version are on the [releases page](https://github.com/harry-betts/Volery/releases); the server image is `ghcr.io/harry-betts/volery`.
+
+## Development
 
 ```bash
 cargo run -p volery-server                              # http://127.0.0.1:7878
@@ -20,8 +44,6 @@ npm --prefix ui run dev                                 # http://localhost:5173 
 ```
 
 Create an account in the browser, then Devices → Add device and run the `voleryd join …` command it shows (`cargo build -p voleryd` first; add `VOLERY_MOCK_AGENT=1` to try it with a free scripted agent).
-
-For a real deployment see [docs/self-hosting.md](docs/self-hosting.md).
 
 ## Layout
 
@@ -47,6 +69,10 @@ scripts/test-install.sh     # the device installer's upgrade paths
 npm --prefix ui run typecheck
 ```
 
+## Contributing and security
+
+Bug reports and ideas: [GitHub issues](https://github.com/harry-betts/Volery/issues). Please report security problems privately, as described in [SECURITY.md](SECURITY.md).
+
 ## Licence
 
-Server: AGPL-3.0-or-later. Everything else: MIT OR Apache-2.0.
+Server (`crates/server`): [AGPL-3.0-or-later](crates/server/LICENSE). Everything else: [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

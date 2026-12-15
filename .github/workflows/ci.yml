@@ -1,8 +1,9 @@
 # Checks every push and pull request: Rust (lint + tests, including the
 # whole-system test with real voleryd processes and the mock agent), the
 # post-quantum known-answer tests inside WebAssembly, and the web app.
-# Release binaries are built and signed offline (scripts/build-release.sh with
-# VOLERY_RELEASE_KEY): the release key never touches CI.
+# Releases (binaries, the server image) are published by release.yml from a
+# version tag. Signed releases are signed offline (scripts/build-release.sh
+# with VOLERY_RELEASE_KEY): the release key never touches CI.
 name: CI
 
 on:

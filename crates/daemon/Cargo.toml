@@ -4,6 +4,7 @@ description = "Volery device daemon: runs AI agents locally over ACP and talks t
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [[bin]]
 name = "voleryd"

@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
 import { type SelfTestResult, core } from "../core";
 import { disablePush, enablePush } from "../lib/notifications";
+import { ISSUES_URL, REPO_URL } from "../lib/project";
 import { toast, useStore } from "../lib/store";
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
@@ -610,6 +611,17 @@ export function Settings() {
           Sign out and delete keys
         </Button>
       </Card>
+
+      <p className="pb-2 text-center text-[13px] text-muted">
+        Volery is open source.{" "}
+        <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+          Source code
+        </a>
+        {" · "}
+        <a href={ISSUES_URL} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+          Report a problem
+        </a>
+      </p>
 
       {linking && <LinkBrowser onClose={() => setLinking(false)} />}
       {removing && <RemoveBrowser target={removing} upgradeNeeded={upgradeNeeded} onClose={() => setRemoving(null)} setBusy={setRosterBusy} />}
