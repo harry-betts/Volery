@@ -10,9 +10,8 @@
 //! settings), an RPC request, a multi-device task driven through
 //! `voleryd fleet-mcp`, and removing a device (its sessions end).
 //!
-//! Unix only: it drives the device with Unix tools (`kill -9`, `/proc`, `sh`).
-//! On Windows the daemon's own tests cover named pipes, ConPTY and processes.
-#![cfg(unix)]
+//! Runs on Linux, macOS and Windows. When a wait times out, the devices' logs
+//! are printed with the failure.
 
 use std::{
     collections::HashMap,
@@ -43,6 +42,58 @@ use volery_server::state::{AppState, Config, Signup};
 /// several checkouts share one cargo build directory).
 fn voleryd_bin() -> String {
     std::env::var("VOLERY_E2E_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_voleryd").into())
+}
+
+/// Device logs, printed when a wait times out (the only way to see what a
+/// device did on a CI machine).
+static LOGS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn device_logs() -> String {
+    let mut out = String::new();
+    for home in LOGS.lock().unwrap().iter() {
+        for f in ["voleryd.log", "sessiond.log"] {
+            let text = std::fs::read_to_string(home.join(f)).unwrap_or_default();
+            let tail: Vec<&str> = text.lines().rev().take(40).collect();
+            out.push_str(&format!("\n--- {} (last {} lines) ---\n", home.join(f).display(), tail.len()));
+            out.extend(tail.into_iter().rev().map(|l| format!("{l}\n")));
+        }
+    }
+    out
+}
+
+/// Ends a process: `kill` (`-9` when `force`), or `taskkill /F` on Windows.
+fn kill_pid(pid: &str, force: bool) -> bool {
+    let mut c = std::process::Command::new(if cfg!(windows) { "taskkill" } else { "kill" });
+    if cfg!(windows) {
+        c.args(["/F", "/PID", pid]);
+    } else if force {
+        c.args(["-9", pid]);
+    } else {
+        c.arg(pid);
+    }
+    c.stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Whether process `pid` still exists.
+fn alive(pid: &str) -> bool {
+    if cfg!(windows) {
+        let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
+    } else {
+        std::process::Command::new("kill").args(["-0", pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    }
+}
+
+/// How many of `parent`'s child processes have `needle` in their command line.
+fn children_matching(parent: &str, needle: &str) -> usize {
+    let out = if cfg!(windows) {
+        let ps = format!("@(Get-CimInstance Win32_Process -Filter 'ParentProcessId={parent}' | Where-Object {{ $_.CommandLine -like '*{needle}*' }}).Count");
+        std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ps]).output().unwrap()
+    } else {
+        std::process::Command::new("pgrep").args(["-P", parent, "-f", needle]).output().unwrap()
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    if cfg!(windows) { text.trim().parse().unwrap_or(0) } else { text.lines().count() }
 }
 
 fn tmp(name: &str) -> std::path::PathBuf {
@@ -98,6 +149,7 @@ impl Browser {
         };
         let code = JoinCode::new(server, &token, self.fpr()).unwrap();
         let home = tmp(name);
+        LOGS.lock().unwrap().push(home.clone());
         let child = Command::new(voleryd_bin())
             .args(["join", &code.encode()])
             .env("VOLERY_HOME", &home)
@@ -207,7 +259,8 @@ impl Browser {
                 Ok(Some(Push::Roster { .. } | Push::Presence { .. } | Push::EnrolPending { .. })) => {}
                 Ok(None) => panic!("connection closed"),
                 Err(_) => panic!(
-                    "timed out waiting; last payloads: {:#?}",
+                    "timed out waiting; device logs: {}\nlast payloads: {:#?}",
+                    device_logs(),
                     self.log[self.log.len().saturating_sub(12)..].iter().map(|(s, _, p)| format!("{} {}", s.map(|s| volery_core::id_hex(&s)[..6].to_owned()).unwrap_or_default(), format!("{p:?}").chars().take(110).collect::<String>())).collect::<Vec<_>>()
                 ),
             }
@@ -388,8 +441,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(20, is_turn_end(sid2)).await;
     assert!(b.text_of(sid2).contains("hello from a second chat"), "{}", b.text_of(sid2));
     let pid = std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap();
-    let kids = std::process::Command::new("pgrep").args(["-P", pid.trim(), "-f", "mock-agent"]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&kids.stdout).lines().count(), 1, "both chats use one agent process");
+    assert_eq!(children_matching(pid.trim(), "mock-agent"), 1, "both chats use one agent process");
 
     // ---- agent controls: modes, model, slash commands, images -------------
     // Sent when the session started (already in the log by now).
@@ -417,8 +469,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(20, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::AgentUpdate { .. })).await;
     let pid = std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap();
     let pid = pid.trim();
-    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")).unwrap_or_default();
-    assert!(std::process::Command::new("kill").args(["-9", pid]).status().unwrap().success(), "couldn't kill sessiond (pid {pid}: {cmdline:?})");
+    assert!(kill_pid(pid, true), "couldn't kill sessiond (pid {pid}, alive: {})", alive(pid));
     b.until(30, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::TurnEnd { stop_reason } if stop_reason == "cancelled")).await;
     let before = b.log.len();
     b.say(sid2, Payload::Prompt { text: "are you back".into(), images: vec![] }).await;
@@ -474,7 +525,9 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         let b64 = base64::engine::general_purpose::STANDARD;
         let tid = b.open(nas, "terminal", "", None).await;
         b.say(tid, Payload::TerminalResize { cols: 120, rows: 40 }).await;
-        b.say(tid, Payload::TerminalInput { data: b64.encode("echo volery-$((40+2))\n") }).await;
+        // Same text in sh and PowerShell; Enter is \r in a Windows console.
+        let enter = if cfg!(windows) { "\r" } else { "\n" };
+        b.say(tid, Payload::TerminalInput { data: b64.encode(format!("echo volery-$((40+2)){enter}")) }).await;
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut seen = String::new();
         while !seen.contains("volery-42") {
@@ -636,7 +689,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let hl_sessiond = std::fs::read_to_string(hl_home.join("sessiond.pid")).unwrap();
     b.publish(|r| r.entries.iter_mut().find(|e| e.id == homelab).unwrap().revoked = true).await;
     let deadline = Instant::now() + Duration::from_secs(30);
-    while hl_home.join("identity.cbor").exists() || std::path::Path::new(&format!("/proc/{}", hl_sessiond.trim())).exists() {
+    while hl_home.join("identity.cbor").exists() || alive(hl_sessiond.trim()) {
         assert!(Instant::now() < deadline, "the removed device stopped its sessions and forgot its keys");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -727,7 +780,7 @@ struct SessiondGuard(std::path::PathBuf);
 impl Drop for SessiondGuard {
     fn drop(&mut self) {
         if let Ok(pid) = std::fs::read_to_string(self.0.join("sessiond.pid")) {
-            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+            kill_pid(pid.trim(), false);
         }
     }
 }

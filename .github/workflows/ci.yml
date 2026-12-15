@@ -61,8 +61,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Clippy (voleryd)
         run: cargo clippy -p voleryd --all-targets
-      - name: Tests (voleryd)
+      - name: Tests (voleryd, including the whole-system test)
         run: cargo test -p voleryd
+      - name: install.ps1 download paths
+        shell: pwsh
+        run: pwsh -NoProfile -File scripts/test-install.ps1 -Voleryd target\debug\voleryd.exe
       # install.ps1 runs in Windows PowerShell 5.1 and PowerShell 7: parse it
       # with both, and keep it plain ASCII (5.1 misreads anything else).
       - name: install.ps1 parses
@@ -100,6 +103,19 @@ jobs:
         run: cargo clippy -p volery-core-wasm --target wasm32-unknown-unknown
       - name: Known-answer tests in WebAssembly (X-Wing, ML-DSA-65)
         run: sh scripts/wasm-kat.sh
+
+  windows-arm:
+    name: Windows ARM (voleryd build)
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build voleryd
+        run: cargo build -p voleryd
+      - name: It runs
+        run: target\debug\voleryd.exe help
 
   ui:
     name: Web app (typecheck, build)

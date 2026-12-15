@@ -37,7 +37,7 @@ Works on Linux (x86_64 and arm64) and macOS (Apple silicon and Intel).
 
 3. Compare the safety code in PowerShell with the one in the browser, then approve.
 
-You don't need administrator rights. Volery needs 64-bit Windows 10 or 11. ARM PCs run the x86_64 version through Windows 11's built-in emulation.
+You don't need administrator rights. Volery needs 64-bit Windows 10 or 11, on an Intel/AMD or an ARM PC.
 
 On Windows, `voleryd` runs while you're signed in to Windows: it starts when you sign in. For a device that's always on, use Linux or a [container](#run-a-device-in-a-container).
 

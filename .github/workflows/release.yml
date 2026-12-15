@@ -96,9 +96,14 @@ jobs:
           path: out/*
 
   windows:
-    name: Windows x86_64
+    name: Windows ${{ matrix.arch }}
     needs: version
-    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc }
+          - { arch: aarch64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     defaults:
       run:
@@ -107,16 +112,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
+          targets: ${{ matrix.target }}
       - name: Build voleryd
         run: |
-          cargo build --release --locked -p voleryd --target x86_64-pc-windows-msvc
+          cargo build --release --locked -p voleryd --target ${{ matrix.target }}
           mkdir -p out
-          cp target/x86_64-pc-windows-msvc/release/voleryd.exe out/voleryd-windows-x86_64.exe
-          out/voleryd-windows-x86_64.exe help >/dev/null
+          cp target/${{ matrix.target }}/release/voleryd.exe out/voleryd-windows-${{ matrix.arch }}.exe
+          out/voleryd-windows-${{ matrix.arch }}.exe help >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x86_64
+          name: windows-${{ matrix.arch }}
           path: out/*
 
   ui:

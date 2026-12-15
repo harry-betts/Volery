@@ -101,7 +101,7 @@ function Invoke-VoleryInstall {
   if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE }
   switch ($arch) {
     "AMD64" {}
-    "ARM64" { Say "note: this is an ARM PC; it runs the x86_64 voleryd through Windows' built-in emulation (Windows 11 needed)." }
+    "ARM64" { $Name = "voleryd-windows-aarch64.exe" }
     default { Fail "unsupported CPU architecture: $arch (64-bit Windows is needed)" }
   }
 
