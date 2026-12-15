@@ -31,9 +31,16 @@ impl Daemon {
         };
         let Payload::RpcRequest { id, method, params } = payload else { return };
         // Learning an agent's models needs the supervisor: answered here.
+        // "Check again": finds agents installed since, and re-checks sign-ins.
         if method == "agents.refresh" {
+            let found = config::detect_agents(&self.paths);
+            if found != self.agents {
+                self.agents = found;
+                self.publish_status().await;
+            }
             self.refresh_sign_in();
-            self.rpc_reply(from, id, Ok(json!({})), false).await;
+            let agents = self.agent_list();
+            self.rpc_reply(from, id, Ok(json!({ "agents": agents })), false).await;
             return;
         }
         if method == "agents.probe" {

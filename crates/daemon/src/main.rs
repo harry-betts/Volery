@@ -5,6 +5,7 @@
 //! voleryd run                                    run (what the service unit starts)
 //! voleryd status                                 show account, server and agents
 //! voleryd agents                                 list detected agents
+//! voleryd update [--check]                       install a signed update
 //! voleryd leave                                  forget this machine's keys
 //! voleryd mock-agent                             scripted ACP agent for testing
 //! ```
@@ -38,11 +39,64 @@ use volery_protocol::{
     wire::{Request, Response},
 };
 
-fn usage() -> ! {
-    eprintln!(
-        "usage:\n  voleryd join <code> [--no-run]\n  voleryd run\n  voleryd status\n  voleryd agents\n  voleryd leave\n  voleryd update [--check]   (verified with the pinned release key)\n  voleryd mock-agent\n  voleryd fleet-mcp   (started by the daemon for orchestrator sessions)"
-    );
-    std::process::exit(2)
+const USAGE: &str = "\
+Volery device daemon: runs AI agents on this machine for your Volery account.
+
+usage:
+  voleryd join <code> [--name NAME] [--no-run]
+        Add this machine to your account. Get the code in the web app under
+        Devices -> Add device. --name proposes a device name (you can change it
+        when you approve); --no-run stops after joining instead of running.
+  voleryd run              Run the daemon (what the service starts).
+  voleryd status           Show the account, server and detected agents.
+  voleryd agents           List the agents found on this machine.
+  voleryd update [--check] Install a signed update from your server.
+  voleryd leave            Forget this machine's keys.
+  voleryd help             Show this help.
+
+Environment: VOLERY_HOME (state folder), VOLERY_MOCK_AGENT=1 (a free test agent),
+RUST_LOG=debug (verbose logs).
+";
+
+fn usage(code: i32) -> ! {
+    if code == 0 {
+        print!("{USAGE}");
+    } else {
+        eprint!("{USAGE}");
+    }
+    std::process::exit(code)
+}
+
+fn wants_help(args: &[String]) -> bool {
+    args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+}
+
+/// `join`'s arguments: the code may come anywhere among the flags.
+#[derive(Debug, PartialEq)]
+struct JoinArgs {
+    code: String,
+    name: Option<String>,
+    run: bool,
+}
+
+fn parse_join(args: &[String]) -> Result<JoinArgs, String> {
+    let (mut code, mut name, mut run) = (None, None, true);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--no-run" => run = false,
+            "--name" => name = Some(it.next().ok_or("--name needs a value, e.g. --name \"Build box\"")?.clone()),
+            _ if a.starts_with("--name=") => name = Some(a["--name=".len()..].to_owned()),
+            _ if a.starts_with('-') => return Err(format!("unknown option {a}")),
+            _ if code.is_some() => return Err("give only one join code".into()),
+            _ => code = Some(a.clone()),
+        }
+    }
+    let name = name.map(|n| n.trim().to_owned());
+    if name.as_ref().is_some_and(|n| n.is_empty() || n.chars().count() > 64) {
+        return Err("--name must be 1 to 64 characters".into());
+    }
+    Ok(JoinArgs { code: code.ok_or("the join code is missing. Get one in the web app under Devices -> Add device.")?, name, run })
 }
 
 fn init_logs() {
@@ -52,24 +106,40 @@ fn init_logs() {
         .init();
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    // Agents installed per user live outside a service manager's PATH.
+    config::augment_path();
+    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime").block_on(cli());
+}
+
+async fn cli() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let paths = Paths::new(config::home());
-    match args.first().map(String::as_str) {
+    let cmd = args.first().map(String::as_str);
+    let user_facing = matches!(cmd, Some("join" | "run" | "status" | "agents" | "update" | "leave"));
+    if matches!(cmd, Some("-h" | "--help" | "help")) || (user_facing && wants_help(&args[1..])) {
+        usage(0);
+    }
+    match cmd {
         Some("mock-agent") => mock::main().await,
         Some("orchestrator-agent") => byok::main().await,
         // Pretend provider sign-in for the mock agent (tests and demos).
         Some("mock-login") => mock_login(args.get(1).map(String::as_str) == Some("--status")),
         Some("fleet-mcp") => fleet::mcp_main(&args[1..]).await,
         Some("join") => {
+            let j = match parse_join(&args[1..]) {
+                Ok(j) => j,
+                Err(e) => {
+                    eprintln!("error: {e}\nRun `voleryd help` to see the commands.");
+                    std::process::exit(2);
+                }
+            };
             init_logs();
-            let code = args.get(1).unwrap_or_else(|| usage());
-            if let Err(e) = join_cmd(&paths, code).await {
+            if let Err(e) = join_cmd(&paths, &j.code, j.name.as_deref()).await {
                 eprintln!("error: {e}");
                 std::process::exit(1);
             }
-            if !args.iter().any(|a| a == "--no-run") {
+            if j.run {
                 run_cmd(paths).await;
             }
         }
@@ -99,8 +169,12 @@ async fn main() {
             }
         }
         Some("agents") => {
-            for a in config::detect_agents(&paths) {
-                println!("{:<12} {:<12} {}", a.id, a.name, a.command.join(" "));
+            let agents = config::detect_agents(&paths);
+            if agents.is_empty() {
+                println!("No agents found. Install one (see docs/agents.md), then run `voleryd agents` again.");
+            }
+            for a in agents {
+                println!("{:<16} {:<24} {}", a.id, a.name, a.command.join(" "));
             }
         }
         Some("leave") => {
@@ -109,7 +183,11 @@ async fn main() {
             }
             println!("Removed this machine's Volery keys. Also remove it in the web app (Device → Remove).");
         }
-        _ => usage(),
+        Some(other) => {
+            eprintln!("error: unknown command {other:?}\nRun `voleryd help` to see the commands.");
+            std::process::exit(2)
+        }
+        None => usage(2),
     }
 }
 
@@ -126,19 +204,56 @@ async fn run_cmd(paths: Paths) {
     d.run(ev_rx).await;
 }
 
-async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
+/// Plain words for the server's answers to a join attempt.
+fn join_error(e: volery_net::Error) -> String {
+    match &e {
+        volery_net::Error::Server(w) if w.code == "conflict" => "this join code was already used by another device. In the web app, open Devices -> Add device to get a new one.".into(),
+        volery_net::Error::Server(w) if w.code == "not_found" => "this join code has expired or is unknown. In the web app, open Devices -> Add device to get a new one.".into(),
+        volery_net::Error::Transport(_) | volery_net::Error::Timeout => format!("couldn't reach the Volery server ({e}). Check this machine's network connection and try again."),
+        _ => e.to_string(),
+    }
+}
+
+/// The keys generated for a join that hasn't been approved yet, so running
+/// `voleryd join` again with the same code (after Ctrl-C, a lost connection)
+/// carries on instead of being refused as "another device".
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PendingJoin {
+    token: String,
+    identity: String,
+}
+
+const PENDING_JOIN: &str = "join-pending.json";
+
+fn pending_identity(paths: &Paths, token: &str) -> Option<Identity> {
+    let p: PendingJoin = serde_json::from_slice(&std::fs::read(paths.dir.join(PENDING_JOIN)).ok()?).ok()?;
+    if p.token != token {
+        return None;
+    }
+    Identity::import(&::hex::decode(&p.identity).ok()?).ok()
+}
+
+async fn join_cmd(paths: &Paths, code: &str, name: Option<&str>) -> Result<(), String> {
     if paths.state().is_some() {
         return Err(format!("this machine already belongs to an account (state in {}). Run `voleryd leave` first.", paths.dir.display()));
     }
-    let code = JoinCode::decode(code).map_err(|e| e.to_string())?;
-    let me = Identity::generate().map_err(|e| e.to_string())?;
-    let hello = DeviceHello { hostname: config::hostname(), os: config::os_name() };
+    let code = JoinCode::decode(code).map_err(|_| "that doesn't look like a join code. Copy the whole `voleryd join …` command from the web app (Devices -> Add device).".to_string())?;
+    let me = match pending_identity(paths, &code.token) {
+        Some(me) => me,
+        None => {
+            let me = Identity::generate().map_err(|e| e.to_string())?;
+            let pending = PendingJoin { token: code.token.clone(), identity: ::hex::encode(me.export()) };
+            paths.write_secret(PENDING_JOIN, &serde_json::to_vec(&pending).expect("json")).map_err(|e| format!("{}: {e}", paths.dir.display()))?;
+            me
+        }
+    };
+    let hello = DeviceHello { hostname: name.map(str::to_owned).unwrap_or_else(config::hostname), os: config::os_name() };
     let req = join::enrol_request(&code, &me, &hello).map_err(|e| e.to_string())?;
 
-    let (conn, _push) = Connection::connect(&code.server).await.map_err(|e| e.to_string())?;
+    let (mut conn, mut _push) = Connection::connect(&code.server).await.map_err(join_error)?;
     conn.request(Request::Enrol { token: code.token.clone(), endpoint: me.id, sig_pk: me.sig_pk(), kem_pk: me.kem_pk_bytes(), mac: req.mac, info_ct: req.info_ct })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(join_error)?;
 
     eprintln!();
     eprintln!("  Waiting for approval in your browser.");
@@ -155,7 +270,17 @@ async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
         match conn.request(Request::EnrolStatus { token: code.token.clone() }).await {
             Ok(Response::EnrolStatus { account: Some(a), roster: Some(chain) }) => break (a, chain),
             Ok(_) => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e @ volery_net::Error::Server(_)) => return Err(join_error(e)),
+            // A dropped connection while waiting: try again.
+            Err(e) => {
+                tracing::warn!("waiting for approval: {e}");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                match Connection::connect(&code.server).await {
+                    Ok((c, p)) => (conn, _push) = (c, p),
+                    Err(e) => tracing::warn!("reconnecting: {e}"),
+                }
+                continue;
+            }
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
     };
@@ -173,6 +298,7 @@ async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
     paths
         .save_state(&State { server: code.server.clone(), account: volery_core::id_hex(&account), account_fpr: ::hex::encode(code.account_fpr()), name: hello.hostname, release_key: code.release_key.as_ref().map(::hex::encode) })
         .map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(paths.dir.join(PENDING_JOIN));
     eprintln!("  Approved. This machine is now part of your Volery account.");
     Ok(())
 }
@@ -236,4 +362,26 @@ fn mock_login(status: bool) {
     }
     let _ = std::fs::write(&marker, "ok");
     println!("Signed in.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn join_arguments() {
+        assert_eq!(parse_join(&args(&["v1.abc"])), Ok(JoinArgs { code: "v1.abc".into(), name: None, run: true }));
+        assert_eq!(parse_join(&args(&["--no-run", "--name", "Build box", "v1.abc"])), Ok(JoinArgs { code: "v1.abc".into(), name: Some("Build box".into()), run: false }));
+        assert_eq!(parse_join(&args(&["v1.abc", "--name=NAS"])).unwrap().name.as_deref(), Some("NAS"));
+        assert!(parse_join(&args(&["--name"])).is_err());
+        assert!(parse_join(&args(&["--no-run"])).unwrap_err().contains("join code is missing"));
+        assert!(parse_join(&args(&["v1.a", "v1.b"])).is_err());
+        assert!(parse_join(&args(&["v1.a", "--nmae", "x"])).unwrap_err().contains("unknown option"));
+        assert!(parse_join(&args(&["v1.a", "--name", "  "])).is_err());
+        assert!(wants_help(&args(&["--help"])) && wants_help(&args(&["v1.a", "-h"])) && !wants_help(&args(&["v1.a"])));
+    }
 }

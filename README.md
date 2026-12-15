@@ -4,7 +4,7 @@ A self-hostable, end-to-end encrypted, post-quantum control plane for the AI age
 
 > A volery is a flock of birds: many acting as one.
 
-- **Any agent**: Claude Code, Codex, Hermes, OpenCode, Goose, Gemini CLI, OpenClaw, via the Agent Client Protocol.
+- **Any agent**: Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor, Grok Build, Qwen Code, Auggie, Kimi, OpenCode, Goose, Kiro, Factory Droid, Mistral Vibe, Cline, Junie, Kilo Code and more, found automatically, via the Agent Client Protocol ([docs/agents.md](docs/agents.md)).
 - **No SSH, no open ports**: each device runs `voleryd`, which dials out to your server.
 - **The server can't read anything**: X-Wing (X25519 + ML-KEM-768) key exchange, Ed25519 + ML-DSA-65 signatures, XChaCha20-Poly1305. See [docs/security.md](docs/security.md).
 - **You stay in charge**: risky actions need your approval in the browser; per-device policy decides the rest.
