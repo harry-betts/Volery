@@ -118,6 +118,16 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
             _ = flush.tick() => {
                 // Backstop: the program may exit while something still holds the PTY open.
                 if let Some(code) = pty.try_wait() {
+                    // What it printed just before exiting may still be on its way from
+                    // the reader thread: collect it (until the output ends, or briefly).
+                    let until = tokio::time::Instant::now() + Duration::from_millis(500);
+                    while let Ok(Some(bytes)) = tokio::time::timeout_at(until, out_rx.recv()).await {
+                        scrollback.extend_from_slice(&bytes);
+                        pending.extend_from_slice(&bytes);
+                    }
+                    if scrollback.len() > KEEP {
+                        scrollback.drain(..scrollback.len() - KEEP);
+                    }
                     if !pending.is_empty() {
                         let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": B64.encode(std::mem::take(&mut pending)) })] });
                     }

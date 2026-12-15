@@ -9,6 +9,10 @@
 //! `sessiond`, `sessiond` crashing mid-turn (sessions resume with their
 //! settings), an RPC request, a multi-device task driven through
 //! `voleryd fleet-mcp`, and removing a device (its sessions end).
+//!
+//! Unix only: it drives the device with Unix tools (`kill -9`, `/proc`, `sh`).
+//! On Windows the daemon's own tests cover named pipes, ConPTY and processes.
+#![cfg(unix)]
 
 use std::{
     collections::HashMap,
