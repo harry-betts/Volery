@@ -534,9 +534,13 @@ const SESSIONS_PAGE = 50;
 /** A row of the session index, with its opening envelope. */
 type SessionRow = SessionMeta & { open: Uint8Array };
 
-async function sessionsPage(before: number | null, limit: number): Promise<SessionRow[]> {
+/** A page of the session index. `more`: the server says whether older ones
+ * exist (newer servers; undefined from older ones). */
+async function sessionsPage(before: number | null, limit: number): Promise<SessionRow[] & { more?: boolean }> {
   const r = await request((id) => Client.frameListSessions(id, before ?? undefined, limit));
-  return (r.sessions as SessionRow[]) ?? [];
+  const rows: SessionRow[] & { more?: boolean } = (r.sessions as SessionRow[]) ?? [];
+  if (typeof r.more === "boolean") rows.more = r.more;
+  return rows;
 }
 
 /** Where the page after `metas` (asked for with `before`) starts. `before` is
@@ -556,7 +560,8 @@ async function loadSessions(before: number | null) {
   if (paging) {
     sessionsMore = false;
     if (metas.length) sessionsBefore = nextBefore(before, metas);
-    if (metas.length === SESSIONS_PAGE) sessionsMore = true;
+    if (typeof metas.more === "boolean") sessionsMore = metas.more && metas.length > 0;
+    else if (metas.length === SESSIONS_PAGE) sessionsMore = true;
     else if (metas.length) {
       // The server also ends a page early when the openings add up to a lot of
       // bytes: look one row further to know whether older chats exist (past
