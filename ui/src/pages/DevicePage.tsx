@@ -82,7 +82,15 @@ function NewChat({ device }: { device: string }) {
   const probed = useRef(new Set<string>());
   // The device learns an agent's models the first time (no prompt, nothing spent).
   useEffect(() => {
-    if (!online || !current || (current.options.length && current.options.every((o) => o.default)) || (!current.options.length && current.default_mode) || current.signed_in === false || current.id === "volery-orchestrator") return;
+    if (
+      !online ||
+      !current ||
+      (current.options.length && current.options.every((o) => o.default)) ||
+      (!current.options.length && current.default_mode) ||
+      current.signed_in === false ||
+      current.id === "volery-orchestrator"
+    )
+      return;
     if (probed.current.has(current.id)) return;
     probed.current.add(current.id);
     void core.rpc(device, "agents.probe", { agent: current.id }).catch(() => {});
@@ -111,9 +119,9 @@ function NewChat({ device }: { device: string }) {
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-6 pb-6 pt-20 text-center">
+        <div className="mx-auto max-w-3xl px-6 pb-6 pt-14 text-center xl:max-w-4xl 2xl:pt-24">
           <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Start a chat with {name}</h2>
           <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
             {!online
@@ -123,7 +131,7 @@ function NewChat({ device }: { device: string }) {
                 : "No agents were found on this device. Install Claude Code, Hermes, Codex or another ACP agent there."}
           </p>
           {current?.signed_in === false && (
-            <div className="mx-auto mt-6 flex max-w-xl items-center gap-3 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-left text-[14px]">
+            <div className="mt-6 flex items-center gap-3 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-left text-[14px]">
               <span className="flex-1 text-fg-soft">
                 {current.name} isn't signed in on {name}.
               </span>
@@ -136,66 +144,81 @@ function NewChat({ device }: { device: string }) {
           )}
           {signingIn && current && <SignIn device={device} agent={current.id} onClose={() => setSigningIn(false)} />}
           {agents.length > 0 && (
-            <div className="mx-auto mt-8 grid max-w-xl grid-cols-1 gap-4 text-left sm:grid-cols-2">
-              <Field label="Agent">
-                <select
-                  className={inputClass}
-                  value={chosen}
-                  onChange={(e) => {
-                    setAgent(e.target.value);
-                    setPicked({});
-                    setMode("");
-                  }}
-                >
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              {!hasModel && (
-                <Field label="Model">
-                  <select className={inputClass} disabled>
-                    <option>{current?.signed_in === false ? "Sign in first" : current?.id === "volery-orchestrator" ? "Set in device settings" : "Loading models…"}</option>
-                  </select>
-                </Field>
-              )}
-              {primary.map(optionField)}
-              {current && current.modes.length > 1 && (
-                <Field label="Mode">
-                  <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => setMode(e.target.value)}>
-                    {!current.default_mode && <option value="">Agent decides</option>}
-                    {labelChoices(current.modes, current.default_mode, mode || current.default_mode).map((m) => (
-                      <option key={m.id} value={m.id} title={m.description ?? undefined}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              )}
-              <Field label="Folder" hint="Leave empty for the home folder.">
-                <div className="flex gap-2">
-                  <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
-                  <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
-                    <FolderOpen className="size-4" />
-                  </Button>
+            <div className="mt-8 flex flex-col gap-4 text-left">
+              <section className="rounded-xl border border-border bg-surface p-5">
+                <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Agent</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <Field label="Agent">
+                    <select
+                      className={inputClass}
+                      value={chosen}
+                      onChange={(e) => {
+                        setAgent(e.target.value);
+                        setPicked({});
+                        setMode("");
+                      }}
+                    >
+                      {agents.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  {!hasModel && (
+                    <Field label="Model">
+                      <select className={inputClass} disabled>
+                        <option>{current?.signed_in === false ? "Sign in first" : current?.id === "volery-orchestrator" ? "Set in device settings" : "Loading models…"}</option>
+                      </select>
+                    </Field>
+                  )}
+                  {primary.filter((o) => rank(o) < 2).map(optionField)}
+                  {current && current.modes.length > 1 && (
+                    <Field label="Mode">
+                      <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => setMode(e.target.value)}>
+                        {!current.default_mode && <option value="">Agent decides</option>}
+                        {labelChoices(current.modes, current.default_mode, mode || current.default_mode).map((m) => (
+                          <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                  )}
+                  {primary.filter((o) => rank(o) >= 2).map(optionField)}
+                  {more && extra.map(optionField)}
                 </div>
-              </Field>
-              <Field label="Branch (optional)" hint="For code: the agent works on this branch in its own worktree of the repository above.">
-                <div className="relative">
-                  <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
-                  <input className={clsx(inputClass, "pl-9")} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="e.g. fix/login-timeout" spellCheck={false} />
-                </div>
-              </Field>
-              {extra.length > 0 && !more && (
-                <div className="sm:col-span-2">
-                  <button type="button" className="text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(true)}>
+                {extra.length > 0 && !more && (
+                  <button type="button" className="mt-4 text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(true)}>
                     More options ({extra.map((o) => optionName(o.id, o.name, current?.id)).join(", ")})
                   </button>
+                )}
+              </section>
+              <section className="rounded-xl border border-border bg-surface p-5">
+                <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Where it works</h3>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <Field label="Folder" hint="Empty means the home folder.">
+                    <div className="flex gap-2">
+                      <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
+                      <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
+                        <FolderOpen className="size-4" />
+                      </Button>
+                    </div>
+                  </Field>
+                  <Field label="Branch (optional)" hint="Works in its own git worktree of that folder.">
+                    <div className="relative">
+                      <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+                      <input
+                        className={clsx(inputClass, "pl-9")}
+                        value={branch}
+                        onChange={(e) => setBranch(e.target.value)}
+                        placeholder="e.g. fix/login-timeout"
+                        spellCheck={false}
+                      />
+                    </div>
+                  </Field>
                 </div>
-              )}
-              {more && extra.map(optionField)}
+              </section>
             </div>
           )}
           {picking && (
