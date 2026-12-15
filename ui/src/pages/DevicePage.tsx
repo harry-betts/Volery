@@ -1,14 +1,15 @@
 import type { AgentOption } from "../generated/AgentOption";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
-import { FileDiff, FolderOpen, GitBranch, Lock, MessageSquarePlus, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
+import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
-import { ChatItems, Composer } from "../components/Chat";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
+import type { Attachment } from "../generated/Attachment";
+import { ChatItems, Composer, KeepDraft, type Resend } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { SignIn } from "../components/SignIn";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
-import { Badge, Button, Field, Modal, StatusDot, inputClass } from "../components/ui";
+import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
 import { DeviceSettings } from "./DeviceSettings";
@@ -17,7 +18,8 @@ function agentName(info: { agents: { id: string; name: string }[] } | undefined,
   return info?.agents.find((a) => a.id === id)?.name ?? (id === "mock" ? "Mock agent" : id || "Agent");
 }
 
-function SessionList({ device, active }: { device: string; active?: string }) {
+/** A device's chats: a column on wide screens, a drawer (`drawer`) on narrow ones. */
+function SessionList({ device, active, drawer, onNavigate }: { device: string; active?: string; drawer?: boolean; onNavigate?: () => void }) {
   const sessions = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.device === device && x.agent !== "terminal")
@@ -25,10 +27,13 @@ function SessionList({ device, active }: { device: string; active?: string }) {
   );
   const more = useStore((s) => s.moreSessions);
   return (
-    <div className="hidden w-64 shrink-0 flex-col border-r border-border lg:flex">
+    <div
+      className={drawer ? "flex h-full w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-card" : "hidden w-64 shrink-0 flex-col border-r border-border lg:flex"}
+    >
       <div className="p-3">
         <Link
           to={`/device/${device}`}
+          onClick={onNavigate}
           className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-border bg-surface-2 text-[14px] font-medium text-fg hover:border-border-strong"
         >
           <MessageSquarePlus className="size-4" /> New chat
@@ -40,6 +45,7 @@ function SessionList({ device, active }: { device: string; active?: string }) {
           <Link
             key={x.id}
             to={`/device/${device}/s/${x.id}`}
+            onClick={onNavigate}
             className={clsx("rounded-lg px-2.5 py-2 text-[13.5px] transition-colors", x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
           >
             <div className="flex items-center gap-2">
@@ -63,23 +69,104 @@ function SessionList({ device, active }: { device: string; active?: string }) {
   );
 }
 
+function ChatsDrawer({ device, active, onClose }: { device: string; active?: string; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-40 flex lg:hidden" role="dialog" aria-modal="true" aria-label="Chats on this device">
+      <SessionList device={device} active={active} drawer onNavigate={onClose} />
+      <button type="button" className="flex-1 bg-black/40" aria-label="Close chats" onClick={onClose} />
+    </div>
+  );
+}
+
+/** A link to a chat this browser doesn't know (yet): load more of the list, or say it's gone. */
+function MissingChat({ device }: { device: string }) {
+  const connection = useStore((s) => s.connection);
+  const more = useStore((s) => s.moreSessions);
+  const [settling, setSettling] = useState(true);
+  const [pages, setPages] = useState(0);
+  const busy = useRef(false);
+  // The chat list arrives just after connecting: give it a moment.
+  useEffect(() => {
+    const t = setTimeout(() => setSettling(false), 2500);
+    return () => clearTimeout(t);
+  }, []);
+  // An older chat: fetch older pages of the list until it shows up (it's then rendered instead of this).
+  useEffect(() => {
+    if (connection !== "online" || !more || busy.current || pages >= 20) return;
+    busy.current = true;
+    void core
+      .moreSessions()
+      .catch(() => {})
+      .finally(() => {
+        busy.current = false;
+        setPages((n) => n + 1);
+      });
+  }, [connection, more, pages]);
+  const loading = connection === "connecting" || connection === "syncing" || settling || (more && pages < 20);
+  return (
+    <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+      {connection === "offline" ? (
+        <p className="text-[15px] text-muted">Not connected to the server. The chat shows here once the connection is back.</p>
+      ) : loading ? (
+        <>
+          <Spinner />
+          <p className="text-[15px] text-muted">Loading chat…</p>
+        </>
+      ) : (
+        <>
+          <p className="text-[16px] font-medium text-fg">This chat no longer exists.</p>
+          <p className="max-w-md text-[14px] text-muted">It may have been deleted from another browser.</p>
+          <Link to={`/device/${device}`} className="mt-2 text-[14px] font-medium text-accent hover:underline">
+            Start a new chat
+          </Link>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What a new chat can start from (from "Start a new chat" links on ended chats). */
+type NewChatSeed = { agent?: string; cwd?: string; text?: string };
+// Images to carry into the next new chat: too big for the history entry, so kept here.
+let seedImages: Attachment[] = [];
+
+/** How long to wait for an agent's models after asking the device to read them. */
+const PROBE_WAIT_MS = 30_000;
+
 function NewChat({ device }: { device: string }) {
   const info = useStore((s) => s.info[device]);
   const online = useStore((s) => s.online.has(device));
   const name = useStore((s) => s.roster?.endpoints.find((e) => e.id === device)?.name ?? "this device");
-  const [agent, setAgent] = useState("");
-  const [cwd, setCwd] = useState("");
+  const seed = (useLocation().state as NewChatSeed | null) ?? {};
+  const [seedFill] = useState(() => {
+    const images = seedImages;
+    seedImages = [];
+    return seed.text || images.length ? { text: seed.text ?? "", images, n: 0 } : null;
+  });
+  const [agent, setAgent] = useState(seed.agent ?? "");
+  const [cwd, setCwd] = useState(seed.cwd ?? "");
   const [branch, setBranch] = useState("");
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const agents = info?.agents ?? [];
-  const chosen = agent || agents[0]?.id || "";
+  // A choice the device doesn't offer (any more) falls back to its first agent.
+  const chosen = agents.some((a) => a.id === agent) ? agent : (agents[0]?.id ?? "");
   const current = agents.find((a) => a.id === chosen);
   // Only what the person changed; everything else stays at the agent's default.
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [mode, setMode] = useState("");
   const [signingIn, setSigningIn] = useState(false);
+  // Reading an agent's models: which agents were asked, and how it went.
   const probed = useRef(new Set<string>());
+  const [probe, setProbe] = useState<Record<string, "pending" | "failed" | "done">>({});
+  const [probeRun, setProbeRun] = useState(0);
+  const timers = useRef<number[]>([]);
+  useEffect(() => () => timers.current.forEach(clearTimeout), []);
   // The device learns an agent's models the first time (no prompt, nothing spent).
   useEffect(() => {
     if (
@@ -91,10 +178,26 @@ function NewChat({ device }: { device: string }) {
       current.id === "volery-orchestrator"
     )
       return;
-    if (probed.current.has(current.id)) return;
-    probed.current.add(current.id);
-    void core.rpc(device, "agents.probe", { agent: current.id }).catch(() => {});
-  }, [online, current, device]);
+    const id = current.id;
+    if (probed.current.has(id)) return;
+    probed.current.add(id);
+    setProbe((p) => ({ ...p, [id]: "pending" }));
+    core.rpc(device, "agents.probe", { agent: id }).then(
+      // The answer comes as updated device info; stop waiting after a while.
+      () => timers.current.push(window.setTimeout(() => setProbe((p) => (p[id] === "pending" ? { ...p, [id]: "failed" } : p)), PROBE_WAIT_MS)),
+      () => setProbe((p) => ({ ...p, [id]: "failed" })),
+    );
+  }, [online, current, device, probeRun]);
+  // The device reported what the agent offers (maybe no model choice at all): done waiting.
+  const reported = !!current && (current.options.length > 0 || current.models.length > 0 || current.modes.length > 0);
+  useEffect(() => {
+    if (current && reported && probe[current.id] && probe[current.id] !== "done") setProbe((p) => ({ ...p, [current.id]: "done" }));
+  }, [current, reported, probe]);
+  const probeAgain = () => {
+    if (!current) return;
+    probed.current.delete(current.id);
+    setProbeRun((n) => n + 1);
+  };
   const settings: AgentOption[] = current?.options.length
     ? // Mode has its own picker below.
       current.options.filter((o) => o.category !== "mode").sort((a, b) => rank(a) - rank(b))
@@ -102,14 +205,20 @@ function NewChat({ device }: { device: string }) {
       ? [{ id: current.model_option, name: "Model", category: "model", choices: current.models, default: current.default_model }]
       : [];
   const hasModel = settings.some((o) => o.category === "model" || o.id === "model");
+  const probeState = current && !hasModel ? probe[current.id] : undefined;
+  /** A choice still offered by the agent (an earlier pick may no longer be). */
+  const pickedFor = (o: AgentOption) => {
+    const v = picked[o.id];
+    return v && o.choices.some((c) => c.id === v) ? v : undefined;
+  };
   const primary = settings.filter((o) => rank(o) < 3);
   const extra = settings.filter((o) => rank(o) >= 3);
   const [more, setMore] = useState(false);
   const optionField = (o: AgentOption) => (
     <Field key={o.id} label={optionName(o.id, o.name, current?.id)}>
-      <select className={inputClass} value={picked[o.id] ?? o.default ?? ""} onChange={(e) => setPicked((p) => ({ ...p, [o.id]: e.target.value }))}>
+      <select className={inputClass} value={pickedFor(o) ?? o.default ?? ""} onChange={(e) => setPicked((p) => ({ ...p, [o.id]: e.target.value }))}>
         {!o.default && <option value="">Agent decides</option>}
-        {labelChoices(o.choices, o.default, picked[o.id] ?? o.default).map((c) => (
+        {labelChoices(o.choices, o.default, pickedFor(o) ?? o.default).map((c) => (
           <option key={c.id} value={c.id} title={c.description ?? undefined}>
             {c.label}
           </option>
@@ -121,14 +230,14 @@ function NewChat({ device }: { device: string }) {
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-6 pb-6 pt-14 text-center xl:max-w-4xl 2xl:pt-24">
+        <div className="mx-auto max-w-3xl px-4 pb-6 pt-10 text-center sm:px-6 sm:pt-14 xl:max-w-4xl 2xl:pt-24">
           <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Start a chat with {name}</h2>
           <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
             {!online
               ? "This device is offline. Your message will wait for it."
               : agents.length
                 ? "The agent runs on that machine with its own tools. Anything risky asks you first."
-                : "No agents were found on this device. Install Claude Code, Hermes, Codex or another ACP agent there."}
+                : "No agents were found on this device. Install a supported agent there (Claude Code, Codex, Gemini CLI, OpenCode, Goose and others), then check again in Device settings."}
           </p>
           {current?.signed_in === false && (
             <div className="mt-6 flex items-center gap-3 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-left text-[14px]">
@@ -165,11 +274,23 @@ function NewChat({ device }: { device: string }) {
                       ))}
                     </select>
                   </Field>
-                  {!hasModel && (
+                  {!hasModel && (current?.signed_in === false || current?.id === "volery-orchestrator" || probeState === "pending") && (
                     <Field label="Model">
                       <select className={inputClass} disabled>
                         <option>{current?.signed_in === false ? "Sign in first" : current?.id === "volery-orchestrator" ? "Set in device settings" : "Loading models…"}</option>
                       </select>
+                    </Field>
+                  )}
+                  {!hasModel && probeState === "failed" && current?.signed_in !== false && (
+                    <Field label="Model">
+                      <div className="flex h-10 items-center gap-2 text-[14px] text-fg-soft">
+                        The agent's own default
+                        {online && (
+                          <button type="button" className="text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline" onClick={probeAgain}>
+                            Check again
+                          </button>
+                        )}
+                      </div>
                     </Field>
                   )}
                   {primary.filter((o) => rank(o) < 2).map(optionField)}
@@ -234,27 +355,44 @@ function NewChat({ device }: { device: string }) {
           )}
         </div>
       </div>
-      <div className="shrink-0 px-6 pb-6">
+      <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
         <div className="mx-auto max-w-3xl xl:max-w-4xl">
           <Composer
             autoFocus
+            allowImages
+            fill={seedFill}
             disabled={!chosen}
             placeholder={chosen ? `Ask ${agentName(info, chosen)} on ${name}…` : "No agent available"}
-            onSend={async (text) => {
+            onSend={async (text, images) => {
+              // Not signed in: sign in first; the message stays in the box.
+              if (current?.signed_in === false && current.can_sign_in && online) {
+                setSigningIn(true);
+                throw new KeepDraft();
+              }
               const b = branch.trim();
               const { session } = await core.openSession({
                 device,
                 agent: chosen,
                 cwd: cwd.trim(),
-                title: null,
-                prompt: text,
+                // With images, the chat opens without a prompt and the first message follows with them.
+                title: images.length ? text.split("\n")[0].slice(0, 80) || "Images" : null,
+                prompt: images.length ? "" : text,
                 workspace: b ? { id: "", branch: b } : null,
                 start: (() => {
-                  const config = settings.filter((o) => picked[o.id] && picked[o.id] !== o.default).map((o): [string, string] => [o.id, picked[o.id]]);
-                  const m = mode && mode !== current?.default_mode ? mode : null;
+                  const config = settings.flatMap((o): [string, string][] => {
+                    const v = pickedFor(o);
+                    return v && v !== o.default ? [[o.id, v]] : [];
+                  });
+                  const m = mode && mode !== current?.default_mode && current?.modes.some((x) => x.id === mode) ? mode : null;
                   return m || config.length ? { mode: m, config } : null;
                 })(),
               });
+              if (images.length) {
+                // The chat is open either way; if the images don't go, say so (the text can be sent again there).
+                await core
+                  .sendInSession(session, { type: "prompt", text, images })
+                  .catch((e) => toast(`The chat started, but the first message didn't send: ${e instanceof Error ? e.message : String(e)}`, "error"));
+              }
               navigate(`/device/${device}/s/${session}`);
             }}
           />
@@ -267,7 +405,6 @@ function NewChat({ device }: { device: string }) {
 export function SessionView({ session, compactHeader, embedded }: { session: SessionState; compactHeader?: boolean; embedded?: boolean }) {
   const info = useStore((s) => s.info[session.device]);
   const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === session.device)?.name ?? "device");
-  const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
   const agentInfo = useStore((st) => st.info[session.device]?.agents.find((a) => a.id === session.agent));
@@ -275,6 +412,8 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   const online = useStore((s) => s.online.has(session.device));
   const [changes, setChanges] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [ending, setEnding] = useState(false);
+  const [fill, setFill] = useState<{ text: string; images?: Attachment[]; n: number } | null>(null);
   // Coding sessions work in a workspace: review, run and git live in a side panel.
   const [ws, refreshWs] = useSessionWorkspace(session.device, session.id, online && !embedded, session.items.length);
   const [panel, setPanel] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
@@ -286,23 +425,38 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
     if (!session.loaded) void core.loadHistory(session.id).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"));
   }, [session.id, session.loaded]);
 
+  // Keep the newest message in view. Only this scroller moves: scrollIntoView
+  // would also scroll the page around an embedded chat (task lanes).
   useEffect(() => {
-    if (stick.current) void bottom.current?.scrollIntoView({ block: "end" });
+    const el = scroller.current;
+    if (stick.current && el) el.scrollTop = el.scrollHeight;
   }, [session.items, session.live]);
 
-  // Viewing a chat reads it.
+  // Viewing a chat reads it, including when coming back to this tab.
   useEffect(() => {
-    if (document.visibilityState === "visible") markSeen(session.id, session.lastActivity);
+    const seen = () => document.visibilityState === "visible" && markSeen(session.id, session.lastActivity);
+    seen();
+    document.addEventListener("visibilitychange", seen);
+    return () => document.removeEventListener("visibilitychange", seen);
   }, [session.id, session.lastActivity]);
 
   const ended = session.status === "ended";
+  /** A new chat on this device, in the same folder with the same agent. */
+  const newChatHere = (text?: string, images?: Attachment[]) => {
+    seedImages = images ?? [];
+    navigate(`/device/${session.device}`, { state: { agent: session.agent, cwd: session.cwd, text } satisfies NewChatSeed });
+  };
+  const resend: Resend = (text, images) => {
+    if (ended) newChatHere(text, images);
+    else setFill((f) => ({ text, images, n: (f?.n ?? 0) + 1 }));
+  };
   return (
     <div className="flex h-full min-w-0 flex-1">
       <div className="flex h-full min-w-0 flex-1 flex-col">
         {!compactHeader && (
-          <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
+          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4 sm:gap-3 sm:px-6">
             <StatusDot online={!ended} busy={session.status === "working"} />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1 className="truncate text-[15px] font-semibold">{session.title || "Chat"}</h1>
               <p className="truncate text-[12.5px] text-muted">
                 {deviceName} · {name}
@@ -314,10 +468,9 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
                 )}
               </p>
             </div>
-            <span className="flex-1" />
             {ws ? (
               <Button size="sm" variant="ghost" onClick={() => setPanel(!panel)} title="Review, run commands, commit and open a PR">
-                <PanelRight className="size-4" /> Workspace
+                <PanelRight className="size-4" /> <span className="hidden sm:inline">Workspace</span>
               </Button>
             ) : (
               session.cwd && (
@@ -328,19 +481,14 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
                   onClick={() => setChanges(true)}
                   title={online ? "Uncommitted changes in this folder" : "The device is offline"}
                 >
-                  <FileDiff className="size-4" /> Changes
+                  <FileDiff className="size-4" /> <span className="hidden sm:inline">Changes</span>
                 </Button>
               )
             )}
             {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
-            <span className="hidden xl:inline-flex">
-              <Badge tone="ok">
-                <Lock className="size-3" /> Post-quantum E2EE
-              </Badge>
-            </span>
             {ended && admin && (
               <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete this chat's history from the server">
-                <Trash2 className="size-4" /> Delete
+                <Trash2 className="size-4" /> <span className="hidden sm:inline">Delete</span>
               </Button>
             )}
             {deleting && (
@@ -368,14 +516,29 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
               </Modal>
             )}
             {!ended && (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => void core.sendInSession(session.id, { type: "session_close" }).catch((e) => toast(String(e), "error"))}
-                title="End this chat and stop the agent process"
-              >
-                <X className="size-4" /> End
+              <Button size="sm" variant="ghost" onClick={() => setEnding(true)} title="End this chat and stop the agent">
+                <X className="size-4" /> <span className="hidden sm:inline">End chat</span>
               </Button>
+            )}
+            {ending && (
+              <Modal title="End this chat?" onClose={() => setEnding(false)}>
+                <p className="text-[14.5px] leading-relaxed text-fg-soft">
+                  {name} stops{session.status === "working" ? " what it's doing" : ""} and you can't send more messages here. The history stays, and you can start a new chat in the
+                  same folder.
+                </p>
+                <div className="mt-6 flex justify-end gap-2">
+                  <Button onClick={() => setEnding(false)}>Cancel</Button>
+                  <Button
+                    variant="danger"
+                    onClick={() => {
+                      setEnding(false);
+                      void core.sendInSession(session.id, { type: "session_close" }).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"));
+                    }}
+                  >
+                    End chat
+                  </Button>
+                </div>
+              </Modal>
             )}
           </header>
         )}
@@ -387,9 +550,8 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
         >
-          <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5 xl:max-w-4xl", embedded ? "px-4 py-4" : "px-6 py-8")}>
-            <ChatItems session={session} agentName={name} />
-            <div ref={bottom} />
+          <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5 xl:max-w-4xl", embedded ? "px-4 py-4" : "px-4 py-6 sm:px-6 sm:py-8")}>
+            <ChatItems session={session} agentName={name} onResend={embedded ? undefined : resend} />
           </div>
         </div>
         {embedded ? (
@@ -398,14 +560,23 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
               Open full chat →
             </Link>
           </div>
+        ) : ended ? (
+          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
+            <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 xl:max-w-4xl">
+              <span className="flex-1 text-[14px] text-muted">This chat has ended.</span>
+              <Button size="sm" variant="primary" onClick={() => newChatHere()}>
+                <MessageSquarePlus className="size-4" /> {session.cwd ? "New chat in this folder" : "New chat"}
+              </Button>
+            </div>
+          </div>
         ) : (
-          <div className="shrink-0 px-6 pb-6">
+          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
             <div className="mx-auto max-w-3xl xl:max-w-4xl">
               <Composer
-                disabled={ended}
+                fill={fill}
                 working={session.status === "working"}
                 onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
-                placeholder={ended ? "This chat has ended. Start a new one." : `Message ${name} on ${deviceName}…`}
+                placeholder={`Message ${name} on ${deviceName}…`}
                 controls={session.controls}
                 agent={agentInfo}
                 allowImages
@@ -450,27 +621,38 @@ export function DevicePage() {
   const device = useStore((s) => s.roster?.endpoints.find((e) => e.id === id));
   const online = useStore((s) => (id ? s.online.has(id) : false));
   const session = useStore((s) => (sid ? s.sessions[sid] : undefined));
+  const [chats, setChats] = useState(false);
   if (!device || !id) return <div className="p-8 text-muted">This device isn't part of your account.</div>;
 
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
         <StatusDot online={online} />
-        <span className="text-[14.5px] font-semibold">{device.name}</span>
+        <span className="min-w-0 truncate text-[14.5px] font-semibold">{device.name}</span>
         {device.orchestratorHost && (
           <Badge tone="accent">
             <Sparkles className="size-3" /> Orchestrator host
           </Badge>
         )}
         <span className="flex-1" />
-        <Link to={`/device/${id}`} className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2 lg:hidden">
-          <MessageSquarePlus className="size-4" /> New chat
+        {tab !== "settings" && (
+          <button
+            type="button"
+            onClick={() => setChats(true)}
+            className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2 lg:hidden"
+            title="This device's chats"
+          >
+            <List className="size-4" /> Chats
+          </button>
+        )}
+        <Link to={`/device/${id}`} className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2 lg:hidden" title="New chat">
+          <MessageSquarePlus className="size-4" /> <span className="hidden sm:inline">New chat</span>
         </Link>
         <Link
           to={tab === "settings" ? `/device/${id}` : `/device/${id}/settings`}
           className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px]", tab === "settings" ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
         >
-          <Settings2 className="size-4" /> Device settings
+          <Settings2 className="size-4" /> <span className="hidden sm:inline">Device settings</span>
         </Link>
       </div>
       {tab === "settings" ? (
@@ -480,9 +662,10 @@ export function DevicePage() {
       ) : (
         <div className="flex min-h-0 flex-1">
           <SessionList device={id} active={sid} />
-          {session ? <SessionView key={session.id} session={session} /> : <NewChat device={id} />}
+          {session ? <SessionView key={session.id} session={session} /> : sid ? <MissingChat key={sid} device={id} /> : <NewChat key={id} device={id} />}
         </div>
       )}
+      {chats && <ChatsDrawer device={id} active={sid} onClose={() => setChats(false)} />}
     </div>
   );
 }

@@ -844,7 +844,9 @@ impl Daemon {
             return;
         };
         tracing::info!(session = %hex(&sid), agent = %spec.id, cwd = %cwd.display(), "session opened");
-        let prompt = if terminal { None } else { Some(prompt) };
+        // An empty first prompt (the browser sends a first message with images
+        // as a follow-up prompt) starts the agent without a turn.
+        let prompt = if terminal || prompt.is_empty() { None } else { Some(prompt) };
         sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start } });
         self.persist_sessions();
         self.publish_sessions().await;
