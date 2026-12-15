@@ -189,6 +189,11 @@ pub fn detect_agents(paths: &Paths) -> Vec<AgentSpec> {
             v.push(spec(id, name, &cmd));
         }
     }
+    // The built-in orchestrator, once a model is configured (Device settings → Orchestrator).
+    if let Some(c) = crate::byok::load_config() {
+        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "voleryd".into());
+        v.push(AgentSpec { id: crate::byok::AGENT_ID.into(), name: format!("Volery orchestrator ({})", c.model), command: vec![exe, "orchestrator-agent".into()] });
+    }
     if std::env::var("VOLERY_MOCK_AGENT").is_ok_and(|v| v == "1") {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "voleryd".into());
         v.push(AgentSpec { id: "mock".into(), name: "Mock agent".into(), command: vec![exe, "mock-agent".into()] });

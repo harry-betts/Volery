@@ -28,6 +28,134 @@ function Section({ title, children, hint }: { title: string; hint?: string; chil
   );
 }
 
+type OrchConfig = { configured: boolean; provider?: string; model?: string; baseUrl?: string | null; effort?: string | null; tokenBudget?: number; hasKey?: boolean };
+
+const PROVIDERS = [
+  { id: "anthropic", label: "Anthropic (Claude)", model: "claude-opus-5-5", base: "" },
+  { id: "openai", label: "OpenAI", model: "", base: "" },
+  { id: "openrouter", label: "OpenRouter", model: "", base: "https://openrouter.ai/api/v1" },
+  { id: "ollama", label: "Ollama on this device", model: "llama3.3", base: "http://localhost:11434/v1" },
+];
+
+/** The built-in orchestrator's model: your own key, stored only on the device. */
+function OrchestratorModel({ id, online, admin }: { id: string; online: boolean; admin: boolean }) {
+  const [cfg, setCfg] = useState<OrchConfig | null>(null);
+  const [kind, setKind] = useState("anthropic");
+  const [model, setModel] = useState("claude-opus-5-5");
+  const [base, setBase] = useState("");
+  const [key, setKey] = useState("");
+  const [effort, setEffort] = useState("high");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!online) return;
+    core.rpc(id, "orchestrator.get").then(
+      (r) => {
+        const c = r as OrchConfig;
+        setCfg(c);
+        if (c.configured) {
+          const b = c.baseUrl ?? "";
+          setKind(c.provider === "anthropic" ? "anthropic" : b.includes("openrouter") ? "openrouter" : b.includes("11434") ? "ollama" : "openai");
+          setModel(c.model ?? "");
+          setBase(b);
+          setEffort(c.effort ?? "high");
+        }
+      },
+      (e) => setError(e instanceof Error ? e.message : String(e)),
+    );
+  }, [id, online]);
+
+  const save = async (remove = false) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const params = remove
+        ? { remove: true }
+        : { provider: kind === "anthropic" ? "anthropic" : "openai", model: model.trim(), baseUrl: base.trim() || undefined, apiKey: key.trim() || undefined, effort: kind === "anthropic" ? effort : undefined };
+      const r = (await core.rpc(id, "orchestrator.set", params)) as OrchConfig;
+      setCfg(r);
+      setKey("");
+      toast(remove ? "Orchestrator model removed." : "Orchestrator model saved on the device.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!online) return <p className="text-[14px] text-muted">The device is offline.</p>;
+  if (!cfg && !error) return <Spinner />;
+  const p = PROVIDERS.find((x) => x.id === kind)!;
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="Provider">
+          <select
+            className={inputClass}
+            disabled={!admin}
+            value={kind}
+            onChange={(e) => {
+              const n = PROVIDERS.find((x) => x.id === e.target.value)!;
+              setKind(n.id);
+              setModel(n.model);
+              setBase(n.base);
+            }}
+          >
+            {PROVIDERS.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Model">
+          <input className={inputClass} disabled={!admin} value={model} onChange={(e) => setModel(e.target.value)} placeholder={kind === "openai" ? "e.g. gpt-5" : "model id"} spellCheck={false} />
+        </Field>
+        {kind !== "anthropic" && (
+          <Field label="Endpoint" hint={kind === "openai" ? "Leave empty for api.openai.com." : undefined}>
+            <input className={inputClass} disabled={!admin} value={base} onChange={(e) => setBase(e.target.value)} placeholder="https://…/v1" spellCheck={false} />
+          </Field>
+        )}
+        {kind === "anthropic" && (
+          <Field label="Effort" hint="Higher thinks harder and costs more.">
+            <select className={inputClass} disabled={!admin} value={effort} onChange={(e) => setEffort(e.target.value)}>
+              {["low", "medium", "high", "xhigh", "max"].map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+            </select>
+          </Field>
+        )}
+        {kind !== "ollama" && (
+          <Field label="API key" hint={cfg?.hasKey ? "A key is saved. Leave empty to keep it." : "Sent encrypted to the device and stored only there."}>
+            <input className={inputClass} disabled={!admin} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cfg?.hasKey ? "••••••••" : "Paste your key"} />
+          </Field>
+        )}
+      </div>
+      {error && <p className="text-[13.5px] text-danger">{error}</p>}
+      {admin ? (
+        <div className="flex gap-2">
+          <Button variant="primary" disabled={busy || !model.trim()} onClick={() => void save()}>
+            {cfg?.configured ? "Save" : "Set up orchestrator"}
+          </Button>
+          {cfg?.configured && (
+            <Button variant="ghost" disabled={busy} onClick={() => void save(true)}>
+              Remove
+            </Button>
+          )}
+        </div>
+      ) : (
+        <p className="text-[13px] text-muted">Only admin browsers can change this.</p>
+      )}
+      <p className="text-[13px] leading-relaxed text-muted">
+        {p.label === "Ollama on this device" ? "Runs on this device; nothing leaves it." : "Calls go from this device to the provider with your key; you pay the provider directly."} The orchestrator only gets the fleet tools for a task's granted devices, and can't approve anything.
+      </p>
+    </div>
+  );
+}
+
 function PermissionSelect({ value, onChange }: { value: PermissionDefault; onChange: (v: PermissionDefault) => void }) {
   return (
     <select className={inputClass} value={value} onChange={(e) => onChange(e.target.value as PermissionDefault)}>
@@ -145,6 +273,8 @@ export function DeviceSettings({ id }: { id: string }) {
   const d = useStore((s) => s.roster?.endpoints.find((e) => e.id === id));
   const info = useStore((s) => s.info[id]);
   const note = useStore((s) => s.notes[id] ?? "");
+  const online = useStore((s) => s.online.has(id));
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const [name, setName] = useState(d?.name ?? "");
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -209,6 +339,10 @@ export function DeviceSettings({ id }: { id: string }) {
             <Sparkles className="size-4" /> Make this the orchestrator host
           </Button>
         )}
+      </Section>
+
+      <Section title="Orchestrator model" hint="The built-in orchestrator uses a model of your choice with your own key. It then shows up as an agent for tasks on this device.">
+        <OrchestratorModel id={id} online={online} admin={admin} />
       </Section>
 
       <Section title="Remove device">

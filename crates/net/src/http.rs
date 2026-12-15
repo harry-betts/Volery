@@ -42,21 +42,49 @@ fn parse(url: &str) -> Result<Url> {
     Ok(Url { tls, host: host.trim_start_matches('[').trim_end_matches(']').to_owned(), port, path })
 }
 
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url) -> Result<Vec<u8>> {
-    let req = format!("GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: voleryd/{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n", u.path, u.host, env!("CARGO_PKG_VERSION"));
+/// A request to send.
+pub struct Req<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub body: &'a [u8],
+}
+
+/// A response: status and body (any status; callers decide what's an error).
+pub struct Resp {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<'_>) -> Result<Resp> {
+    let mut req = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: voleryd/{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        r.method,
+        u.path,
+        u.host,
+        env!("CARGO_PKG_VERSION")
+    );
+    for (k, v) in r.headers {
+        if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
+            return Err(Error::Transport("bad header".into()));
+        }
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if !r.body.is_empty() || r.method != "GET" {
+        req.push_str(&format!("Content-Length: {}\r\n", r.body.len()));
+    }
+    req.push_str("\r\n");
     s.write_all(req.as_bytes()).await.map_err(|e| Error::Transport(e.to_string()))?;
+    s.write_all(r.body).await.map_err(|e| Error::Transport(e.to_string()))?;
     let mut raw = Vec::new();
     (&mut s).take((MAX_BODY + 64 * 1024) as u64).read_to_end(&mut raw).await.map_err(|e| Error::Transport(e.to_string()))?;
     let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| Error::Transport("bad HTTP response".into()))?;
     let head = String::from_utf8_lossy(&raw[..end]).to_string();
     let body = raw.split_off(end + 4);
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-    if status != 200 {
-        return Err(Error::Transport(format!("HTTP {status} for {}", u.path)));
-    }
     let chunked = head.lines().any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
     if !chunked {
-        return Ok(body);
+        return Ok(Resp { status, body });
     }
     let mut out = Vec::new();
     let mut rest = &body[..];
@@ -65,7 +93,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url) -> Resul
         let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).split(';').next().unwrap_or("").trim(), 16).map_err(|_| Error::Transport("bad chunk size".into()))?;
         rest = &rest[line_end + 2..];
         if size == 0 {
-            return Ok(out);
+            return Ok(Resp { status, body: out });
         }
         if rest.len() < size + 2 {
             return Err(Error::Transport("truncated chunk".into()));
@@ -75,12 +103,25 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url) -> Resul
     }
 }
 
-/// Downloads `url` into memory.
+/// Downloads `url` into memory (HTTP 200 only).
 pub async fn get(url: &str) -> Result<Vec<u8>> {
-    let u = parse(url)?;
+    let r = request(&Req { method: "GET", url, headers: &[], body: &[] }, std::time::Duration::from_secs(300)).await?;
+    if r.status != 200 {
+        return Err(Error::Transport(format!("HTTP {} for {url}", r.status)));
+    }
+    Ok(r.body)
+}
+
+/// Sends a request and reads the whole response, within `timeout`.
+pub async fn request(r: &Req<'_>, timeout: std::time::Duration) -> Result<Resp> {
+    tokio::time::timeout(timeout, send(r)).await.map_err(|_| Error::Timeout)?
+}
+
+async fn send(r: &Req<'_>) -> Result<Resp> {
+    let u = parse(r.url)?;
     let tcp = TcpStream::connect((u.host.as_str(), u.port)).await.map_err(|e| Error::Transport(format!("{}: {e}", u.host)))?;
     if !u.tls {
-        return exchange(tcp, &u).await;
+        return exchange(tcp, &u, r).await;
     }
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     // aws-lc-rs: hybrid X25519MLKEM768 key exchange preferred.
@@ -91,7 +132,7 @@ pub async fn get(url: &str) -> Result<Vec<u8>> {
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(u.host.clone()).map_err(|e| Error::Transport(e.to_string()))?;
     let tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.map_err(|e| Error::Transport(format!("TLS: {e}")))?;
-    exchange(tls, &u).await
+    exchange(tls, &u, r).await
 }
 
 #[cfg(test)]

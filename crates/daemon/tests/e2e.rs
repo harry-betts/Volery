@@ -113,6 +113,27 @@ impl Browser {
     }
 
 
+    /// An encrypted RPC to a device; returns its result or error.
+    async fn rpc(&mut self, device: Id, method: &str, params: Value) -> Result<Value, String> {
+        let id = volery_core::id_hex(&volery_core::new_id().unwrap());
+        let req = session::seal_direct(
+            self.acct.keyring.account,
+            &self.acct.identity,
+            Recipients { endpoints: vec![device], clients: false },
+            Kind::Rpc,
+            &session::endpoint_targets(&self.roster, &[device]).unwrap(),
+            &Payload::RpcRequest { id: id.clone(), method: method.into(), params },
+        )
+        .unwrap();
+        self.conn.request(Request::Send { env: req }).await.unwrap();
+        let (_, _, reply) = self.until(20, |(s, f, p)| s.is_none() && *f == device && matches!(p, Payload::RpcReply { id: i, .. } if *i == id)).await;
+        match reply {
+            Payload::RpcReply { result: Some(r), error: None, .. } => Ok(r),
+            Payload::RpcReply { error, .. } => Err(error.unwrap_or_default()),
+            _ => unreachable!(),
+        }
+    }
+
     fn fpr(&self) -> [u8; 32] {
         self.acct.signed.digest()
     }
@@ -384,11 +405,81 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(60, is_turn_end(osid)).await;
     assert!(b.text_of(osid).contains("318 GB"), "orchestrator reported the result: {}", b.text_of(osid));
 
+    // ---- the built-in orchestrator, with "your own key" (a fake provider) ----
+    let (api, seen) = fake_anthropic().await;
+    let cfg = b
+        .rpc(homelab, "orchestrator.set", serde_json::json!({"provider": "anthropic", "model": "claude-opus-5-5", "apiKey": "test-key", "baseUrl": api, "effort": "high"}))
+        .await
+        .expect("admin browser can configure the orchestrator");
+    assert_eq!((cfg["configured"].clone(), cfg["hasKey"].clone()), (Value::Bool(true), Value::Bool(true)));
+    assert!(!cfg.to_string().contains("test-key"), "the key never comes back: {cfg}");
+    b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { agents, .. } if agents.iter().any(|a| a.id == "volery-orchestrator"))).await;
+    let grant = volery_core::grant::sign(
+        &b.acct.identity,
+        &TaskGrantBody { task_id: "t3".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600 },
+    )
+    .unwrap();
+    let task = TaskSpec {
+        task_id: "t3".into(),
+        devices: vec![TaskDevice { id: volery_core::id_hex(&nas), name: "NAS".into(), notes: String::new(), agents: vec!["mock".into()] }],
+        max_sessions: 2,
+        max_minutes: 10,
+        grant: Some(grant),
+    };
+    let osid2 = b.open(homelab, "volery-orchestrator", "check the disks on my NAS", Some(task)).await;
+    b.until(60, is_turn_end(osid2)).await;
+    let report = b.text_of(osid2);
+    assert!(report.contains("NAS checked") && report.contains("check the disk"), "orchestrator report: {report}");
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(calls.len(), 4, "list, start, wait, report: {calls:#?}");
+    assert!(calls.iter().all(|c| c.contains("key=test-key") && c.contains("version=2026-10-21") && c.contains("beta=server-side-fallback-2026-07-01")), "{calls:#?}");
+
     // A task without a grant is refused by the host.
     let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None };
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
     let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(bsid) && matches!(p, Payload::Error { .. })).await;
     assert!(matches!(e, Payload::Error { message } if message.contains("grant")));
+}
+
+/// A stand-in for the Anthropic Messages API that scripts an orchestration:
+/// list devices → start a session on the first → wait for it → report.
+/// Records each request's auth headers. Nothing leaves this machine.
+async fn fake_anthropic() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::{body::Bytes, http::HeaderMap, routing::post};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let app = axum::Router::new().route(
+        "/v1/messages",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let log = log.clone();
+            async move {
+                let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+                log.lock().unwrap().push(format!("key={} version={} beta={}", h("x-api-key"), h("anthropic-version"), h("anthropic-beta")));
+                let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let msgs = req["messages"].as_array().cloned().unwrap_or_default();
+                let last_result = msgs.last().and_then(|m| m["content"].as_array()).and_then(|c| c.iter().find(|b| b["type"] == "tool_result")).and_then(|b| b["content"].as_str()).unwrap_or("").to_owned();
+                let step = msgs.iter().filter(|m| m["role"] == "assistant").count();
+                let tool = |name: &str, input: Value| serde_json::json!({"content": [{"type": "text", "text": "On it."}, {"type": "tool_use", "id": format!("toolu_{step}"), "name": name, "input": input}], "stop_reason": "tool_use", "usage": {"input_tokens": 100, "output_tokens": 20}});
+                let resp = match step {
+                    0 => tool("fleet_list_devices", serde_json::json!({})),
+                    1 => {
+                        let id = last_result.split("(id ").nth(1).and_then(|r| r.split(')').next()).unwrap_or("").to_owned();
+                        tool("fleet_start_session", serde_json::json!({"device": id, "prompt": "check the disk", "agent": "mock"}))
+                    }
+                    2 => {
+                        let sid = last_result.split_whitespace().nth(2).unwrap_or("").to_owned();
+                        tool("fleet_wait", serde_json::json!({"sessions": [sid], "timeout_secs": 60}))
+                    }
+                    _ => serde_json::json!({"content": [{"type": "text", "text": format!("NAS checked: {}", last_result.chars().take(300).collect::<String>())}], "stop_reason": "end_turn", "usage": {"input_tokens": 100, "output_tokens": 20}}),
+                };
+                ([("content-type", "application/json")], resp.to_string())
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), seen)
 }
 
 /// Starts `voleryd run` for an already-joined device.

@@ -14,6 +14,7 @@
 
 mod acp;
 mod agent;
+mod byok;
 mod config;
 mod fleet;
 mod mock;
@@ -55,6 +56,7 @@ async fn main() {
     let paths = Paths::new(config::home());
     match args.first().map(String::as_str) {
         Some("mock-agent") => mock::main().await,
+        Some("orchestrator-agent") => byok::main().await,
         Some("fleet-mcp") => fleet::mcp_main(&args[1..]).await,
         Some("join") => {
             init_logs();

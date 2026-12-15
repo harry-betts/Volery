@@ -40,7 +40,7 @@ pub(crate) enum Ev {
     /// A fleet tool call from an orchestrator session's MCP helper.
     Fleet { req: Value, reply: oneshot::Sender<Value> },
     /// An RPC request finished; reply to the browser that asked.
-    RpcDone { to: Id, id: String, result: Result<Value, String> },
+    RpcDone { to: Id, id: String, result: Result<Value, String>, redetect: bool },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -303,7 +303,7 @@ impl Daemon {
         self.flush().await;
     }
 
-    async fn publish_status(&mut self) {
+    pub(crate) async fn publish_status(&mut self) {
         let p = Payload::DeviceInfo {
             hostname: config::hostname(),
             os: config::os_name(),
@@ -721,7 +721,7 @@ impl Daemon {
                 self.persist_sessions();
                 self.publish_sessions().await;
             }
-            Ev::RpcDone { to, id, result } => self.rpc_reply(to, id, result).await,
+            Ev::RpcDone { to, id, result, redetect } => self.rpc_reply(to, id, result, redetect).await,
             Ev::Fleet { req, reply } => match self.on_fleet(req).await {
                 crate::orchestrate::FleetReply::Now(v) => {
                     let _ = reply.send(v);

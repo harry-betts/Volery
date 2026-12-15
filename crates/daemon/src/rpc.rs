@@ -30,6 +30,7 @@ impl Daemon {
         };
         let Payload::RpcRequest { id, method, params } = payload else { return };
         let allowed = self.policy().allowed_cwds;
+        let admin = self.roster.is_admin(&from);
         let agents = config::agent_infos(&self.agents);
         let ev = self.ev_tx.clone();
         // Work happens off the main loop; the reply comes back as an event.
@@ -39,13 +40,19 @@ impl Daemon {
                 "git.status" => git_status(&params, &allowed).await,
                 "git.diff" => git_diff(&params, &allowed).await,
                 "agents.list" => Ok(json!({ "agents": agents })),
+                "orchestrator.get" => Ok(crate::byok::public_config()),
+                // Holds the model API key: admins only. The key never leaves the device again.
+                "orchestrator.set" if admin => crate::byok::save_config(&params),
+                "orchestrator.set" => Err("only admin browsers can change the orchestrator".into()),
                 m => Err(format!("unknown method {m:?}")),
             };
-            let _ = ev.send(Ev::RpcDone { to: from, id, result });
+            let redetect = method == "orchestrator.set";
+            let _ = ev.send(Ev::RpcDone { to: from, id, result, redetect });
         });
     }
 
-    pub(crate) async fn rpc_reply(&mut self, to: Id, id: String, result: Result<Value, String>) {
+    pub(crate) async fn rpc_reply(&mut self, to: Id, id: String, result: Result<Value, String>, redetect: bool) {
+        let redetect = redetect && result.is_ok();
         let (result, error) = match result {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(e)),
@@ -57,6 +64,11 @@ impl Daemon {
                 self.flush().await;
             }
             Err(e) => tracing::error!("RPC reply: {e}"),
+        }
+        if redetect {
+            // The orchestrator agent appears (or goes) with its configuration.
+            self.agents = config::detect_agents(&self.paths);
+            self.publish_status().await;
         }
     }
 }
