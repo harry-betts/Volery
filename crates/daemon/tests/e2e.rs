@@ -412,7 +412,9 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.say(sid2, Payload::Prompt { text: "slow job".into(), images: vec![] }).await;
     b.until(20, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::AgentUpdate { .. })).await;
     let pid = std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap();
-    std::process::Command::new("kill").args(["-9", pid.trim()]).status().unwrap();
+    let pid = pid.trim();
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).map(|b| String::from_utf8_lossy(&b).replace('\0', " ")).unwrap_or_default();
+    assert!(std::process::Command::new("kill").args(["-9", pid]).status().unwrap().success(), "couldn't kill sessiond (pid {pid}: {cmdline:?})");
     b.until(30, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::TurnEnd { stop_reason } if stop_reason == "cancelled")).await;
     let before = b.log.len();
     b.say(sid2, Payload::Prompt { text: "are you back".into(), images: vec![] }).await;

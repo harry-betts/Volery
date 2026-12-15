@@ -120,10 +120,10 @@ Running agents in our cloud by default (the cloud device is opt-in and enrolled 
 - All key exchange is X-Wing (PQ hybrid); TLS uses X25519MLKEM768. The suite stays `0x01`.
 
 ### 5.5 Other trust mechanisms (unchanged or done)
-Pairing MACs for device enrolment and browser linking; signed task grants verified by every target device; policies signed by an admin; fleet tool tokens; server verifies sender membership (not full signatures) on the hot path.
+Pairing MACs for device enrolment and browser linking; signed task grants verified by every target device; policies signed by an admin; fleet tool tokens; the server verifies each envelope's signature and sender membership before storing or forwarding it.
 
 ### 5.6 Releases
-`voleryd`/`sessiond` binaries and the installer are signed with an offline release key (minisign). The **join code carries the release-key fingerprint**, so a compromised server can't serve a backdoored daemon at enrolment. Auto-update verifies signatures. npm adapters are installed once per version (`voleryd agents install`) and pinned.
+`voleryd`/`sessiond` binaries and the installer are signed with an offline release key (composite Ed25519 + ML-DSA-65, `volery-release`). The **join code carries the release-key fingerprint**, so a compromised server can't serve a backdoored daemon at enrolment. Auto-update verifies signatures. npm adapters are installed once per version (`voleryd agents install`) and pinned.
 
 ### 5.7 Push notifications
 Browsers register Web Push subscriptions (encrypted slot). The device encrypts a minimal message ("NAS needs approval: `apt upgrade`") per RFC 8291 to the subscription key; the server only signs (VAPID) and relays. Content is never visible to the server or the push service. Pushes are suppressed while the user is active in a browser.

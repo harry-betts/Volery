@@ -441,8 +441,10 @@ mod tests {
         let l = fs_list(&json!({ "path": dir }), &allowed).unwrap();
         assert_eq!(l["git"], true);
         assert!(fs_list(&json!({ "path": "/etc" }), &allowed).is_err(), "outside policy folders");
-        let r = shell_run(&json!({ "cwd": dir, "command": "echo hi; exit 3" }), &allowed).await.unwrap();
-        assert_eq!((r["exitCode"].as_i64(), r["output"].as_str()), (Some(3), Some("hi\n")));
+        // The device's own shell: sh, or cmd on Windows.
+        let line = if cfg!(windows) { "echo hi& exit 3" } else { "echo hi; exit 3" };
+        let r = shell_run(&json!({ "cwd": dir, "command": line }), &allowed).await.unwrap();
+        assert_eq!((r["exitCode"].as_i64(), r["output"].as_str().map(str::trim_end)), (Some(3), Some("hi")));
         let c = git_commit(&json!({ "cwd": dir, "message": "agent work" }), &allowed).await;
         // A machine without a git identity can't commit; either way nothing is left half-done.
         if let Ok(c) = c {

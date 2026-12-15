@@ -781,7 +781,9 @@ mod tests {
         for d in [".local/bin", ".nvm/versions/node/v9.0.0/bin", ".nvm/versions/node/v22.1.0/bin"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
-        let p = augmented_path(Some(std::ffi::OsStr::new("/usr/bin:/bin")), &home);
+        // The platform's own separator (`:`, or `;` on Windows).
+        let base = std::env::join_paths([PathBuf::from("/usr/bin"), PathBuf::from("/bin")]).unwrap();
+        let p = augmented_path(Some(&base), &home);
         let dirs: Vec<PathBuf> = std::env::split_paths(&p).collect();
         assert_eq!(&dirs[..3], &[PathBuf::from("/usr/bin"), PathBuf::from("/bin"), home.join(".local/bin")]);
         let pos = |d: &str| dirs.iter().position(|x| x == &home.join(d)).unwrap();
