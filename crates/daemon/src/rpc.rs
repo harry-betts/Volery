@@ -16,6 +16,10 @@ use crate::{
 
 const MAX_ENTRIES: usize = 500;
 const MAX_DIFF: usize = 1024 * 1024;
+/// New files larger than this are listed in a review, not shown.
+const MAX_NEW_FILE: u64 = 256 * 1024;
+/// New files shown in a review at most.
+const MAX_NEW_FILES: usize = 200;
 const MAX_OUTPUT: usize = 64 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -144,6 +148,57 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Like [`git`], but reads at most `limit` bytes of output (then stops git), so
+/// a huge diff can't fill the device's memory. Returns the output and whether it was cut.
+async fn git_limited(dir: &Path, args: &[&str], limit: usize) -> Result<(String, bool), String> {
+    use tokio::io::AsyncReadExt;
+    let mut child = tokio::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("git: {e}"))?;
+    let (stdout, stderr) = (child.stdout.take().ok_or("git: no output")?, child.stderr.take().ok_or("git: no output")?);
+    // stderr on the side: it ends when git does (also when it is stopped early).
+    let err = tokio::spawn(async move {
+        let mut e = Vec::new();
+        let _ = stderr.take(64 * 1024).read_to_end(&mut e).await;
+        e
+    });
+    let work = async {
+        let mut out = Vec::new();
+        stdout.take(limit as u64 + 1).read_to_end(&mut out).await.map_err(|e| format!("git: {e}"))?;
+        if out.len() > limit {
+            out.truncate(limit);
+            let _ = child.start_kill();
+            return Ok((out, true));
+        }
+        let status = child.wait().await.map_err(|e| format!("git: {e}"))?;
+        let err = err.await.unwrap_or_default();
+        // `git diff --no-index` exits 1 when files differ.
+        if !status.success() && status.code() != Some(1) {
+            return Err(String::from_utf8_lossy(&err).trim().to_owned());
+        }
+        Ok((out, false))
+    };
+    let (out, cut) = tokio::time::timeout(GIT_TIMEOUT, work).await.map_err(|_| "git took too long".to_string())??;
+    Ok((String::from_utf8_lossy(&out).into_owned(), cut))
+}
+
+fn human_size(n: u64) -> String {
+    match n {
+        n if n >= 1 << 30 => format!("{:.1} GB", n as f64 / (1u64 << 30) as f64),
+        n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / (1u64 << 20) as f64),
+        n => format!("{} KB", n.div_ceil(1024)),
+    }
+}
+
 /// A directory the browser may act on: inside the policy's folders, or a live workspace.
 fn dir_for(params: &Value, allowed: &[String]) -> Result<std::path::PathBuf, String> {
     let p = str_param(params, "cwd");
@@ -257,15 +312,22 @@ async fn shell_run(params: &Value, allowed: &[String]) -> Result<Value, String> 
 
 async fn git_status(params: &Value, allowed: &[String]) -> Result<Value, String> {
     let dir = dir_for(params, allowed)?;
-    let out = git(&dir, &["status", "--porcelain=v1", "--branch", "--untracked-files=all"]).await?;
+    // -z: paths come unquoted (spaces, accents) and a rename's old path separately.
+    let out = git(&dir, &["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all"]).await?;
     let mut branch = None;
     let mut files = vec![];
-    for line in out.lines() {
-        if let Some(b) = line.strip_prefix("## ") {
+    let mut entries = out.split('\0');
+    while let Some(e) = entries.next() {
+        if let Some(b) = e.strip_prefix("## ") {
             branch = Some(b.to_owned());
-        } else if line.len() > 3 {
-            files.push(json!({ "status": line[..2].trim(), "path": &line[3..] }));
+            continue;
         }
+        let (Some(xy), Some(path)) = (e.get(..2), e.get(3..)) else { continue };
+        if path.is_empty() {
+            continue;
+        }
+        let from = if xy.contains(['R', 'C']) { entries.next() } else { None };
+        files.push(json!({ "status": xy.trim(), "path": path, "from": from }));
     }
     Ok(json!({ "branch": branch, "files": files }))
 }
@@ -278,18 +340,30 @@ async fn git_diff(params: &Value, allowed: &[String]) -> Result<Value, String> {
         ("" | "HEAD" | "workspace", _) => "HEAD".to_owned(),
         (b, _) => git(&dir, &["rev-parse", "--verify", &format!("{b}^{{commit}}")]).await.map_err(|_| format!("unknown base {b:?}"))?.trim().to_owned(),
     };
-    let mut diff = git(&dir, &["diff", &base, "--no-color", "--no-ext-diff"]).await.or_else(|_| futures_none())?;
-    let untracked = git(&dir, &["ls-files", "--others", "--exclude-standard"]).await?;
-    for f in untracked.lines().take(200) {
-        if diff.len() > MAX_DIFF {
+    // Paths unquoted (accents) in the diff headers.
+    let q = ["-c", "core.quotePath=false"];
+    let (mut diff, mut truncated) = git_limited(&dir, &[&q[..], &["diff", &base, "--no-color", "--no-ext-diff"]].concat(), MAX_DIFF).await.or_else(|_| futures_none().map(|d| (d, false)))?;
+    let untracked = git(&dir, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+    let untracked: Vec<&str> = untracked.split('\0').filter(|f| !f.is_empty()).collect();
+    truncated |= untracked.len() > MAX_NEW_FILES;
+    for f in untracked.into_iter().take(MAX_NEW_FILES) {
+        if truncated || diff.len() >= MAX_DIFF {
+            truncated = true;
             break;
         }
-        if let Ok(d) = git(&dir, &["diff", "--no-color", "--no-index", "--", "/dev/null", f]).await {
+        let size = std::fs::symlink_metadata(dir.join(f)).map(|m| m.len()).unwrap_or(0);
+        if size > MAX_NEW_FILE {
+            // Listed, not read: a huge generated file mustn't fill the device's memory.
+            diff.push_str(&format!("diff --git a/{f} b/{f}\nnew file mode 100644\n (new file, {}: too large to show)\n", human_size(size)));
+            continue;
+        }
+        if let Ok((d, cut)) = git_limited(&dir, &[&q[..], &["diff", "--no-color", "--no-index", "--", "/dev/null", f]].concat(), MAX_DIFF - diff.len()).await {
             diff.push_str(&d);
+            truncated |= cut;
         }
     }
-    let truncated = diff.len() > MAX_DIFF;
-    if truncated {
+    if diff.len() > MAX_DIFF {
+        truncated = true;
         let mut cut = MAX_DIFF;
         while !diff.is_char_boundary(cut) {
             cut -= 1;
@@ -321,12 +395,29 @@ mod tests {
         run(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]);
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::write(dir.join("new.txt"), "fresh\n").unwrap();
+        std::fs::write(dir.join("café notes.md"), "accent\n").unwrap();
+        std::fs::write(dir.join("big.log"), vec![b'x'; MAX_NEW_FILE as usize + 1]).unwrap();
         let p = json!({ "cwd": dir });
         let s = git_status(&p, &allowed).await.unwrap();
-        assert_eq!(s["files"].as_array().unwrap().len(), 2, "{s}");
+        let files = s["files"].as_array().unwrap();
+        assert_eq!(files.len(), 4, "{s}");
+        assert!(files.iter().any(|f| f["path"] == "café notes.md" && f["status"] == "??"), "{s}");
         let d = git_diff(&p, &allowed).await.unwrap();
+        assert_eq!(d["truncated"], false);
         let d = d["diff"].as_str().unwrap();
         assert!(d.contains("-one") && d.contains("+two") && d.contains("+fresh"), "{d}");
+        assert!(d.contains("b/café notes.md") && d.contains("+accent"), "{d}");
+        assert!(d.contains("b/big.log\nnew file mode 100644\n (new file, 257 KB: too large to show)"), "{d}");
+        assert!(!d.contains("xxxx"), "large new files aren't read");
+        let (head, cut) = git_limited(&dir, &["diff", "HEAD"], 10).await.unwrap();
+        assert_eq!((head.as_str(), cut), ("diff --git", true), "output is cut at the limit");
+        std::fs::remove_file(dir.join("big.log")).unwrap();
+        std::fs::remove_file(dir.join("café notes.md")).unwrap();
+        // A rename reports both paths.
+        run(&["mv", "a.txt", "b.txt"]);
+        let s = git_status(&p, &allowed).await.unwrap();
+        assert!(s["files"].as_array().unwrap().iter().any(|f| f["path"] == "b.txt" && f["from"] == "a.txt" && f["status"].as_str().is_some_and(|s| s.starts_with('R'))), "{s}");
+        run(&["mv", "b.txt", "a.txt"]);
         let l = fs_list(&json!({ "path": dir }), &allowed).unwrap();
         assert_eq!(l["git"], true);
         assert!(fs_list(&json!({ "path": "/etc" }), &allowed).is_err(), "outside policy folders");
