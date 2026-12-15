@@ -5,7 +5,10 @@
 //! Integrity never depends on this transport: downloads are verified against
 //! a signature by the pinned release key.
 
-use std::sync::Arc;
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+};
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -56,7 +59,58 @@ pub struct Resp {
     pub body: Vec<u8>,
 }
 
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<'_>) -> Result<Resp> {
+/// Limits for [`request_with`].
+#[derive(Clone, Copy, Debug)]
+pub struct Options {
+    /// Largest response body read (longer ones are cut off).
+    pub max_body: usize,
+    /// Refuse hosts that resolve to loopback, private, link-local or other
+    /// non-public addresses (for URLs a remote party chose, e.g. Web Push).
+    pub public_only: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { max_body: MAX_BODY, public_only: false }
+    }
+}
+
+/// True for addresses on the public internet (not loopback, private, link-local,
+/// carrier-grade NAT, multicast, documentation or unspecified ranges).
+pub fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public(IpAddr::V4(v4));
+            }
+            let s = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0xdb8)
+                || (s[0] == 0x64 && s[1] == 0xff9b))
+        }
+    }
+}
+
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<'_>, max_body: usize) -> Result<Resp> {
     let mut req = format!(
         "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: voleryd/{}\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
         r.method,
@@ -77,7 +131,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<
     s.write_all(req.as_bytes()).await.map_err(|e| Error::Transport(e.to_string()))?;
     s.write_all(r.body).await.map_err(|e| Error::Transport(e.to_string()))?;
     let mut raw = Vec::new();
-    (&mut s).take((MAX_BODY + 64 * 1024) as u64).read_to_end(&mut raw).await.map_err(|e| Error::Transport(e.to_string()))?;
+    (&mut s).take((max_body + 64 * 1024) as u64).read_to_end(&mut raw).await.map_err(|e| Error::Transport(e.to_string()))?;
     let end = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or_else(|| Error::Transport("bad HTTP response".into()))?;
     let head = String::from_utf8_lossy(&raw[..end]).to_string();
     let body = raw.split_off(end + 4);
@@ -114,14 +168,38 @@ pub async fn get(url: &str) -> Result<Vec<u8>> {
 
 /// Sends a request and reads the whole response, within `timeout`.
 pub async fn request(r: &Req<'_>, timeout: std::time::Duration) -> Result<Resp> {
-    tokio::time::timeout(timeout, send(r)).await.map_err(|_| Error::Timeout)?
+    request_with(r, timeout, Options::default()).await
 }
 
-async fn send(r: &Req<'_>) -> Result<Resp> {
+/// [`request`] with explicit [`Options`].
+pub async fn request_with(r: &Req<'_>, timeout: std::time::Duration, opts: Options) -> Result<Resp> {
+    tokio::time::timeout(timeout, send(r, opts)).await.map_err(|_| Error::Timeout)?
+}
+
+async fn connect(u: &Url, public_only: bool) -> Result<TcpStream> {
+    if !public_only {
+        return TcpStream::connect((u.host.as_str(), u.port)).await.map_err(|e| Error::Transport(format!("{}: {e}", u.host)));
+    }
+    // Resolve once and connect to exactly what was checked (no DNS rebinding).
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((u.host.as_str(), u.port)).await.map_err(|e| Error::Transport(format!("{}: {e}", u.host)))?.collect();
+    if addrs.is_empty() || addrs.iter().any(|a| !is_public(a.ip())) {
+        return Err(Error::Transport(format!("{}: not a public address", u.host)));
+    }
+    let mut last = None;
+    for a in addrs {
+        match TcpStream::connect(a).await {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(Error::Transport(format!("{}: {}", u.host, last.map_or_else(|| "unreachable".into(), |e| e.to_string()))))
+}
+
+async fn send(r: &Req<'_>, opts: Options) -> Result<Resp> {
     let u = parse(r.url)?;
-    let tcp = TcpStream::connect((u.host.as_str(), u.port)).await.map_err(|e| Error::Transport(format!("{}: {e}", u.host)))?;
+    let tcp = connect(&u, opts.public_only).await?;
     if !u.tls {
-        return exchange(tcp, &u, r).await;
+        return exchange(tcp, &u, r, opts.max_body).await;
     }
     let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     // aws-lc-rs: hybrid X25519MLKEM768 key exchange preferred.
@@ -132,7 +210,7 @@ async fn send(r: &Req<'_>) -> Result<Resp> {
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from(u.host.clone()).map_err(|e| Error::Transport(e.to_string()))?;
     let tls = tokio_rustls::TlsConnector::from(Arc::new(config)).connect(name, tcp).await.map_err(|e| Error::Transport(format!("TLS: {e}")))?;
-    exchange(tls, &u, r).await
+    exchange(tls, &u, r, opts.max_body).await
 }
 
 #[cfg(test)]
@@ -147,5 +225,22 @@ mod tests {
         assert_eq!((u.tls, u.host.as_str(), u.port, u.path.as_str()), (true, "volery.example.com", 443, "/"));
         let u = parse("http://[::1]:5173/x").unwrap();
         assert_eq!((u.host.as_str(), u.port), ("::1", 5173));
+    }
+
+    #[test]
+    fn public_addresses() {
+        for ip in ["8.8.8.8", "142.250.1.1", "2a00:1450:4001::200e"] {
+            assert!(is_public(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["127.0.0.1", "10.0.0.5", "172.16.3.4", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fd00::1", "fe80::1", "::ffff:10.0.0.1", "224.0.0.1"] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn public_only_refuses_local_hosts() {
+        let r = Req { method: "POST", url: "https://127.0.0.1:9/push", headers: &[], body: b"x" };
+        let e = request_with(&r, std::time::Duration::from_secs(5), Options { max_body: 1024, public_only: true }).await.err().expect("refused");
+        assert!(e.to_string().contains("not a public address"), "{e}");
     }
 }
