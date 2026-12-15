@@ -160,7 +160,7 @@ async fn cli() {
                 println!("state dir:    {}", paths.dir.display());
                 println!("agents:       {}", config::detect_agents(&paths).iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", "));
             }
-            _ => println!("not joined (state dir {})", paths.dir.display()),
+            _ => println!("This machine hasn't joined a Volery account (state folder {}). Run `voleryd join <code>`; get the code in the web app under Devices -> Add device.", paths.dir.display()),
         },
         Some("update") => {
             if let Err(e) = update_cmd(&paths, args.iter().any(|a| a == "--check")).await {
@@ -333,7 +333,7 @@ async fn join_cmd(paths: &Paths, code: &str, name: Option<&str>) -> Result<(), S
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * 60);
     let (account, chain) = loop {
         if tokio::time::Instant::now() > deadline {
-            return Err("timed out waiting for approval".into());
+            return Err("nobody approved this machine within an hour. Get a new code in the web app (Devices -> Add device) and run `voleryd join` again.".into());
         }
         match conn.request(Request::EnrolStatus { token: code.token.clone() }).await {
             Ok(Response::EnrolStatus { account: Some(a), roster: Some(chain) }) => break (a, chain),
@@ -355,10 +355,10 @@ async fn join_cmd(paths: &Paths, code: &str, name: Option<&str>) -> Result<(), S
 
     // Trust nothing the server says: the roster must chain to the account fingerprint from the code
     // and contain *our* keys.
-    let roster = SignedRoster::verify_chain(&chain, Some(&code.account_fpr())).map_err(|e| format!("approval failed verification: {e}"))?;
-    let entry = roster.entry(&me.id).ok_or("approved roster doesn't contain this device")?;
+    let roster = SignedRoster::verify_chain(&chain, Some(&code.account_fpr())).map_err(|e| format!("the approval didn't pass verification, so this machine didn't join ({e}). Get a new code in the web app (Devices -> Add device) and run `voleryd join` again."))?;
+    let entry = roster.entry(&me.id).ok_or("the approval doesn't include this machine, so it didn't join. Get a new code in the web app (Devices -> Add device) and run `voleryd join` again.")?;
     if entry.role != Role::Device || entry.sig_pk != me.sig_pk() || entry.kem_pk != me.kem_pk_bytes() {
-        return Err("approved roster has different keys for this device — refusing".into());
+        return Err("the approval names different keys than the ones this machine made, so it didn't join. Get a new code in the web app (Devices -> Add device) and run `voleryd join` again.".into());
     }
     std::fs::create_dir_all(&paths.dir).map_err(|e| e.to_string())?;
     paths.save_identity(&me).map_err(|e| e.to_string())?;
@@ -374,7 +374,7 @@ async fn join_cmd(paths: &Paths, code: &str, name: Option<&str>) -> Result<(), S
 /// Downloads the latest `voleryd` from the server and installs it, but only if
 /// the release checksums are signed by the release key pinned at join time.
 async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), String> {
-    let state = paths.state().ok_or("not joined yet")?;
+    let state = paths.state().ok_or("this machine hasn't joined a Volery account yet. Run `voleryd join <code>` first.")?;
     let key = state.release_key.ok_or("no release key is pinned for this device (its server didn't publish one when it joined), so updates can't be verified. Reinstall from the web app instead.")?;
     let key = ::hex::decode(key).map_err(|e| e.to_string())?;
     let os = std::env::consts::OS.replace("macos", "darwin");
@@ -386,8 +386,8 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
         async move { volery_net::http::get(&url).await.map_err(|e| e.to_string()) }
     };
     let sums = get("SHA256SUMS".into()).await?;
-    let sig = get("SHA256SUMS.sig".into()).await.map_err(|e| format!("release signature missing ({e})"))?;
-    volery_core::release::verify_sums(&key, &sums, &String::from_utf8_lossy(&sig)).map_err(|e| format!("refusing update: {e}"))?;
+    let sig = get("SHA256SUMS.sig".into()).await.map_err(|e| format!("couldn't get the update's signature from the server ({e})"))?;
+    volery_core::release::verify_sums(&key, &sums, &String::from_utf8_lossy(&sig)).map_err(|e| format!("the update didn't pass verification, so it wasn't installed: {e}"))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let current = std::fs::read(&exe).map_err(|e| e.to_string())?;
     if volery_core::release::check_file(&sums, &name, &current).is_ok() {
@@ -399,7 +399,7 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
         return Ok(());
     }
     let bin = get(name.clone()).await?;
-    volery_core::release::check_file(&sums, &name, &bin).map_err(|e| format!("refusing update: {e}"))?;
+    volery_core::release::check_file(&sums, &name, &bin).map_err(|e| format!("the update didn't pass verification, so it wasn't installed: {e}"))?;
     let tmp = exe.with_extension("new");
     std::fs::write(&tmp, &bin).map_err(|e| e.to_string())?;
     #[cfg(unix)]

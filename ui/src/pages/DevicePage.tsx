@@ -112,7 +112,7 @@ function SessionList({ device, active, drawer, onNavigate, onCollapse }: { devic
               </div>
               {(x.openedBy === "orchestrator" || x.task) && (
                 <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
-                  <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Started by orchestrator"}
+                  <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Part of a task"}
                 </div>
               )}
             </Link>
@@ -371,7 +371,7 @@ function NewChat({ device }: { device: string }) {
                   {!hasModel && probeState === "failed" && current?.signed_in !== false && (
                     <Field label="Model">
                       <div className="flex h-10 items-center gap-2 text-[14px] text-fg-soft">
-                        The agent's own default
+                        The agent's usual model
                         {online && (
                           <button type="button" className="text-[13px] text-muted underline-offset-2 hover:text-fg hover:underline" onClick={probeAgain}>
                             Check again
@@ -413,7 +413,7 @@ function NewChat({ device }: { device: string }) {
                       </Button>
                     </div>
                   </Field>
-                  <Field label="Branch (optional)" hint="Works in its own git worktree of that folder.">
+                  <Field label="Branch (optional)" hint="New or existing. The agent works in a separate git worktree, so the folder itself isn't changed.">
                     <div className="relative">
                       <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
                       <input
@@ -706,7 +706,7 @@ export function DevicePage() {
         <span className="min-w-0 truncate text-[14.5px] font-semibold">{device.name}</span>
         {device.orchestratorHost && (
           <Badge tone="accent">
-            <Sparkles className="size-3" /> Orchestrator host
+            <Sparkles className="size-3" /> Hosts tasks
           </Badge>
         )}
         <span className="flex-1" />

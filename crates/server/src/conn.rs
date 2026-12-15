@@ -115,7 +115,7 @@ fn err(code: &str, msg: impl Into<String>) -> WireError {
 
 fn internal<E: std::fmt::Display>(e: E) -> WireError {
     tracing::error!("internal error: {e}");
-    err("internal", "internal server error")
+    err("internal", "Something went wrong on the server. Try again; if it keeps happening, check the server's logs.")
 }
 
 enum Auth {
@@ -282,7 +282,7 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
                 };
                 let rate = if matches!(c.auth, Auth::Done { .. }) { RATE_AUTHED } else { RATE_ANON };
                 let result = if bytes.len() > MAX_FRAME {
-                    Err(err("too_large", format!("message too large ({} MB); the limit is {} MB", bytes.len() / (1024 * 1024), MAX_FRAME / (1024 * 1024))))
+                    Err(err("too_large", format!("That's too large to send ({} MB); the server accepts at most {} MB.", bytes.len() / (1024 * 1024), MAX_FRAME / (1024 * 1024))))
                 } else if bucket.take(rate) {
                     rejected = 0;
                     blocking(|| c.dispatch(frame.msg))
@@ -292,7 +292,7 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
                         tracing::debug!("client ignores rate limits, closing");
                         break;
                     }
-                    Err(err("rate_limited", "too many requests; slow down"))
+                    Err(err("rate_limited", "Too many requests in a short time. Wait a moment, then try again."))
                 };
                 drop(bytes);
                 // Waiting here (not dropping) applies backpressure to this client
@@ -326,14 +326,14 @@ impl Conn {
     fn authed(&self) -> Result<(Id, Id, Role), WireError> {
         match self.auth {
             Auth::Done { account, endpoint, role } => Ok((account, endpoint, role)),
-            _ => Err(err("unauthorized", "authenticate first")),
+            _ => Err(err("unauthorized", "Not signed in to the server yet. Wait until Volery is connected, then try again.")),
         }
     }
 
     fn client(&self) -> Result<(Id, Id), WireError> {
         match self.authed()? {
             (a, e, Role::Client) => Ok((a, e)),
-            _ => Err(err("forbidden", "only clients may do this")),
+            _ => Err(err("forbidden", "Only a browser can do this, not a device.")),
         }
     }
 
@@ -420,11 +420,11 @@ impl Conn {
             Request::RegisterPush { endpoint: url } => {
                 let (account, client) = self.client()?;
                 if url.len() > 2048 || !push_url_allowed(&url, self.st.config.allow_insecure_push) {
-                    return Err(err("invalid", "push endpoints must be https:// URLs of a public push service"));
+                    return Err(err("invalid", "This browser's notification service isn't supported: it must be a public https:// push service."));
                 }
                 if self.st.db.add_push_endpoint(&account, &client, &url).map_err(internal)? > 50 {
                     self.st.db.remove_push_endpoint(&account, &url).map_err(internal)?;
-                    return Err(err("too_many", "too many push subscriptions on this account"));
+                    return Err(err("too_many", "Too many browsers have notifications turned on for this account. Turn them off in browsers you no longer use, then try again."));
                 }
                 Ok(Response::Ok)
             }
@@ -440,9 +440,9 @@ impl Conn {
             }
             Request::SetRetention { days } => {
                 let (account, endpoint) = self.client()?;
-                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "The server has no record of this account."))?;
                 if !r.is_admin(&endpoint) {
-                    return Err(err("forbidden", "only admins can change retention"));
+                    return Err(err("forbidden", "Only an admin can change how long chat history is kept."));
                 }
                 self.st.db.set_retention_days(&account, days.min(36_500)).map_err(internal)?;
                 Ok(Response::Ok)
@@ -450,7 +450,7 @@ impl Conn {
             Request::CreateAccount { roster, backup_id, backup, signup_token } => self.create_account(roster, backup_id, backup, signup_token),
             Request::FetchBackup { backup_id } => match self.st.db.backup(&backup_id).map_err(internal)? {
                 Some((account, backup)) => Ok(Response::Backup { account, backup }),
-                None => Err(err("not_found", "no backup for this recovery kit")),
+                None => Err(err("not_found", "This server has nothing saved for that recovery key. Check that you typed it correctly and that this is the right server.")),
             },
             Request::Enrol { token, endpoint, sig_pk, kem_pk, mac, info_ct } => self.enrol(token, endpoint, sig_pk, kem_pk, mac, info_ct),
             Request::EnrolStatus { token } => self.enrol_status(&token),
@@ -458,7 +458,7 @@ impl Conn {
             Request::Auth { sig } => self.auth(&sig),
             Request::LinkOffer { link_id, endpoint, sig_pk, kem_pk, mac } => {
                 if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() || mac.len() != MAC_LEN {
-                    return Err(err("invalid", "bad keys"));
+                    return Err(err("invalid", "The server couldn't accept this browser's keys. Reload the page and try again."));
                 }
                 // Offers are anonymous and kept server-wide: limit each network too.
                 if let Some(src) = &self.source
@@ -466,14 +466,14 @@ impl Conn {
                 {
                     return Err(err("rate_limited", "too many browsers were linked from this network recently; try again in 15 minutes"));
                 }
-                if !self.st.db.create_link(&link_id, &endpoint, &sig_pk, &kem_pk, &mac, MAX_LIVE_LINKS, LINK_TTL).map_err(|_| err("conflict", "link id in use"))? {
+                if !self.st.db.create_link(&link_id, &endpoint, &sig_pk, &kem_pk, &mac, MAX_LIVE_LINKS, LINK_TTL).map_err(|_| err("conflict", "That link code is already in use. Start linking again to get a new code."))? {
                     return Err(err("rate_limited", "too many browsers are being linked right now; try again in 15 minutes"));
                 }
                 Ok(Response::Ok)
             }
             Request::LinkPoll { link_id } => match self.st.db.link(&link_id).map_err(internal)? {
                 Some(l) if now() - l.created < LINK_TTL => Ok(Response::LinkResult { account: l.account, wrapped_keyring: l.wrapped }),
-                _ => Err(err("not_found", "link expired or unknown")),
+                _ => Err(err("not_found", "This link code has expired or isn't valid. Start linking again to get a new code.")),
             },
             Request::Send { env } => self.send(env),
             Request::Ack { cursor } => {
@@ -490,9 +490,9 @@ impl Conn {
             }
             Request::DeleteSession { session } => {
                 let (account, endpoint) = self.client()?;
-                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "The server has no record of this account."))?;
                 if !r.is_admin(&endpoint) {
-                    return Err(err("forbidden", "only admins can delete history"));
+                    return Err(err("forbidden", "Only an admin can delete chat history."));
                 }
                 self.st.db.delete_session(&account, &session).map_err(internal)?;
                 self.st.recount(&account);
@@ -508,7 +508,7 @@ impl Conn {
             }
             Request::GetRosterFor { account } => {
                 if self.st.roster(&account).is_none() {
-                    return Err(err("not_found", "unknown account"));
+                    return Err(err("not_found", "This server has no such account. Check that you're using the right server."));
                 }
                 Ok(Response::Roster { chain: self.st.db.rosters(&account).map_err(internal)? })
             }
@@ -527,35 +527,35 @@ impl Conn {
                     Some(l) if l.account.is_none() && now() - l.created < LINK_TTL => {
                         Ok(Response::LinkOffer { endpoint: l.endpoint, sig_pk: l.sig_pk, kem_pk: l.kem_pk, mac: l.mac })
                     }
-                    _ => Err(err("not_found", "link expired or unknown")),
+                    _ => Err(err("not_found", "This link code has expired or isn't valid. Start linking again to get a new code.")),
                 }
             }
             Request::LinkComplete { link_id, wrapped_keyring } => {
                 let (account, _) = self.client()?;
-                let l = self.st.db.link(&link_id).map_err(internal)?.ok_or_else(|| err("not_found", "unknown link"))?;
-                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                let l = self.st.db.link(&link_id).map_err(internal)?.ok_or_else(|| err("not_found", "This link code has expired or isn't valid. Start linking again to get a new code."))?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "The server has no record of this account."))?;
                 // The roster entry must be the very keys the new browser offered.
                 match r.entry(&l.endpoint) {
                     Some(e) if e.role == Role::Client && e.sig_pk == l.sig_pk && e.kem_pk == l.kem_pk => {}
-                    _ => return Err(err("invalid", "publish a roster containing the new client first")),
+                    _ => return Err(err("invalid", "The new browser hasn't been added to the account yet. Approve it again.")),
                 }
                 if wrapped_keyring.len() > 64 * 1024 || !self.st.db.complete_link(&link_id, &account, &wrapped_keyring, now() - LINK_TTL).map_err(internal)? {
-                    return Err(err("not_found", "link expired or already completed"));
+                    return Err(err("not_found", "This link code has expired or was already used. Start linking again to get a new code."));
                 }
                 Ok(Response::Ok)
             }
             Request::UpdateBackup { backup_id, backup } => {
                 let (account, endpoint) = self.client()?;
-                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "The server has no record of this account."))?;
                 if !r.is_admin(&endpoint) {
-                    return Err(err("forbidden", "only admins can change the recovery backup"));
+                    return Err(err("forbidden", "Only an admin can update the recovery backup."));
                 }
                 if backup.len() > 64 * 1024 {
-                    return Err(err("invalid", "bad backup"));
+                    return Err(err("invalid", "The recovery backup sent to the server isn't valid."));
                 }
                 // The id comes from the recovery kit, which never changes.
                 if !self.st.db.update_backup(&account, &backup_id, &backup).map_err(internal)? {
-                    return Err(err("invalid", "backup doesn't belong to this account's recovery kit"));
+                    return Err(err("invalid", "This backup doesn't match this account's recovery key."));
                 }
                 Ok(Response::Ok)
             }
@@ -567,7 +567,7 @@ impl Conn {
     }
 
     fn create_account(&mut self, roster: SignedRoster, backup_id: Vec<u8>, backup: Vec<u8>, token: Option<String>) -> Reply {
-        let closed = || err("signup_closed", "this server is not accepting new accounts");
+        let closed = || err("signup_closed", "This server isn't accepting new accounts.");
         match &self.st.config.signup {
             Signup::Open => {}
             Signup::First => {
@@ -578,7 +578,7 @@ impl Conn {
             Signup::Token(t) => {
                 // Guesses are limited server-wide, not per connection.
                 if !self.st.signup_attempt_allowed() {
-                    return Err(err("rate_limited", "too many sign-up attempts; try again in a minute"));
+                    return Err(err("rate_limited", "Too many sign-up attempts. Try again in a minute."));
                 }
                 if !token.as_deref().is_some_and(|g| crate::ct_eq(g.as_bytes(), t.as_bytes())) {
                     self.st.signup_failed();
@@ -587,15 +587,18 @@ impl Conn {
             }
         }
         if backup_id.len() != 32 || backup.len() > 64 * 1024 {
-            return Err(err("invalid", "bad backup"));
+            return Err(err("invalid", "The recovery backup sent to the server isn't valid."));
         }
-        let r = roster.verify_genesis(None).map_err(|e| err("invalid", e.to_string()))?;
+        let r = roster.verify_genesis(None).map_err(|e| {
+            tracing::warn!("new account refused: {e}");
+            err("invalid", "The new account's keys didn't pass verification, so it wasn't created.")
+        })?;
         if r.live(Role::Client).count() != 1 || r.live(Role::Device).count() != 0 {
-            return Err(err("invalid", "genesis roster must contain exactly one client and the recovery key"));
+            return Err(err("invalid", "A new account must start with exactly one browser and its recovery key."));
         }
         // `first`: checked again inside the insert's transaction, so two racing sign-ups can't both win.
         let first_only = self.st.config.signup == Signup::First;
-        if !self.st.db.create_account(&r.account, &roster, &backup_id, &backup, first_only).map_err(|_| err("conflict", "account exists"))? {
+        if !self.st.db.create_account(&r.account, &roster, &backup_id, &backup, first_only).map_err(|_| err("conflict", "This account already exists."))? {
             return Err(closed());
         }
         tracing::info!(account = %hex::encode(r.account), "account created");
@@ -604,15 +607,15 @@ impl Conn {
     }
 
     fn enrol(&mut self, token: String, endpoint: Id, sig_pk: Vec<u8>, kem_pk: Vec<u8>, mac: Vec<u8>, info_ct: Vec<u8>) -> Reply {
-        let e = self.st.db.enrolment(&token).map_err(internal)?.ok_or_else(|| err("not_found", "unknown or expired token"))?;
+        let e = self.st.db.enrolment(&token).map_err(internal)?.ok_or_else(|| err("not_found", "This join code has expired or isn't valid. In the web app, open Devices -> Add device to get a new one."))?;
         if e.expires < now() {
-            return Err(err("not_found", "unknown or expired token"));
+            return Err(err("not_found", "This join code has expired or isn't valid. In the web app, open Devices -> Add device to get a new one."));
         }
         if e.endpoint.is_some_and(|id| id != endpoint) {
-            return Err(err("conflict", "token already used by another device"));
+            return Err(err("conflict", "This join code was already used by another device. In the web app, open Devices -> Add device to get a new one."));
         }
         if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() || mac.len() != MAC_LEN || info_ct.len() > 4096 {
-            return Err(err("invalid", "bad keys"));
+            return Err(err("invalid", "The server couldn't accept this device's keys. Update voleryd and try again."));
         }
         self.st.db.fill_enrolment(&token, &endpoint, &sig_pk, &kem_pk, &mac, &info_ct).map_err(internal)?;
         self.st.push_clients(&e.account, Push::EnrolPending { token, endpoint, sig_pk, kem_pk, mac, info_ct }, None);
@@ -620,7 +623,7 @@ impl Conn {
     }
 
     fn enrol_status(&self, token: &str) -> Reply {
-        let e = self.st.db.enrolment(token).map_err(internal)?.ok_or_else(|| err("not_found", "unknown token"))?;
+        let e = self.st.db.enrolment(token).map_err(internal)?.ok_or_else(|| err("not_found", "This join code isn't valid. In the web app, open Devices -> Add device to get a new one."))?;
         let approved = match (e.endpoint, self.st.roster(&e.account)) {
             (Some(ep), Some((r, _))) => r.entry(&ep).is_some_and(|x| x.role == Role::Device && x.sig_pk == e.sig_pk),
             _ => false,
@@ -628,7 +631,7 @@ impl Conn {
         if approved {
             Ok(Response::EnrolStatus { account: Some(e.account), roster: Some(self.st.db.rosters(&e.account).map_err(internal)?) })
         } else if e.expires < now() {
-            Err(err("not_found", "token expired"))
+            Err(err("not_found", "This join code expired before it was approved. In the web app, open Devices -> Add device to get a new one."))
         } else {
             Ok(Response::EnrolStatus { account: Some(e.account), roster: None })
         }
@@ -638,10 +641,10 @@ impl Conn {
         // A connection is one endpoint for its whole life: re-authenticating would
         // leave the first registration behind.
         if matches!(self.auth, Auth::Done { .. }) {
-            return Err(err("conflict", "already authenticated; open a new connection"));
+            return Err(err("conflict", "This connection is already signed in."));
         }
         let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "unknown account"))?;
-        r.entry(&endpoint).ok_or_else(|| err("unauthorized", "unknown or revoked endpoint"))?;
+        r.entry(&endpoint).ok_or_else(|| err("unauthorized", "This browser or device isn't part of the account (unknown or revoked)."))?;
         let nonce = volery_crypto::rng::random_array::<32>().map_err(internal)?.to_vec();
         self.auth = Auth::Challenged { account, endpoint, nonce: nonce.clone() };
         Ok(Response::Challenge { nonce, server_id: self.st.server_id })
@@ -649,14 +652,14 @@ impl Conn {
 
     fn auth(&mut self, signature: &[u8]) -> Reply {
         let Auth::Challenged { account, endpoint, ref nonce } = self.auth else {
-            return Err(err("unauthorized", "say hello first"));
+            return Err(err("unauthorized", "Sign-in to the server was interrupted. Reconnect and try again."));
         };
         let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "unknown account"))?;
-        let entry = r.entry(&endpoint).ok_or_else(|| err("unauthorized", "unknown or revoked endpoint"))?;
+        let entry = r.entry(&endpoint).ok_or_else(|| err("unauthorized", "This browser or device isn't part of the account (unknown or revoked)."))?;
         let vk = sig::VerifyingKey::from_bytes(&entry.sig_pk).map_err(internal)?;
-        let s = sig::Signature::from_bytes(signature).map_err(|_| err("unauthorized", "bad signature"))?;
+        let s = sig::Signature::from_bytes(signature).map_err(|_| err("unauthorized", "Sign-in to the server failed: this browser or device couldn't prove its identity."))?;
         vk.verify("ws-auth", &auth_message(&self.st.server_id, nonce, &account, &endpoint), &s)
-            .map_err(|_| err("unauthorized", "bad signature"))?;
+            .map_err(|_| err("unauthorized", "Sign-in to the server failed: this browser or device couldn't prove its identity."))?;
         let role = entry.role;
         self.auth = Auth::Done { account, endpoint, role };
         // A device's pushes wait behind its inbox replay (set before it can get any).
@@ -664,7 +667,7 @@ impl Conn {
         if !self.st.register(endpoint, Online { account, role, tx: self.tx.clone(), kill: self.kill.clone() }) {
             self.auth = Auth::None;
             self.hold.store(false, Ordering::Release);
-            return Err(err("too_many_connections", "this endpoint has too many open connections"));
+            return Err(err("too_many_connections", "Too many Volery tabs or connections are open from this browser or device. Close some, then try again."));
         }
         tracing::debug!(endpoint = %hex::encode(endpoint), ?role, "authenticated");
 
@@ -698,33 +701,33 @@ impl Conn {
         let (account, endpoint, role) = self.authed()?;
         let h = &env.header;
         if h.account != account || h.from != endpoint {
-            return Err(err("forbidden", "envelope account/sender mismatch"));
+            return Err(err("forbidden", "This message names a different sender or account, so the server refused it."));
         }
-        let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "no roster"))?;
+        let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "The server has no record of this account."))?;
         // The server checks signatures too, so it never stores or forwards forgeries.
-        let vk = r.verifying_key(&endpoint).map_err(|_| err("unauthorized", "revoked"))?;
-        volery_protocol::verify(&env, &vk).map_err(|_| err("invalid", "bad envelope signature"))?;
+        let vk = r.verifying_key(&endpoint).map_err(|_| err("unauthorized", "This browser or device was removed from the account (revoked)."))?;
+        volery_protocol::verify(&env, &vk).map_err(|_| err("invalid", "This message didn't pass the server's signature check, so it was refused."))?;
         if h.to.endpoints.iter().any(|e| r.entry(e).is_none()) {
-            return Err(err("invalid", "unknown recipient"));
+            return Err(err("invalid", "This message is addressed to a browser or device that isn't part of the account."));
         }
         if h.kind.in_session_log() != h.session.is_some() && h.kind != Kind::Live {
-            return Err(err("invalid", "session envelopes need a session; others mustn't have one"));
+            return Err(err("invalid", "This message is malformed (it doesn't say which chat it belongs to correctly), so the server refused it."));
         }
         if matches!(h.kind, Kind::Live) && h.session.is_none() {
-            return Err(err("invalid", "live envelopes belong to a session"));
+            return Err(err("invalid", "This live update doesn't say which chat it belongs to, so the server refused it."));
         }
         if (h.kind == Kind::Slot) != h.slot.is_some() {
-            return Err(err("invalid", "slot name missing or misplaced"));
+            return Err(err("invalid", "This status update is malformed, so the server refused it."));
         }
         if h.slot.as_deref().is_some_and(|n| n.starts_with("policy:")) && role != Role::Client {
-            return Err(err("forbidden", "only browsers set device policy"));
+            return Err(err("forbidden", "Only a browser can change a device's settings."));
         }
         if matches!(h.kind, Kind::Rpc) && role != Role::Client {
-            return Err(err("forbidden", "only clients send requests"));
+            return Err(err("forbidden", "Only a browser can send requests to a device."));
         }
         let bytes = env.to_cbor();
         if bytes.len() > MAX_FRAME {
-            return Err(err("too_large", "envelope too large"));
+            return Err(err("too_large", "This message is too large for the server."));
         }
         // Who may write into an existing session: the account's clients, the session's
         // device, and the endpoint that opened it (an orchestrating device). Checked
@@ -733,13 +736,13 @@ impl Conn {
             let session = h.session.expect("checked");
             if let Some((acc, device, _)) = self.st.db.session_owner(&session).map_err(internal)? {
                 if acc != account {
-                    return Err(err("forbidden", "session belongs to another account"));
+                    return Err(err("forbidden", "This chat belongs to another account."));
                 }
                 if role == Role::Device && device != Some(endpoint) {
                     // Sessions stored before openers were recorded have none: allowed, as before.
                     let opener = self.st.db.session_opener(&session).map_err(internal)?;
                     if opener.is_some_and(|o| o != endpoint) {
-                        return Err(err("forbidden", "not your session"));
+                        return Err(err("forbidden", "You don't have access to this chat."));
                     }
                 }
             }
@@ -749,7 +752,7 @@ impl Conn {
         let old_slot = if h.kind == Kind::Slot { self.st.db.slot_len(&account, &endpoint, slot_name).map_err(internal)?.unwrap_or(0) } else { 0 };
         let reserved = (bytes.len() as u64).saturating_sub(old_slot);
         if h.kind.stored() && !self.st.reserve(&account, reserved) {
-            return Err(err("quota", "this account's storage is full; delete old sessions or upgrade"));
+            return Err(err("quota", "This account's storage on the server is full. Delete old chats to make room."));
         }
         let recipients: Vec<Id> = h.to.endpoints.iter().copied().filter(|e| e != &endpoint).collect();
         let stored = match h.kind {
@@ -774,9 +777,9 @@ impl Conn {
                     self.st.release(&account, reserved);
                 }
                 return Err(match e {
-                    StoreError::Duplicate => err("duplicate", "envelope id already used"),
-                    StoreError::NoSession => err("not_found", "unknown session"),
-                    StoreError::SessionExists => err("conflict", "session already exists"),
+                    StoreError::Duplicate => err("duplicate", "This message was already sent."),
+                    StoreError::NoSession => err("not_found", "The server has no record of this chat."),
+                    StoreError::SessionExists => err("conflict", "This chat already exists."),
                     StoreError::Db(e) => internal(e),
                 });
             }
@@ -803,17 +806,17 @@ impl Conn {
     fn send_push(&mut self, url: String, body: Vec<u8>, urgency: String, topic: Option<String>) -> Reply {
         let (account, device, role) = self.authed()?;
         if role != Role::Device {
-            return Err(err("forbidden", "only devices send notifications"));
+            return Err(err("forbidden", "Only a device can send notifications."));
         }
         let vapid_ok = self.st.vapid.is_some();
         // Only to endpoints a current browser of this account registered: no open relay.
-        let client = self.st.db.push_endpoint_client(&account, &url).map_err(internal)?.ok_or_else(|| err("not_found", "unknown push endpoint"))?;
-        let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "no roster"))?;
+        let client = self.st.db.push_endpoint_client(&account, &url).map_err(internal)?.ok_or_else(|| err("not_found", "That browser hasn't turned on notifications."))?;
+        let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "The server has no record of this account."))?;
         if r.entry(&client).is_none() || !vapid_ok {
-            return Err(err("not_found", "push endpoint no longer valid"));
+            return Err(err("not_found", "That browser's notifications are no longer available."));
         }
         if body.len() > 4096 || !self.st.push_allowed(&device) {
-            return Err(err("rate_limited", "too many or too large notifications"));
+            return Err(err("rate_limited", "Too many notifications, or one that's too large. Try again later."));
         }
         let urgency = if ["very-low", "low", "normal", "high"].contains(&urgency.as_str()) { urgency } else { "normal".into() };
         let topic = topic.filter(|t| t.len() <= 32 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
@@ -865,9 +868,9 @@ impl Conn {
 
     fn get_records(&self, session: Id, before: Option<u64>, limit: u32) -> Reply {
         let (account, endpoint, role) = self.authed()?;
-        let (acc, device, count) = self.st.db.session_owner(&session).map_err(internal)?.ok_or_else(|| err("not_found", "unknown session"))?;
+        let (acc, device, count) = self.st.db.session_owner(&session).map_err(internal)?.ok_or_else(|| err("not_found", "The server has no record of this chat."))?;
         if acc != account || (role == Role::Device && device != Some(endpoint)) {
-            return Err(err("forbidden", "not your session"));
+            return Err(err("forbidden", "You don't have access to this chat."));
         }
         let (page, keys) = self.st.db.records(&session, before, limit.clamp(1, 1000), PAGE_BUDGET).map_err(internal)?;
         Ok(Response::Records {
@@ -878,9 +881,12 @@ impl Conn {
     }
 
     fn publish_roster(&mut self, account: Id, signed: SignedRoster) -> Reply {
-        let (prev, prev_signed) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
-        let next = signed.verify_successor(&prev_signed, &prev).map_err(|e| err("invalid", e.to_string()))?;
-        self.st.db.append_roster(&account, next.version, &signed).map_err(|_| err("conflict", "roster version already exists"))?;
+        let (prev, prev_signed) = self.st.roster(&account).ok_or_else(|| err("not_found", "The server has no record of this account."))?;
+        let next = signed.verify_successor(&prev_signed, &prev).map_err(|e| {
+            tracing::warn!("update to the list of devices and browsers refused: {e}");
+            err("invalid", "This change to your list of devices and browsers didn't pass verification, so the server refused it.")
+        })?;
+        self.st.db.append_roster(&account, next.version, &signed).map_err(|_| err("conflict", "Someone else changed the list of devices and browsers at the same time. Try again."))?;
         let revoked: Vec<Id> = next.entries.iter().filter(|e| e.revoked).map(|e| e.id).collect();
         self.st.set_roster(account, next, signed.clone());
         self.st.push_all(&account, Push::Roster { roster: signed });

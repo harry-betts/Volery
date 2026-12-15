@@ -65,7 +65,7 @@ impl Daemon {
                 "git.diff" => git_diff(&params, &allowed).await,
                 "workspace.list" => Ok(workspace_list().await),
                 // Changing things on the device: admins only.
-                "workspace.archive" | "git.commit" | "git.push" | "gh.pr_create" | "shell.run" if !admin => Err("only admin browsers can do this".into()),
+                "workspace.archive" | "git.commit" | "git.push" | "gh.pr_create" | "shell.run" if !admin => Err("Only an admin can do this. Ask an admin of this account, or ask them to make this browser an admin.".into()),
                 "workspace.archive" => crate::workspaces::archive(str_param(&params, "id"), params.get("force").and_then(Value::as_bool).unwrap_or(false)).await.map(|_| json!({})),
                 "git.commit" => git_commit(&params, &allowed).await,
                 "git.push" => git_push(&params, &allowed).await,
@@ -76,8 +76,8 @@ impl Daemon {
                 "orchestrator.get" => Ok(crate::byok::public_config()),
                 // Holds the model API key: admins only. The key never leaves the device again.
                 "orchestrator.set" if admin => crate::byok::save_config(&params),
-                "orchestrator.set" => Err("only admin browsers can change the orchestrator".into()),
-                m => Err(format!("unknown method {m:?}")),
+                "orchestrator.set" => Err("Only an admin can change the built-in orchestrator.".into()),
+                m => Err(format!("This device's voleryd doesn't support {m:?} yet. Update voleryd on the device.")),
             };
             let redetect = method == "orchestrator.set";
             let _ = ev.send(Ev::RpcDone { to: from, id, result, redetect });
@@ -222,7 +222,7 @@ async fn workspace_list() -> Value {
 fn text(params: &Value, key: &str, max: usize) -> Result<String, String> {
     let t = str_param(params, key).trim();
     if t.is_empty() || t.len() > max {
-        return Err(format!("{key} is required (at most {max} characters)"));
+        return Err(format!("A {key} is needed (at most {max} characters)."));
     }
     Ok(t.to_owned())
 }
@@ -290,7 +290,7 @@ async fn gh_pr_status(params: &Value, allowed: &[String]) -> Result<Value, Strin
         // No PR for this branch yet (or gh isn't set up): not an error for the UI.
         return Ok(json!({ "pr": null, "message": out.trim() }));
     }
-    let v: Value = serde_json::from_str(&out).map_err(|_| "unexpected gh output".to_string())?;
+    let v: Value = serde_json::from_str(&out).map_err(|_| "The GitHub CLI (gh) gave an answer Volery couldn't read.".to_string())?;
     let checks: Vec<Value> = v["statusCheckRollup"]
         .as_array()
         .into_iter()
@@ -338,7 +338,7 @@ async fn git_diff(params: &Value, allowed: &[String]) -> Result<Value, String> {
     let base = match (str_param(params, "base"), crate::workspaces::containing(&dir)) {
         ("workspace", Some(w)) => w.base,
         ("" | "HEAD" | "workspace", _) => "HEAD".to_owned(),
-        (b, _) => git(&dir, &["rev-parse", "--verify", &format!("{b}^{{commit}}")]).await.map_err(|_| format!("unknown base {b:?}"))?.trim().to_owned(),
+        (b, _) => git(&dir, &["rev-parse", "--verify", &format!("{b}^{{commit}}")]).await.map_err(|_| format!("{b:?} isn't a branch or commit in this repository."))?.trim().to_owned(),
     };
     // Paths unquoted (accents) in the diff headers.
     let q = ["-c", "core.quotePath=false"];

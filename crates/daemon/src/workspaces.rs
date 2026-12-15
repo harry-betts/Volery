@@ -82,7 +82,7 @@ pub async fn create(repo: &Path, branch: &str, base: Option<&str>) -> Result<Wor
     let top = PathBuf::from(git(repo, &["rev-parse", "--show-toplevel"]).await.map_err(|_| format!("{} isn't a git repository", repo.display()))?);
     git(&top, &["check-ref-format", "--branch", branch]).await.map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
     if branch.starts_with('-') {
-        return Err("invalid branch name".into());
+        return Err(format!("{branch:?} isn't a valid branch name"));
     }
     let id = hex::encode(volery_crypto::rng::random_array::<6>().map_err(|e| e.to_string())?);
     let name = top.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "repo".into());
@@ -95,7 +95,7 @@ pub async fn create(repo: &Path, branch: &str, base: Option<&str>) -> Result<Wor
         let head = git(&top, &["rev-parse", "HEAD"]).await?;
         git(&top, &["merge-base", &head, branch]).await.unwrap_or(head)
     } else {
-        git(&top, &["rev-parse", "--verify", &format!("{}^{{commit}}", base.unwrap_or("HEAD"))]).await.map_err(|_| format!("unknown base {:?}", base.unwrap_or("HEAD")))?
+        git(&top, &["rev-parse", "--verify", &format!("{}^{{commit}}", base.unwrap_or("HEAD"))]).await.map_err(|_| format!("{:?} isn't a branch or commit in this repository", base.unwrap_or("HEAD")))?
     };
     if exists {
         git(&top, &["worktree", "add", "--", &p, branch]).await?;

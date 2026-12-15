@@ -72,7 +72,7 @@ async function tx<T>(stores: string | string[], mode: IDBTransactionMode, body: 
     const r = body(t);
     t.oncomplete = () => res(r ? r.result : undefined);
     t.onerror = () => rej(t.error);
-    t.onabort = () => rej(t.error ?? new Error("storage transaction aborted"));
+    t.onabort = () => rej(t.error ?? new Error("Saving to this browser's storage failed. Reload the page and try again."));
   });
 }
 
@@ -455,7 +455,8 @@ function deliver(cursor: number, index: number | null, env: Uint8Array) {
   try {
     ev = client.receive(env, index ?? undefined) as CoreEvent | null;
   } catch (e) {
-    emit({ type: "warning", message: `Rejected a message that failed verification: ${String(e)}` });
+    console.warn("message rejected:", e);
+    emit({ type: "warning", message: "A message that didn't pass verification was ignored." });
     return;
   } finally {
     // Only once it was processed, so a later Sync doesn't skip what came before it.
@@ -582,12 +583,25 @@ async function loadSessions(before: number | null) {
   emit({ type: "sessions", metas: metas.map(({ open: _, ...m }) => m), more: sessionsMore });
 }
 
+/** Verifies and adopts a roster chain. The core explains most rejections
+ * itself (in sentences); a raw protocol error ("invalid: …", "crypto: …") is put in plain words,
+ * with the details in the console. */
+function adoptChain(c: Client, chain: Uint8Array[]) {
+  try {
+    return c.applyChain(chain);
+  } catch (e) {
+    console.warn("roster chain rejected:", e);
+    if (!/^(Error: )?[a-z]/.test(String(e))) throw e;
+    throw new Error("The list of devices and browsers the server sent didn't pass verification, so Volery didn't use it. Reload the page to try again.");
+  }
+}
+
 /** Fetches and adopts the server's roster chain. `settle` (on a new
  * connection, holding the roster lock): a removal whose publish was cut off
  * and that the server doesn't have never happened. */
 async function refreshRoster(settle = false) {
   const r = await request((id) => Client.frameSimple(id, "get_roster"));
-  emit({ type: "roster", roster: client!.applyChain(r.chain as Uint8Array[]) });
+  emit({ type: "roster", roster: adoptChain(client!, r.chain as Uint8Array[]) });
   if (settle) client!.dropUnpublishedRemoval();
   releaseHeld();
   // Keeps the newest roster seen (rollback protection), and keys settled from an interrupted removal.
@@ -902,7 +916,7 @@ const methods: RpcMethods = {
     const b = await anonRequest((id) => frameFetchBackup(id, kit));
     const c = recoverClient(kit, b.backup as Uint8Array);
     const r = await anonRequest((id) => c.frameGetRosterFor(id));
-    c.applyChain(r.chain as Uint8Array[]);
+    adoptChain(c, r.chain as Uint8Array[]);
     await anonRequest((id) => c.frameAddSelf(id, name));
     c.commitRoster();
     client = c;

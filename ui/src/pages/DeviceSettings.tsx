@@ -168,10 +168,16 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
           </select>
         </Field>
         <Field label="Model">
-          <input className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder={kind === "openai" ? "e.g. gpt-5" : "model id"} spellCheck={false} />
+          <input
+            className={inputClass}
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder={kind === "openai" ? "e.g. gpt-5" : "Model name from the provider"}
+            spellCheck={false}
+          />
         </Field>
         {kind !== "anthropic" && (
-          <Field label="Endpoint" hint={kind === "openai" ? "Leave empty for api.openai.com." : undefined}>
+          <Field label="API address" hint={kind === "openai" ? "Leave empty for api.openai.com." : undefined}>
             <input className={inputClass} value={base} onChange={(e) => setBase(e.target.value)} placeholder="https://…/v1" spellCheck={false} />
           </Field>
         )}
@@ -206,7 +212,7 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
         </Button>
         {cfg?.configured ? (
           <Button variant="ghost" disabled={busy} onClick={() => void save(true)}>
-            Remove
+            Remove orchestrator
           </Button>
         ) : (
           <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
@@ -216,7 +222,7 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
       </div>
       <p className="text-[13px] leading-relaxed text-muted">
         {kind === "ollama" ? "Runs on this device; nothing leaves it." : "Calls go from this device to the provider with your key; you pay the provider directly."} The orchestrator
-        only gets to use the devices you grant a task, and can't approve anything.
+        can only use the devices you pick for a task, and can't approve agents' requests itself.
       </p>
     </div>
   );
@@ -255,7 +261,9 @@ function AgentCatalog({ id, name, online, installed }: { id: string; name: strin
       // The device looks for agents before it answers, so the reply is up to date.
       const r = (await core.rpc(id, "agents.refresh")) as { agents?: { id: string; name: string }[] } | null;
       const found = newAgents(installed, r?.agents ?? []);
-      toast(found.length ? `Found ${listNames(found)}.` : `No new agents found on ${name}. Make sure the agent's command is on the PATH of the voleryd service there.`);
+      toast(
+        found.length ? `Found ${listNames(found)}.` : `No new agents found on ${name}. If you just installed one there, restart voleryd so it looks in the new install folder.`,
+      );
     } catch (e) {
       toast(errText(e), "error");
     } finally {
@@ -313,7 +321,7 @@ function AgentsList({ id, online, admin }: { id: string; online: boolean; admin:
   return (
     <div>
       {!reported ? (
-        <p className="text-[14px] text-muted">The device hasn't reported its agents yet (it needs to be online once).</p>
+        <p className="text-[14px] text-muted">No list of agents yet. It appears once the device has been online.</p>
       ) : agents.length === 0 ? (
         <p className="text-[14px] text-muted">No agents found on this device. Install one below.</p>
       ) : (
@@ -384,7 +392,7 @@ function FolderList({ device, online, value, onChange }: { device: string; onlin
     <div className="flex flex-col gap-2">
       <div className="text-[13.5px] font-medium">Folders agents may work in</div>
       {value.length === 0 ? (
-        <p className="text-[13.5px] text-muted">Only the home folder.</p>
+        <p className="text-[13.5px] text-muted">Only the home folder and its subfolders.</p>
       ) : (
         <ul className="flex flex-col gap-1.5">
           {value.map((f) => (
@@ -451,7 +459,7 @@ function PolicySummary({ p, agentNames }: { p: DevicePolicy; agentNames: Record<
       <dt className="text-muted">Always allowed</dt>
       <dd>{kinds.length ? kinds.join(", ") : "Nothing"}</dd>
       <dt className="text-muted">Folders</dt>
-      <dd className="min-w-0 break-words">{p.allowed_cwds.length ? p.allowed_cwds.join(", ") : "Only the home folder"}</dd>
+      <dd className="min-w-0 break-words">{p.allowed_cwds.length ? p.allowed_cwds.join(", ") : "Only the home folder and its subfolders"}</dd>
       <dt className="text-muted">Agents</dt>
       <dd>{p.allowed_agents.length ? p.allowed_agents.map((a) => agentNames[a] ?? a).join(", ") : "All installed agents"}</dd>
       <dt className="text-muted">Chats at once</dt>
@@ -497,7 +505,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
     }
   }, [current, status]);
 
-  if (!p) return <p className="text-[14px] text-muted">The device hasn't reported its policy yet (it needs to be online once).</p>;
+  if (!p) return <p className="text-[14px] text-muted">No permissions to show yet. They appear once the device has been online.</p>;
   if (!admin) {
     return (
       <div className="flex flex-col gap-3">
@@ -553,7 +561,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
         <Field label="Max chats at once" hint="1 to 32.">
           <NumberInput min={1} max={32} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
         </Field>
-        <Field label="Ask timeout (minutes)" hint="Unanswered requests are denied.">
+        <Field label="Deny unanswered requests after (minutes)">
           <NumberInput min={1} max={1440} value={Math.max(1, Math.round(p.approval_timeout_secs / 60))} onChange={(n) => edit({ approval_timeout_secs: n * 60 })} />
         </Field>
       </div>
@@ -577,12 +585,12 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
               </label>
             ))}
           </div>
-          <span className="text-[12.5px] text-muted">None ticked = all installed agents.</span>
+          <span className="text-[12.5px] text-muted">If none are ticked, all installed agents are allowed.</span>
         </div>
       )}
       <p className="flex items-start gap-2 text-[13px] leading-relaxed text-muted">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" />
-        Signed by your account key; the device checks the signature. Settings in a file on the device can make this stricter.
+        The device only accepts these settings signed by your account, so the server can't change them. A policy.local.json file on the device can make them stricter.
       </p>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="primary" disabled={busy || !dirty} onClick={() => void save()}>
@@ -625,7 +633,7 @@ function TaskHosting({ id, host, online, admin, busy, setHost }: { id: string; h
         {admin && (
           <Button disabled={busy} onClick={() => setHost(!host)}>
             {host ? (
-              "Stop hosting"
+              "Stop hosting tasks"
             ) : (
               <>
                 <Sparkles className="size-4" /> Let this device host tasks
@@ -707,7 +715,7 @@ function DeviceSettingsFor({ id }: { id: string }) {
           </dl>
           <Field
             label="Notes for the orchestrator"
-            hint="What this machine is for, where things live. Shown to the orchestrator in tasks. Synced, encrypted, between your browsers."
+            hint="What this device is for and where things are. The orchestrator sees this in tasks. Stored encrypted and shared with your other browsers."
           >
             <textarea
               className={`${inputClass} h-20 resize-y py-2`}
@@ -733,7 +741,7 @@ function DeviceSettingsFor({ id }: { id: string }) {
 
       {admin && (
         <Section title="Remove device">
-          <p className="text-[14px] leading-relaxed text-muted">Its keys stop working immediately. The server disconnects it and every other device ignores it.</p>
+          <p className="text-[14px] leading-relaxed text-muted">It's disconnected at once and can't reconnect, and your other devices ignore it.</p>
           <Button variant="danger" className="mt-3" onClick={() => setConfirm(true)}>
             <Trash2 className="size-4" /> Remove {d.name}
           </Button>
@@ -742,7 +750,7 @@ function DeviceSettingsFor({ id }: { id: string }) {
 
       {confirm && (
         <Modal title={`Remove ${d.name}?`} onClose={() => setConfirm(false)}>
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">You can add it again later with a new install code. Its chat history stays readable here.</p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">You can add it again later with Add a device. Its chat history stays readable here.</p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setConfirm(false)}>Cancel</Button>
             <Button variant="danger" disabled={busy} onClick={() => void edit("revoke")}>

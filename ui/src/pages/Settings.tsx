@@ -51,8 +51,8 @@ function NotificationsCard() {
   return (
     <Card title="Notifications" icon={Bell}>
       <p className="mb-3 text-[14px] leading-relaxed text-muted">
-        Get notified when an agent needs your approval or finishes, even with Volery closed. Your devices encrypt each notification for this browser; the server and the push
-        service can't read it.
+        Get notified when an agent needs your approval or finishes, even with Volery closed. Your devices encrypt each notification for this browser; neither the server nor your
+        browser's push service can read it.
       </p>
       {!supported ? (
         <p className="text-[14px] text-muted">This browser doesn't support web notifications.</p>
@@ -89,9 +89,7 @@ function HistoryCard({ admin }: { admin: boolean }) {
   const options = days !== null && !RETENTION.some((o) => o.days === days) ? [...RETENTION, { days, label: `${days} days` }] : RETENTION;
   return (
     <Card title="History" icon={History}>
-      <p className="mb-3 text-[14px] leading-relaxed text-muted">
-        Chats with no activity for this long are deleted from the server, for every browser. Running chats are never cut short while active.
-      </p>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">Chats with no activity for this long are deleted from the server, for every browser.</p>
       <Field label="Keep chat history">
         <select
           className={inputClass}
@@ -201,8 +199,8 @@ function RecoveryCard({
         <div className="mt-4 rounded-lg border border-warn/40 bg-warn-soft px-3 py-3">
           <div className="text-[14px] font-medium">One step left: confirm your recovery key</div>
           <p className="mt-1 text-[13.5px] leading-relaxed text-fg-soft">
-            This account was created with an older version of Volery, where every browser can open the recovery backup. Enter your recovery key once and the backup is locked to the
-            key, so a browser you remove can't use it to get back in. Nothing else changes, and the key isn't stored or sent.
+            This account was created with an older version of Volery, where every linked browser can open the backup of your account keys, not just the recovery key. Enter the key
+            once to lock the backup to it, so a browser you remove can't use the backup to get back in. Nothing else changes, and the key isn't stored or sent.
           </p>
           {!entering ? (
             <Button className="mt-3" onClick={() => setEntering(true)}>
@@ -334,7 +332,7 @@ function RemoveBrowser({
       {upgradeNeeded && (
         <div className="mt-4 flex flex-col gap-3">
           <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
-            {target.name} can only be fully locked out after you enter your recovery key. Without it, that browser could still open your recovery backup.
+            {target.name} can only be fully locked out after you enter your recovery key. Without it, that browser could still open the backup of your account keys.
           </p>
           <RecoveryKeyInput value={kit} onChange={setKit} disabled={!!working} autoFocus />
         </div>
@@ -347,12 +345,12 @@ function RemoveBrowser({
         {upgradeNeeded ? (
           <>
             <Button variant="ghost" disabled={!!working} onClick={() => void remove(false)}>
-              Remove without the key
+              Remove anyway
             </Button>
             <Button variant="danger" disabled={!!working || kitLength(kit) !== KIT_CHARS} onClick={() => void remove(true)}>
               {working ? (
                 <>
-                  <Spinner /> {working === "upgrading" ? "Setting up key…" : "Removing…"}
+                  <Spinner /> {working === "upgrading" ? "Confirming key…" : "Removing…"}
                 </>
               ) : (
                 "Enter key and remove"
@@ -425,7 +423,8 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
           <span className="text-[14px] leading-relaxed">
             <span className="font-medium">Admin</span>
             <span className="block text-[13px] text-muted">
-              Can add and remove devices and browsers, change policies and delete history. Untick for a teammate who should only chat, approve and work in workspaces.
+              Can add and remove devices and browsers, change settings and delete history. Untick for a teammate who should only chat, approve agent requests and work in
+              workspaces.
             </span>
           </span>
         </label>
@@ -435,7 +434,7 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
             Cancel
           </Button>
           <Button variant="primary" type="submit" disabled={busy || code.trim().length < 40}>
-            {busy ? <Spinner /> : "Link"}
+            {busy ? <Spinner /> : "Link browser"}
           </Button>
         </div>
       </form>
@@ -500,7 +499,7 @@ export function Settings() {
                 <div className="text-[14.5px]">
                   {c.name} {c.isMe && <span className="text-[12.5px] text-accent">· this browser</span>}
                 </div>
-                <div className="text-[12.5px] text-muted">
+                <div className="text-[12.5px] text-muted" title="A short fingerprint of this browser's keys. It should match the code under Encryption on that browser.">
                   Safety code <code>{c.safetyCode}</code>
                 </div>
               </div>
@@ -537,7 +536,7 @@ export function Settings() {
         icon={ShieldCheck}
         action={
           <Button size="sm" onClick={run}>
-            <RefreshCw className="size-4" /> Self-test
+            <RefreshCw className="size-4" /> Run self-test
           </Button>
         }
       >
@@ -560,11 +559,11 @@ export function Settings() {
               <Row label="Signatures" value={test.value.signature} />
               <Row label="Encryption" value={test.value.aead} />
               <Row label="This browser's safety code" value={<code>{me?.safetyCode}</code>} />
-              <Row label="Account" value={<code className="text-[12.5px]">{me?.accountId}</code>} />
+              <Row label="Account ID" value={<code className="text-[12.5px]">{me?.accountId}</code>} />
               <Row label="Device list version" value={version ?? "—"} />
             </div>
             <p className="mt-3 text-[13px] leading-relaxed text-muted">
-              Everything runs in this browser, using the same Rust code as your devices. The server stores only ciphertext and signed public keys.
+              Everything runs in this browser, using the same Rust code as your devices. The server stores only encrypted data and signed public keys.
             </p>
           </>
         )}
@@ -619,7 +618,7 @@ export function Settings() {
         </Modal>
       )}
       {forget && (
-        <Modal title="Delete this browser's keys?" onClose={() => setForget(false)}>
+        <Modal title="Sign out of this browser?" onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">
             {clients.length > 1
               ? "You can get back in later by linking this browser again from another one, or with your recovery key."
@@ -628,7 +627,7 @@ export function Settings() {
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setForget(false)}>Cancel</Button>
             <Button variant="danger" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
-              Delete keys
+              Sign out and delete keys
             </Button>
           </div>
         </Modal>

@@ -258,7 +258,9 @@ function Run({ device, cwd }: { device: string; cwd: string }) {
         </Button>
       </form>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {runs.length === 0 && <p className="py-8 text-center text-[14px] text-muted">Commands run in this workspace on the device, up to 10 minutes each.</p>}
+        {runs.length === 0 && (
+          <p className="py-8 text-center text-[14px] text-muted">Commands run in this workspace's folder on the device. Each one is stopped after 10 minutes.</p>
+        )}
         <div className="flex flex-col gap-3">
           {runs.map((r, i) => (
             <div key={i} className="overflow-hidden rounded-lg border border-border">
@@ -331,7 +333,7 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
         <GitBranch className="size-4 text-muted" />
         <code className="text-fg">{row.workspace.branch}</code>
         <span className="text-muted">
-          · {status.changed} uncommitted · {status.commits} commit{status.commits === 1 ? "" : "s"} since start
+          · {status.changed} uncommitted file{status.changed === 1 ? "" : "s"} · {status.commits} commit{status.commits === 1 ? "" : "s"} since start
         </span>
       </div>
 
@@ -379,7 +381,7 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
           </div>
         ) : (
           <>
-            <input className={inputClass} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder="Title" />
+            <input className={inputClass} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder="Pull request title" />
             <div>
               <Button
                 disabled={!!busy || !prTitle.trim()}
@@ -387,7 +389,7 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
               >
                 {busy === "pr" ? "Opening…" : "Open pull request"}
               </Button>
-              <p className="mt-1.5 text-[12.5px] text-muted">Uses the GitHub CLI (gh) on the device, signed in there. Push first.</p>
+              <p className="mt-1.5 text-[12.5px] text-muted">Opened with the GitHub CLI (gh) on the device, which must be signed in there. Push your commits first.</p>
             </div>
           </>
         )}
@@ -396,7 +398,9 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
       <div className="mt-auto border-t border-border pt-4">
         {discard ? (
           <div className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-soft p-3">
-            <p className="text-[13.5px] text-fg-soft">This workspace has uncommitted changes. Archiving removes them; the branch and its commits stay.</p>
+            <p className="text-[13.5px] text-fg-soft">
+              This workspace has uncommitted changes. Archiving deletes them along with the workspace folder; the branch and its commits are kept.
+            </p>
             <div className="flex gap-2">
               <Button
                 variant="danger"
@@ -420,6 +424,7 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
           <Button
             variant="ghost"
             disabled={!!busy}
+            title="Deletes the workspace folder on the device. The branch and its commits are kept."
             onClick={() =>
               void act(
                 "archive",

@@ -386,7 +386,7 @@ impl Agent {
                 Ok(a) => a,
                 Err(_) => {
                     forget();
-                    return Err(with_tail(&format!("the agent didn't answer {method} within {} s", d.as_secs()), &self.stderr));
+                    return Err(with_tail(&format!("the agent didn't answer within {} s ({method})", d.as_secs()), &self.stderr));
                 }
             },
         };
@@ -394,7 +394,7 @@ impl Agent {
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<(), String> {
-        write_line(&self.stdin, &json!({"jsonrpc": "2.0", "method": method, "params": params})).await.map_err(|e| format!("write to agent: {e}"))
+        write_line(&self.stdin, &json!({"jsonrpc": "2.0", "method": method, "params": params})).await.map_err(|e| format!("couldn't send to the agent: {e}"))
     }
 
     /// `session/new`; its events go to `events`.
@@ -402,7 +402,7 @@ impl Agent {
         let init = self.initialize().await?;
         let new = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(mcp_servers);
         let resp = self.request_within("session/new", serde_json::to_value(new).map_err(|e| e.to_string())?, START_TIMEOUT).await?;
-        let r: NewSessionResponse = serde_json::from_value(resp.clone()).map_err(|e| format!("bad session/new response: {e}"))?;
+        let r: NewSessionResponse = serde_json::from_value(resp.clone()).map_err(|e| format!("the agent's reply when starting the chat couldn't be read: {e}"))?;
         let token = self.subscribe(&r.session_id.to_string(), events);
         Ok(Started::new(r.session_id, token, init.name, &resp))
     }
@@ -426,7 +426,7 @@ impl Agent {
             };
         }
         if !init.can_load {
-            return Err("this agent can't continue sessions".into());
+            return Err("this agent can't continue earlier chats".into());
         }
         // During the load the agent replays the conversation: route it into a
         // closed channel, so it is dropped (and any permission question in it
@@ -471,7 +471,7 @@ impl Agent {
         }
         let req = PromptRequest::new(session.clone(), blocks);
         let resp = self.request("session/prompt", serde_json::to_value(req).map_err(|e| e.to_string())?).await?;
-        let r: PromptResponse = serde_json::from_value(resp).map_err(|e| format!("bad session/prompt response: {e}"))?;
+        let r: PromptResponse = serde_json::from_value(resp).map_err(|e| format!("the agent's reply couldn't be read: {e}"))?;
         Ok(serde_json::to_value(r.stop_reason).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "end_turn".into()))
     }
 

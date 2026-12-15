@@ -608,7 +608,11 @@ export function PermissionCard({
       <div className={clsx("flex items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
         {allowed ? <Check className="size-4 shrink-0 text-ok" /> : why !== null ? <Minus className="size-4 shrink-0 text-muted" /> : <X className="size-4 shrink-0 text-danger" />}
         <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{it.summary}</code>
-        <span className="shrink-0 text-muted">{why !== null ? `Not needed any more${why ? ` (${why})` : ""}` : capitalise(it.reason ?? (allowed ? "Allowed" : "Denied"))}</span>
+        <span className="shrink-0 text-muted">
+          {why !== null
+            ? `Not needed any more${why ? ` (${why})` : ""}`
+            : capitalise((it.reason ?? (allowed ? "Allowed" : "Denied")).replace(/ for this session$/, " for this chat"))}
+        </span>
       </div>
     );
   }
@@ -631,7 +635,7 @@ export function PermissionCard({
     <div className={clsx("rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
       <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
         <ShieldAlert className="size-[18px] shrink-0 text-warn" />
-        {it.orchestrated ? `The orchestrator's agent asks: ${words.title.toLowerCase()}` : words.title}
+        {it.orchestrated ? `${words.title} (part of a task)` : words.title}
         <span className={clsx("ml-auto shrink-0 text-[12px] font-medium uppercase tracking-[0.05em]", riskTone)}>{it.risk} risk</span>
       </div>
       {it.tool !== it.summary && <p className="mt-1 text-[13px] text-muted">{it.tool}</p>}
@@ -697,7 +701,7 @@ function LoadEarlier({ session }: { session: SessionState }) {
             .finally(() => setBusy(false));
         }}
       >
-        {busy ? "Loading…" : `Show earlier messages (${session.oldest})`}
+        {busy ? "Loading…" : "Show earlier messages"}
       </Button>
     </div>
   );
@@ -935,7 +939,7 @@ export function Composer({
         break;
       }
       if (f.size > MAX_IMAGE_BYTES) {
-        toast(`${f.name || "That image"} is over 2.5 MB.`, "error");
+        toast(`${f.name || "That image"} is too big. Images can be up to 2.5 MB.`, "error");
         continue;
       }
       next.push(await toAttachment(f));
@@ -1153,10 +1157,10 @@ export function Composer({
           )}
         </div>
         <span className={clsx("hidden shrink-0 text-[12px] text-muted", working || !(modes.length || selects.length) ? "md:inline" : "")}>
-          {working ? (hasText ? "Enter: send after this turn · Alt+Enter: stop and send" : "The agent is working") : "Enter to send · Shift+Enter for a new line"}
+          {working ? (hasText ? "Enter: send when it's done · Alt+Enter: stop it and send" : "The agent is working") : "Enter to send · Shift+Enter for a new line"}
         </span>
         {working && onStop && (
-          <Button size="sm" onClick={onStop} aria-label="Stop" className="size-8 px-0" title="Stop">
+          <Button size="sm" onClick={onStop} aria-label="Stop the agent" className="size-8 px-0" title="Stop the agent">
             <Square className="size-3.5 fill-current" />
           </Button>
         )}
@@ -1168,7 +1172,7 @@ export function Composer({
             disabled={disabled || !hasText}
             aria-label="Send"
             className="size-8 px-0"
-            title={working ? "Send after this turn" : "Send"}
+            title={working ? "Send when the agent is done" : "Send"}
           >
             <ArrowUp className="size-4" strokeWidth={2.4} />
           </Button>

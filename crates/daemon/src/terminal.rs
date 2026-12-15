@@ -125,7 +125,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
     let (master, slave) = match open_pty() {
         Ok(p) => p,
         Err(e) => {
-            let _ = ev.send(SessEvent::Failed { error: format!("no terminal available: {e}") });
+            let _ = ev.send(SessEvent::Failed { error: format!("no terminal is available on this device: {e}") });
             return;
         }
     };
@@ -151,7 +151,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
         cmd.env("NO_OPEN_BROWSER", "1");
     }
     let (Ok(i), Ok(o), Ok(e)) = (slave.try_clone(), slave.try_clone(), slave.try_clone()) else {
-        let _ = ev.send(SessEvent::Failed { error: "couldn't set up the terminal".into() });
+        let _ = ev.send(SessEvent::Failed { error: "the device couldn't set it up".into() });
         return;
     };
     cmd.stdin(Stdio::from(i)).stdout(Stdio::from(o)).stderr(Stdio::from(e));

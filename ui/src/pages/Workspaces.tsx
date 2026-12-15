@@ -43,7 +43,9 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="New workspace" onClose={onClose} wide>
-      <p className="mb-4 text-[14px] leading-relaxed text-muted">The agent gets its own git worktree on a new branch, so several agents can work on one repository at once.</p>
+      <p className="mb-4 text-[14px] leading-relaxed text-muted">
+        The agent works on its own branch in a separate copy of the repository folder, so your copy isn't touched and several agents can work at once.
+      </p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Device">
           <select className={inputClass} value={device} onChange={(e) => setDevice(e.target.value)}>
@@ -72,7 +74,7 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
             </Button>
           </div>
         </Field>
-        <Field label="New branch">
+        <Field label="Branch (new or existing)">
           <div className="relative">
             <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
             <input className={clsx(inputClass, "pl-9")} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="feature/better-search" spellCheck={false} />
@@ -189,7 +191,7 @@ export function Workspaces() {
             )
           }
         >
-          Workspaces are git branches on your devices where agents work. Add a device first.
+          In a workspace, an agent works on its own branch of a git repository on one of your devices. Add a device first.
         </Empty>
       ) : items === null ? (
         <Spinner />

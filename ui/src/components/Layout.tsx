@@ -29,7 +29,7 @@ function Connection({ mini }: { mini?: boolean }) {
   const c = useStore((s) => s.connection);
   const err = useStore((s) => s.connectionError);
   if (c === "online") return null;
-  const text = c === "offline" ? "Offline, reconnecting…" : c === "syncing" ? "Decrypting history…" : "Connecting…";
+  const text = c === "offline" ? "Can't reach the server. Retrying…" : c === "syncing" ? "Loading your chats…" : "Connecting…";
   if (mini)
     return (
       <div
@@ -46,7 +46,7 @@ function Connection({ mini }: { mini?: boolean }) {
       title={err}
     >
       {c === "offline" ? <WifiOff className="size-3.5" /> : <span className="size-2 animate-pulse-dot rounded-full bg-accent" />}
-      {c === "offline" ? "Offline, reconnecting…" : c === "syncing" ? "Decrypting history…" : "Connecting…"}
+      {c === "offline" ? "Can't reach the server. Retrying…" : c === "syncing" ? "Loading your chats…" : "Connecting…"}
     </div>
   );
 }

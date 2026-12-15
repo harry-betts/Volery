@@ -90,7 +90,7 @@ export function Onboarding() {
     return (
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Can't reach the server</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">{setup.error}</p>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted">{setup.error} Check that the Volery server is running, then try again.</p>
         <Button className="mt-6" onClick={() => location.reload()}>
           Try again
         </Button>
@@ -152,7 +152,7 @@ export function Onboarding() {
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Create your account</h1>
         <p className="mt-2 text-[15px] leading-relaxed text-muted">
-          This browser gets its own post-quantum keys. They never leave this device unencrypted, and the server only ever sees ciphertext.
+          This browser creates its own post-quantum keys. They never leave it unencrypted, and the server only ever sees encrypted data.
         </p>
         <form
           className="mt-6 flex flex-col gap-4"
@@ -264,8 +264,8 @@ export function Onboarding() {
                   <CodeBox text={linkCode.code} />
                 </div>
                 <p className="mt-4 text-[14px] leading-relaxed text-muted">
-                  Name it <span className="text-fg">“{name.trim() || defaultBrowserName()}”</span> there, so you can tell your browsers apart. That browser will show a safety code.
-                  It should be <code className="text-fg">{linkCode.safetyCode}</code>.
+                  Name it <span className="text-fg">“{name.trim() || defaultBrowserName()}”</span> there, so you can tell your browsers apart. Once linked, that browser lists this
+                  one under Settings → Browsers with the safety code <code className="text-fg">{linkCode.safetyCode}</code>. If it shows a different code, remove it there.
                 </p>
                 <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
                   <Spinner /> Waiting for approval…

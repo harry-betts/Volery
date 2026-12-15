@@ -21,7 +21,7 @@ export function TaskList() {
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Tasks"
-        subtitle="One request, several devices. The orchestrator splits the work and reports back."
+        subtitle="One request, several devices. An orchestrator agent splits up the work, hands it to each device and reports back."
         actions={
           <Link to="/tasks/new" className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110">
             <Sparkles className="size-4" /> New task
@@ -69,7 +69,7 @@ function ChooseHost() {
   };
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      <PageHeader title="New task" subtitle="Tasks are coordinated by an orchestrator on one of your devices, ideally one that's always on." />
+      <PageHeader title="New task" subtitle="Each task is run by an orchestrator agent on one of your devices. Pick one that's usually on." />
       {devices.length === 0 ? (
         <Empty
           title="Add a device first"
@@ -213,7 +213,7 @@ export function NewTask() {
             ))}
           </select>
         </Field>
-        <Field label="Max device chats">
+        <Field label="Most device chats it may start">
           <NumberInput min={1} max={50} value={maxSessions} onChange={setMaxSessions} />
         </Field>
         <Field label="Time limit (minutes)">
@@ -248,7 +248,7 @@ export function NewTask() {
         }}
       />
       <p className="text-[13px] leading-relaxed text-muted">
-        Each device's own agent does the work there. Risky steps still need your approval. What devices report back is treated as data, not instructions.
+        Each device's own agent does the work there. Risky steps still need your approval. The orchestrator is told to treat what devices report as information, not as orders.
       </p>
     </div>
   );
@@ -335,7 +335,7 @@ export function TaskView() {
             </Button>
           )}
           {!ended && (
-            <Button size="sm" variant="ghost" onClick={() => setConfirm("end")} title="End the task and stop its agent processes">
+            <Button size="sm" variant="ghost" onClick={() => setConfirm("end")} title="End the task and stop all its agents">
               <X className="size-4" /> End task
             </Button>
           )}

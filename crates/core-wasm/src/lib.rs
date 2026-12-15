@@ -34,6 +34,11 @@ fn js<E: std::fmt::Display>(e: E) -> JsError {
     JsError::new(&e.to_string())
 }
 
+/// The browser has no verified list of devices and browsers yet (not connected since it loaded).
+fn no_list() -> JsError {
+    JsError::new("This browser hasn't loaded your list of devices and browsers yet. Wait until Volery is connected, then try again.")
+}
+
 fn to_js<T: Serialize>(v: &T) -> Result<JsValue, JsError> {
     Ok(v.serialize(&serde_wasm_bindgen::Serializer::json_compatible())?)
 }
@@ -261,7 +266,7 @@ impl Client {
 
     #[wasm_bindgen(js_name = frameCreateAccount)]
     pub fn frame_create_account(&self, rid: u32, signup_token: Option<String>) -> Result<Vec<u8>, JsError> {
-        let (backup_id, backup, roster) = self.genesis.clone().ok_or_else(|| JsError::new("not a new account"))?;
+        let (backup_id, backup, roster) = self.genesis.clone().ok_or_else(|| JsError::new("There's no new account to create. Reload the page and start again."))?;
         Ok(frame(rid, Request::CreateAccount { roster, backup_id, backup, signup_token }))
     }
 
@@ -277,7 +282,7 @@ impl Client {
 
     #[wasm_bindgen(js_name = frameAuth)]
     pub fn frame_auth(&self, rid: u32, nonce: &[u8], server_id: &[u8]) -> Result<Vec<u8>, JsError> {
-        let sid: Id = server_id.try_into().map_err(|_| JsError::new("bad server id"))?;
+        let sid: Id = server_id.try_into().map_err(|_| JsError::new("The server sent an invalid reply while connecting. Reload the page to try again."))?;
         let s = self.me.sig.sign("ws-auth", &auth_message(&sid, nonce, &self.keyring.account, &self.me.id)).map_err(js)?;
         Ok(frame(rid, Request::Auth { sig: s.as_bytes().to_vec() }))
     }
@@ -322,7 +327,7 @@ impl Client {
     /// to each device's own key). An empty endpoint withdraws it.
     #[wasm_bindgen(js_name = sealPushSlot)]
     pub fn seal_push_slot(&self, endpoint: &str, p256dh: &str, auth: &str) -> Result<Vec<u8>, JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let devices: Vec<Id> = roster.live(Role::Device).map(|e| e.id).collect();
         let p = Payload::PushSubscription { endpoint: endpoint.into(), p256dh: p256dh.into(), auth: auth.into() };
         let to = Recipients { endpoints: devices.clone(), clients: false };
@@ -333,7 +338,7 @@ impl Client {
     /// This browser's device notes for the account's other browsers (slot `notes`).
     #[wasm_bindgen(js_name = sealNotesSlot)]
     pub fn seal_notes_slot(&self, notes: JsValue) -> Result<Vec<u8>, JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let notes: Vec<volery_protocol::payload::NoteEntry> = serde_wasm_bindgen::from_value(notes)?;
         let p = Payload::DeviceNotes { notes };
         let env = session::seal_slot(self.keyring.account, &self.me, Recipients::clients(), "notes", &self.targets(roster, &[])?, &p).map_err(js)?;
@@ -363,12 +368,12 @@ impl Client {
         let chain: Vec<SignedRoster> = chain.iter().map(|b| uncbor(&b.to_vec())).collect::<Result<_, _>>()?;
         let r = SignedRoster::verify_chain(&chain, Some(&self.keyring.fpr)).map_err(js)?;
         if r.account != self.keyring.account {
-            return Err(JsError::new("roster belongs to a different account"));
+            return Err(JsError::new("The server sent the list of devices and browsers of a different account, so it was ignored."));
         }
         if let Some(cur) = &self.roster
             && r.version < cur.version
         {
-            return Err(JsError::new("server offered an older roster"));
+            return Err(JsError::new("The server sent an older list of devices and browsers than this browser has already seen, so it was ignored."));
         }
         // The chain must extend the newest roster this browser ever accepted
         // (persisted, so a reload doesn't reset it). Versions count from 1.
@@ -383,9 +388,9 @@ impl Client {
         if self.keyring.is_old_akk(&r.akk_pk) {
             // We hold a newer account key than this roster names: it predates
             // a rotation we know about, so it's a rollback.
-            return Err(JsError::new("server offered a roster from before the last key rotation"));
+            return Err(JsError::new("The server sent a list of devices and browsers from before your account keys last changed, so it was ignored."));
         }
-        let head = chain.last().ok_or_else(|| JsError::new("empty roster chain"))?;
+        let head = chain.last().ok_or_else(|| JsError::new("The server sent an empty list of devices and browsers, so it was ignored."))?;
         self.roster_mark = Some((r.version, head.digest()));
         if self.pending.as_ref().is_some_and(|(p, _)| p.version <= r.version) {
             // Our proposal was accepted or overtaken: the server's chain decides.
@@ -472,7 +477,7 @@ impl Client {
     #[wasm_bindgen(js_name = applyRoster)]
     pub fn apply_roster(&mut self, signed: &[u8]) -> Result<JsValue, JsError> {
         let s: SignedRoster = uncbor(signed)?;
-        let (Some(prev), Some(prev_s)) = (&self.roster, self.chain.last()) else { return Err(JsError::new("no roster yet")) };
+        let (Some(prev), Some(prev_s)) = (&self.roster, self.chain.last()) else { return Err(no_list()) };
         if s == *prev_s {
             return self.roster_view();
         }
@@ -485,7 +490,7 @@ impl Client {
 
     #[wasm_bindgen(js_name = rosterView)]
     pub fn roster_view(&self) -> Result<JsValue, JsError> {
-        let r = self.roster.as_ref().ok_or_else(|| JsError::new("no roster yet"))?;
+        let r = self.roster.as_ref().ok_or_else(no_list)?;
         let endpoints = r
             .entries
             .iter()
@@ -527,7 +532,7 @@ impl Client {
 
     fn propose(&mut self, rid: u32, edit: impl FnOnce(&mut Roster)) -> Result<Vec<u8>, JsError> {
         self.check_no_unsettled_removal()?;
-        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(no_list)?, self.chain.last().ok_or_else(no_list)?);
         let (signer, key) = match &self.recovery {
             Some((rid_, k)) => (*rid_, k),
             None => (self.me.id, &self.me.sig),
@@ -570,7 +575,7 @@ impl Client {
     #[wasm_bindgen(js_name = frameUpgradeRecovery)]
     pub fn frame_upgrade_recovery(&mut self, rid: u32, kit: &str) -> Result<Vec<u8>, JsError> {
         self.check_no_unsettled_removal()?;
-        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(no_list)?, self.chain.last().ok_or_else(no_list)?);
         let (r, s) = account::upgrade_recovery(kit, prev_s, prev).map_err(js)?;
         self.pending = Some((r, s.clone()));
         Ok(frame(rid, Request::PublishRoster { roster: s }))
@@ -609,7 +614,7 @@ impl Client {
         if eid == self.me.id {
             return Err(JsError::new("you can't remove the browser you're using"));
         }
-        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(no_list)?, self.chain.last().ok_or_else(no_list)?);
         if prev.entry(&eid).map(|e| e.role) != Some(Role::Client) {
             return Err(JsError::new("that isn't a browser in this account"));
         }
@@ -624,7 +629,7 @@ impl Client {
     /// Publishes the roster prepared by `prepareRemoveBrowser`.
     #[wasm_bindgen(js_name = framePendingRoster)]
     pub fn frame_pending_roster(&self, rid: u32) -> Result<Vec<u8>, JsError> {
-        let (_, s) = self.pending.as_ref().ok_or_else(|| JsError::new("nothing to publish"))?;
+        let (_, s) = self.pending.as_ref().ok_or_else(|| JsError::new("There's no pending change to save."))?;
         Ok(frame(rid, Request::PublishRoster { roster: s.clone() }))
     }
 
@@ -634,7 +639,7 @@ impl Client {
         if eid == self.me.id {
             return Err(JsError::new("you can't remove the browser you're using"));
         }
-        let prev = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let prev = self.roster.as_ref().ok_or_else(no_list)?;
         if prev.entry(&eid).map(|e| e.role) == Some(Role::Client) {
             // Browsers rotate the account keys: see `prepareRemoveBrowser`.
             self.prepare_remove_browser(endpoint)?;
@@ -669,7 +674,7 @@ impl Client {
         // The device pins the server's advertised release key for verifying updates.
         if let Some(k) = release_key.filter(|k| !k.is_empty()) {
             let k = ::hex::decode(&k).map_err(js)?;
-            volery_crypto::sig::VerifyingKey::from_bytes(&k).map_err(|_| JsError::new("the server's release key is malformed"))?;
+            volery_crypto::sig::VerifyingKey::from_bytes(&k).map_err(|_| JsError::new("The server's key for signing voleryd updates is invalid, so no join code was made. Check the server's release key setting."))?;
             code.release_key = Some(k);
         }
         let s = code.encode();
@@ -681,7 +686,7 @@ impl Client {
     /// Returns `{hostname, os, safetyCode}`; errors if it didn't.
     #[wasm_bindgen(js_name = verifyEnrolment)]
     pub fn verify_enrolment(&self, token: &str, endpoint: &str, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], info_ct: &[u8]) -> Result<JsValue, JsError> {
-        let code = self.join_codes.get(token).ok_or_else(|| JsError::new("this enrolment wasn't started from this browser"))?;
+        let code = self.join_codes.get(token).ok_or_else(|| JsError::new("This device's join code was made in another browser. Approve the device there, or get a new code here."))?;
         let h = join::verify_enrolment(code, &id(endpoint)?, sig_pk, kem_pk, mac, info_ct).map_err(js)?;
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
@@ -697,7 +702,7 @@ impl Client {
     #[wasm_bindgen(js_name = frameApproveDevice)]
     #[allow(clippy::too_many_arguments)]
     pub fn frame_approve_device(&mut self, rid: u32, token: &str, endpoint: &str, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], info_ct: &[u8], name: &str) -> Result<Vec<u8>, JsError> {
-        let code = self.join_codes.get(token).ok_or_else(|| JsError::new("unknown enrolment"))?;
+        let code = self.join_codes.get(token).ok_or_else(|| JsError::new("This device's join code was made in another browser. Approve the device there, or get a new code here."))?;
         let eid = id(endpoint)?;
         join::verify_enrolment(code, &eid, sig_pk, kem_pk, mac, info_ct).map_err(js)?;
         let entry = account::entry_for(&self.keyring, Role::Device, eid, sig_pk.to_vec(), kem_pk.to_vec(), name).map_err(js)?;
@@ -712,7 +717,7 @@ impl Client {
     pub fn open_session(&mut self, device: &str, agent: &str, cwd: &str, title: Option<String>, prompt: &str, task: JsValue, workspace: JsValue, start: JsValue) -> Result<JsValue, JsError> {
         let start: Option<volery_protocol::payload::StartChoices> = if start.is_null() || start.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(start)?) };
         let workspace: Option<volery_protocol::payload::WorkspaceRequest> = if workspace.is_null() || workspace.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(workspace)?) };
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let dev = id(device)?;
         let mut task: Option<TaskSpec> = if task.is_null() || task.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(task)?) };
         // Sign the task grant: which devices this host may use, until when (ADR 0005).
@@ -749,14 +754,14 @@ impl Client {
     #[wasm_bindgen(js_name = sealInSession)]
     pub fn seal_in_session(&mut self, session: &str, payload: JsValue) -> Result<Vec<u8>, JsError> {
         let p: Payload = serde_wasm_bindgen::from_value(payload)?;
-        let s = self.sessions.get_mut(&id(session)?).ok_or_else(|| JsError::new("unknown session"))?;
+        let s = self.sessions.get_mut(&id(session)?).ok_or_else(|| JsError::new("This chat isn't loaded in this browser. Reload the page and try again."))?;
         Ok(s.seal(&self.me, &p).map_err(js)?.to_cbor())
     }
 
     /// Seals a policy update for `device`. Returns envelope bytes.
     #[wasm_bindgen(js_name = sealPolicy)]
     pub fn seal_policy(&self, device: &str, policy: JsValue) -> Result<Vec<u8>, JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let dev = id(device)?;
         let p = Payload::PolicyUpdate { policy: serde_wasm_bindgen::from_value(policy)? };
         let name = format!("policy:{}", hex(&dev));
@@ -767,7 +772,7 @@ impl Client {
     /// Seals an RPC request to `device` (`fs.list`, `git.status`, `git.diff`, `agents.list`).
     #[wasm_bindgen(js_name = sealRpc)]
     pub fn seal_rpc(&self, device: &str, request_id: &str, method: &str, params: JsValue) -> Result<Vec<u8>, JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let dev = id(device)?;
         let params: serde_json::Value = if params.is_null() || params.is_undefined() { serde_json::Value::Null } else { serde_wasm_bindgen::from_value(params)? };
         let p = Payload::RpcRequest { id: request_id.into(), method: method.into(), params };
@@ -780,7 +785,7 @@ impl Client {
     /// to the kit's KEM key, so no browser can read it back).
     #[wasm_bindgen(js_name = frameUpdateBackup)]
     pub fn frame_update_backup(&self, rid: u32) -> Result<Vec<u8>, JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         Ok(frame(rid, Request::UpdateBackup { backup_id: self.keyring.backup_id.clone(), backup: account::seal_backup(&self.keyring, roster).map_err(js)? }))
     }
 
@@ -788,7 +793,7 @@ impl Client {
     /// wrapped to each of their own keys — never to the old account key.
     #[wasm_bindgen(js_name = sealKeyringSlot)]
     pub fn seal_keyring_slot(&self) -> Result<Vec<u8>, JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let others: Vec<Id> = roster.live(Role::Client).filter(|e| e.id != self.me.id).map(|e| e.id).collect();
         let p = Payload::KeyringUpdate { keyring: ::hex::encode(self.keyring.export()) };
         let to = Recipients { endpoints: others.clone(), clients: false };
@@ -801,7 +806,7 @@ impl Client {
     /// removed browser still holds it.
     fn targets(&self, roster: &Roster, endpoints: &[Id]) -> Result<Vec<session::WrapTarget>, JsError> {
         if self.keyring.is_old_akk(&roster.akk_pk) {
-            return Err(JsError::new("the list of browsers and devices is out of date; reconnect and try again"));
+            return Err(JsError::new("This browser's list of devices and browsers is out of date. Reload the page, then try again."));
         }
         session::targets(roster, endpoints).map_err(js)
     }
@@ -810,7 +815,7 @@ impl Client {
     /// and `Rekey` envelopes the server returned with the page.
     #[wasm_bindgen(js_name = learnKeys)]
     pub fn learn_keys(&mut self, session: &str, keys: Vec<js_sys::Uint8Array>) -> Result<(), JsError> {
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         let sid = id(session)?;
         let envs: Vec<Envelope> = keys.iter().map(|b| Envelope::from_cbor(&b.to_vec())).collect::<Result<_, _>>().map_err(js)?;
         let unwrap = Unwrapper::Account(self.keyring.all_akks().collect());
@@ -827,8 +832,8 @@ impl Client {
     /// the envelope fails verification.
     pub fn receive(&mut self, envelope: &[u8], index: Option<f64>) -> Result<JsValue, JsError> {
         let env = Envelope::from_cbor(envelope).map_err(js)?;
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
-        let Some(sender) = roster.any_entry(&env.header.from) else { return Err(JsError::new("sender is not in the account")) };
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
+        let Some(sender) = roster.any_entry(&env.header.from) else { return Err(JsError::new("This message came from a browser or device that isn't part of your account.")) };
         if sender.revoked && !env.header.kind.in_session_log() {
             // Leftover state (slots, notices) from a removed browser or device: ignore.
             return Ok(JsValue::NULL);
@@ -1066,7 +1071,7 @@ impl Client {
         // The backup is only refreshed after a key rotation's handoff: if that
         // never happened, it holds keys the account no longer uses, and this
         // browser would join unable to read anything new.
-        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let roster = self.roster.as_ref().ok_or_else(no_list)?;
         if roster.akk_pk != self.keyring.akk_pk.as_bytes().as_slice() {
             return Err(JsError::new(
                 "The recovery backup is older than the account's current keys, so it can't restore access. Open Volery on another browser of this account: it brings the backup up to date.",
@@ -1086,7 +1091,7 @@ impl Client {
             }
         })?;
         self.recovery = None;
-        let Some((_, s)) = &self.pending else { return Err(JsError::new("no roster")) };
+        let Some((_, s)) = &self.pending else { return Err(no_list()) };
         Ok(frame(rid, Request::PublishRosterFor { account: self.keyring.account, roster: s.clone() }))
     }
 }

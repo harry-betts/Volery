@@ -93,7 +93,7 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
   };
 
   return (
-    <Modal title={`Sign in ${info?.name ?? agent}`} onClose={onClose} wide>
+    <Modal title={`Sign in to ${info?.name ?? agent}`} onClose={onClose} wide>
       {signedIn ? (
         <div className="flex flex-col items-center gap-3 py-8 text-center">
           <CheckCircle2 className="size-10 text-ok" />
@@ -184,7 +184,7 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
                 </span>
               ) : (
                 <span className="min-w-0 flex-1 text-fg-soft">
-                  {check.error ? `Couldn't check: ${check.error}` : `${info?.name ?? agent} still isn't signed in on ${deviceName}.`}
+                  {check.error ? `Couldn't check whether it worked: ${check.error}` : `${info?.name ?? agent} still isn't signed in on ${deviceName}.`}
                 </span>
               )}
               {!endError && check.state === "failed" && (

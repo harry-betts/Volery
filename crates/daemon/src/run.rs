@@ -225,9 +225,9 @@ fn fpr_of(state: &State) -> [u8; 32] {
 impl Daemon {
     pub fn load(paths: Paths) -> Result<(Self, mpsc::UnboundedReceiver<Ev>), String> {
         let state = paths.state().ok_or("not joined yet — run `voleryd join <code>` first")?;
-        let me = paths.identity().ok_or("identity missing — re-join this device")?;
-        let chain = paths.roster_chain().ok_or("roster missing — re-join this device")?;
-        let roster = SignedRoster::verify_chain(&chain, Some(&fpr_of(&state))).map_err(|e| format!("stored roster invalid: {e}"))?;
+        let me = paths.identity().ok_or("this machine's Volery keys are missing. Run `voleryd leave`, then join again with a new code from the web app (Devices -> Add device).")?;
+        let chain = paths.roster_chain().ok_or("the saved list of this account's devices and browsers is missing. Run `voleryd leave`, then join again with a new code from the web app (Devices -> Add device).")?;
+        let roster = SignedRoster::verify_chain(&chain, Some(&fpr_of(&state))).map_err(|e| format!("the saved list of this account's devices and browsers didn't pass verification ({e}). Run `voleryd leave`, then join again with a new code from the web app (Devices -> Add device)."))?;
         let account = volery_core::id_from_hex(&state.account).map_err(|e| e.to_string())?;
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let agents = config::detect_agents(&paths);
@@ -319,11 +319,11 @@ impl Daemon {
         if self.probes.values().any(|(a, _)| a == agent) {
             return Ok(());
         }
-        let spec = self.agents.iter().find(|a| a.id == agent).cloned().ok_or("unknown agent")?;
+        let spec = self.agents.iter().find(|a| a.id == agent).cloned().ok_or("This device doesn't have that agent installed.")?;
         if spec.id == crate::byok::AGENT_ID || self.signed_in.get(agent) == Some(&false) {
-            return Err("this agent can't be asked right now".into());
+            return Err("This agent can't be checked right now. Make sure it's signed in on the device, then try again.".into());
         }
-        let sd = self.sessiond.as_ref().ok_or("the session supervisor isn't running")?;
+        let sd = self.sessiond.as_ref().ok_or("The device can't start agents right now (its background process isn't running). Restart voleryd on the device.")?;
         let sid = volery_core::new_id().map_err(|e| e.to_string())?;
         sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir), prompt: None, mcp: vec![], resume: None, initial: None, probe: true } });
         self.probes.insert(sid, (agent.to_owned(), std::time::Instant::now()));
@@ -892,25 +892,25 @@ impl Daemon {
         );
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, .. } = payload else {
-            self.end_with_error(sid, "first message was not a session request".into()).await;
+            self.end_with_error(sid, "This chat couldn't start: the device got an unexpected first message. Try starting it again.".into()).await;
             return;
         };
         let policy = self.policy();
         let active = self.sessions.len() as u32;
         let refuse = if orchestrator.is_some() && (!policy.orchestrator_may_start || origin.is_none()) {
-            Some("this device doesn't allow the orchestrator to start sessions".to_string())
+            Some("This device's settings don't let the orchestrator start chats on it.".to_string())
         } else if orchestrator.is_some_and(|o| !self.roster.entry(&o).is_some_and(|e| e.orchestrator_host)) {
-            Some("that device isn't this account's orchestrator host".to_string())
+            Some("The device asking to start this chat isn't allowed to host tasks.".to_string())
         } else if let (Some(host), Some(o)) = (orchestrator, &origin) {
             // Don't take the host's word for which devices it may use (ADR 0005).
             match &o.grant {
-                None => Some("the orchestrator didn't present a signed task grant".to_string()),
-                Some(g) => volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, now_s()).err().map(|e| format!("task grant rejected: {e}")),
+                None => Some("The orchestrator didn't show that you approved this task (no signed task grant), so this device won't run it.".to_string()),
+                Some(g) => volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, now_s()).err().map(|e| format!("This device didn't accept the task's approval (task grant): {e}.")),
             }
         } else if active > policy.max_sessions {
-            Some(format!("this device allows at most {} concurrent sessions", policy.max_sessions))
+            Some(format!("This device runs at most {} chats at once. Stop one, then try again.", policy.max_sessions))
         } else if !policy.allowed_agents.is_empty() && !policy.allowed_agents.contains(&agent) {
-            Some(format!("agent {agent:?} is not allowed on this device"))
+            Some(format!("This device's settings don't allow the agent {agent:?}."))
         } else {
             None
         };
@@ -921,14 +921,14 @@ impl Daemon {
         // A terminal: a login shell for a person at an admin browser, never the orchestrator.
         let terminal = agent == crate::terminal::AGENT_ID;
         if terminal && (orchestrator.is_some() || !self.roster.is_admin(&opener)) {
-            self.end_with_error(sid, "only admin browsers can open a terminal".into()).await;
+            self.end_with_error(sid, "Only an admin can open a terminal on a device.".into()).await;
             return;
         }
         // A terminal may run an agent's own sign-in instead of a shell.
         let login_for = prompt.strip_prefix("login:").filter(|_| terminal).map(str::to_owned);
         let login_cmd = login_for.as_ref().and_then(|a| self.agents.iter().find(|s| &s.id == a)).and_then(|s| s.login.clone());
         if login_for.is_some() && login_cmd.is_none() {
-            self.end_with_error(sid, "this agent can't be signed in from the web app".into()).await;
+            self.end_with_error(sid, "This agent can't be signed in from the web app. Sign it in on the device itself.".into()).await;
             return;
         }
         let terminal_spec = terminal.then(|| AgentSpec { id: crate::terminal::AGENT_ID.into(), name: "Terminal".into(), command: login_cmd.unwrap_or_default(), login: None, status: None });
@@ -941,11 +941,11 @@ impl Daemon {
             }
         }
         let Some(spec) = terminal_spec.or_else(|| self.agents.iter().find(|a| a.id == agent).cloned()) else {
-            self.end_with_error(sid, format!("agent {agent:?} isn't installed on this device")).await;
+            self.end_with_error(sid, format!("The agent {agent:?} isn't installed on this device.")).await;
             return;
         };
         if task.is_some() && !self.roster.entry(&self.me.id).is_some_and(|e| e.orchestrator_host) {
-            self.end_with_error(sid, "this device isn't the account's orchestrator host — set it in the web app first".into()).await;
+            self.end_with_error(sid, "This device isn't set up to host tasks. Turn that on for it in the web app first.".into()).await;
             return;
         }
         let opening = Opening { spec, prompt, task, start, terminal };
@@ -957,7 +957,7 @@ impl Daemon {
                     std::path::PathBuf::from(ws.path)
                 }
                 None => {
-                    self.end_with_error(sid, "that workspace no longer exists".into()).await;
+                    self.end_with_error(sid, "That workspace no longer exists.".into()).await;
                     return;
                 }
             },
@@ -997,7 +997,7 @@ impl Daemon {
                 crate::workspaces::add_session(&ws.id, &hex(&sid));
                 self.start_agent(sid, opening, std::path::PathBuf::from(ws.path)).await;
             }
-            Err(e) => self.end_with_error(sid, format!("couldn't create the workspace: {e}")).await,
+            Err(e) => self.end_with_error(sid, format!("Couldn't create the workspace: {e}")).await,
         }
     }
 
@@ -1007,7 +1007,7 @@ impl Daemon {
         let mcp = match (&task, &self.fleet_mcp) {
             (Some(spec), Some(f)) => {
                 let Some(g) = &spec.grant else {
-                    self.end_with_error(sid, "this task has no signed grant from your browser".into()).await;
+                    self.end_with_error(sid, "This task wasn't signed by your browser (no task grant), so this device won't run it.".into()).await;
                     return;
                 };
                 let mut spec = spec.clone();
@@ -1019,7 +1019,7 @@ impl Daemon {
                     .cloned()
                     .collect();
                 if granted.is_empty() {
-                    self.end_with_error(sid, "the task grant doesn't cover any devices (or has expired)".into()).await;
+                    self.end_with_error(sid, "Your approval for this task (task grant) doesn't include any devices, or it has expired. Start the task again.".into()).await;
                     return;
                 }
                 spec.devices = granted;
@@ -1034,13 +1034,13 @@ impl Daemon {
                 servers
             }
             (Some(_), None) => {
-                self.end_with_error(sid, "orchestration is unavailable on this device".into()).await;
+                self.end_with_error(sid, "This device can't run tasks right now. Restart voleryd on it, then try again.".into()).await;
                 return;
             }
             _ => vec![],
         };
         let Some(sd) = &self.sessiond else {
-            self.end_with_error(sid, "the device's session supervisor isn't running".into()).await;
+            self.end_with_error(sid, "The device can't start chats right now (its background process isn't running). Restart voleryd on the device.".into()).await;
             return;
         };
         tracing::info!(session = %hex(&sid), agent = %spec.id, cwd = %cwd.display(), "session opened");
@@ -1225,7 +1225,10 @@ impl Daemon {
         }
         match ev {
             SessEvent::Started { agent_name, .. } => tracing::debug!(session = %hex(&sid), ?agent_name, "agent ready"),
-            SessEvent::Failed { error } => self.end_with_error(sid, format!("agent failed to start: {error}")).await,
+            SessEvent::Failed { error } => {
+                let what = if self.sessions.get(&sid).is_some_and(|l| l.agent == crate::terminal::AGENT_ID) { "The terminal" } else { "The agent" };
+                self.end_with_error(sid, format!("{what} couldn't start: {error}")).await
+            }
             SessEvent::Live { updates } => self.live(&sid, Payload::AgentUpdate { updates }).await,
             SessEvent::Record { payload } => {
                 self.record(&sid, payload).await;

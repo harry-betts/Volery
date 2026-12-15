@@ -59,7 +59,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       (e) => {
         // The code is used up: drop the failed attempt and offer a new code.
         setState((s) => ({ enrolPending: s.enrolPending.filter((p) => p.token !== pending.token) }));
-        setError(`A device tried to join but failed verification: ${errText(e)}. Don't use that machine's join request; get a new code to try again.`);
+        setError(`A device tried to join, but its identity check failed (${errText(e)}). It was not added. Get a new code and run the command again.`);
       },
     );
   }, [pending, verified]);
@@ -116,19 +116,21 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
             </div>
             <p className="mt-2 text-[13px] text-muted">If it doesn't match, don't approve. Something else is trying to join.</p>
           </div>
-          <Field label="Name">
+          <Field label="Device name">
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <div className="flex justify-end gap-2">
             <Button onClick={onClose}>Cancel</Button>
             <Button variant="primary" disabled={busy} onClick={() => void approve()}>
-              {busy ? <Spinner /> : "Codes match, approve"}
+              {busy ? <Spinner /> : "Codes match, add device"}
             </Button>
           </div>
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">Run this on the machine you want to add. It installs the Volery daemon and asks to join your account.</p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            Run this on the machine you want to add. It installs voleryd, Volery's background service, and asks to join your account.
+          </p>
           {commands && !expired ? (
             <>
               <CodeBox label="Install and join (Linux or macOS)" text={commands.install} />

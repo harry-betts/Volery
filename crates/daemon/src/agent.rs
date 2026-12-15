@@ -561,7 +561,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     let agent = match pool.get(&argv, &start.cwd) {
         Ok(a) => a,
         Err(e) => {
-            let _ = ev.send(SessEvent::Failed { error: format!("couldn't start {}: {e}", argv.join(" ")) });
+            let _ = ev.send(SessEvent::Failed { error: format!("{}: {e}", argv.join(" ")) });
             return;
         }
     };

@@ -108,10 +108,10 @@ export async function enablePush(serverKey: string): Promise<void> {
   }
   if (!sub) {
     const why = last instanceof Error ? last.message : String(last);
-    throw new Error(`Your browser couldn't reach its push service (${why}). Check your connection and try again.`);
+    throw new Error(`Your browser couldn't reach its notification service (${why}). Check your connection and try again.`);
   }
   const j = sub.toJSON();
-  if (!j.keys?.p256dh || !j.keys.auth) throw new Error("Your browser returned an incomplete push subscription.");
+  if (!j.keys?.p256dh || !j.keys.auth) throw new Error("Your browser didn't finish turning on notifications. Try again.");
   await core.pushSubscribed({ endpoint: sub.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
 }
 

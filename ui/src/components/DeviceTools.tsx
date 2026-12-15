@@ -158,7 +158,7 @@ export function ChangesPanel({ device, cwd, onClose }: { device: string; cwd: st
           <Spinner />
         </div>
       )}
-      {diff && files.length === 0 && <p className="py-6 text-center text-[14px] text-muted">No changes: the working tree matches the last commit.</p>}
+      {diff && files.length === 0 && <p className="py-6 text-center text-[14px] text-muted">No uncommitted changes in this folder.</p>}
       <div className="flex max-h-[65vh] flex-col gap-4 overflow-y-auto">
         {files.map((f) => (
           <div key={f.file} className="shrink-0 overflow-hidden rounded-lg border border-border">
@@ -181,7 +181,7 @@ export function ChangesPanel({ device, cwd, onClose }: { device: string; cwd: st
             </pre>
           </div>
         ))}
-        {diff?.truncated && <p className="text-[12.5px] text-muted">The diff is large; only the first 1 MB is shown.</p>}
+        {diff?.truncated && <p className="text-[12.5px] text-muted">These changes are large; only the first 1 MB is shown.</p>}
       </div>
     </Modal>
   );
