@@ -19,7 +19,7 @@ npm --prefix ui install && npm --prefix ui run wasm
 npm --prefix ui run dev                                 # http://localhost:5173 (proxies to the server)
 ```
 
-Create an account in the browser, then Fleet → Add device and run the `voleryd join …` command it shows (`cargo build -p voleryd` first; add `VOLERY_MOCK_AGENT=1` to try it with a free scripted agent).
+Create an account in the browser, then Devices → Add device and run the `voleryd join …` command it shows (`cargo build -p voleryd` first; add `VOLERY_MOCK_AGENT=1` to try it with a free scripted agent).
 
 For a real deployment see [docs/self-hosting.md](docs/self-hosting.md).
 
@@ -43,6 +43,7 @@ docs/              self-hosting, security, agents, decisions (ADRs)
 ```bash
 cargo test --workspace      # KATs, tamper tests, server protocol test, whole-system test with real daemons
 scripts/wasm-kat.sh         # the same crypto vectors inside WebAssembly
+scripts/test-install.sh     # the device installer's upgrade paths
 npm --prefix ui run typecheck
 ```
 

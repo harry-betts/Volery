@@ -81,22 +81,26 @@ mkdir -p /tmp/volery && VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/download
 
 ## 3. TLS
 
-The web app needs **HTTPS**: browsers only offer the WebCrypto API it uses to protect your keys (and service workers, for notifications) on secure pages. Over plain `http://` to anything but `localhost`, the app can't create or unlock an account. Devices verify the server's certificate too.
+The web app needs **HTTPS**: browsers only offer the WebCrypto API it uses to protect your keys (and service workers, for notifications) on secure pages. Over plain `http://` to anything but `localhost`, the app can't create or unlock an account.
 
-- **A public domain**: use `deploy/Caddyfile` (automatic certificates; the compose file sets it up) or any reverse proxy that forwards WebSocket upgrades on `/v1/ws`. The Caddyfile also sets a strict Content-Security-Policy.
-- **A private network (Tailscale)**: keep the server on `127.0.0.1:7878` and let Tailscale serve it with a certificate for the machine's MagicDNS name (turn on HTTPS certificates in the Tailscale admin console first):
+Devices check the server's certificate against the public certificate authorities built into `voleryd` (Mozilla's list). They don't use the system's trust store, so a private certificate authority (Caddy's `tls internal`, step-ca, a company CA) works in browsers but not for devices: they refuse to join. Use a publicly trusted certificate, as all the options below do.
+
+The proxy in front should also send the security headers in `deploy/Caddyfile`: a strict Content-Security-Policy (scripts only from the server itself), `frame-ancestors 'none'` (no other site can frame the app to trick you into clicking Approve), `nosniff` and HSTS. `volery-server` doesn't send them itself.
+
+- **A public domain**: use `deploy/Caddyfile` (automatic certificates, the security headers; the compose file sets it up). Another reverse proxy works if it forwards WebSocket upgrades on `/v1/ws` and sends the same headers.
+- **A private network (Tailscale)**: keep the server on `127.0.0.1:7878` and put Caddy in front with the machine's MagicDNS name. Caddy gets the certificate for a `*.ts.net` name from Tailscale itself (turn on HTTPS certificates in the Tailscale admin console first; if Caddy runs as its own `caddy` user, as the packaged service does, allow it with `TS_PERMIT_CERT_UID=caddy` in `/etc/default/tailscaled` and restart tailscaled):
 
   ```bash
-  sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
+  sudo VOLERY_DOMAIN=<machine>.<tailnet>.ts.net caddy run --config deploy/Caddyfile
   ```
 
-  Then open `https://<machine>.<tailnet>.ts.net` from any device on your tailnet, and add devices from there (the install command uses that address). Nothing is exposed to the internet.
-- **Headscale or another private network without certificates**: run Caddy with `tls internal` (its own certificate authority) and trust Caddy's root certificate on your browsers' machines and devices.
+  Then open `https://<machine>.<tailnet>.ts.net` from any device on your tailnet, and add devices from there (the install command uses that address). The name only resolves on your tailnet; if the machine is also on the internet, keep ports 80 and 443 closed there. A quicker setup, `sudo tailscale serve --bg --https=443 http://127.0.0.1:7878`, also works, but it sends none of the security headers, so the web app runs without its Content-Security-Policy and can be framed by other pages; use it only to try Volery out.
+- **Headscale or another private network**: use a name you own and a publicly trusted certificate from Let's Encrypt's DNS challenge. The name can point at a private address; nothing has to be reachable from the internet. With Caddy, build it with your DNS provider's module (for example `xcaddy build --with github.com/caddy-dns/cloudflare`) and add `tls { dns cloudflare {env.CF_API_TOKEN} }` to the site in the Caddyfile.
 
 ## 4. First use
 
 1. Open the site, create your account, save the recovery key.
-2. Fleet → Add device. Run the command it shows on the machine. Compare the safety code in the terminal with the browser and approve.
+2. Devices → Add device. Run the command it shows on the machine. Compare the safety code in the terminal with the browser and approve.
 3. Pick an always-on device and make it the orchestrator host (device settings) to use multi-device tasks.
 
 The installer sets up a user service (systemd on Linux, launchd on macOS) that starts at boot. Useful options, set before `sh` in the install command: `VOLERY_PREFIX` (where the binary goes, default `~/.local/bin`), `VOLERY_HOME` (where the device keeps its keys, default `~/.config/volery`; the service uses the same directory), `VOLERY_NO_SERVICE=1` (no service; run `voleryd run` yourself).
@@ -113,19 +117,26 @@ If the installer can't reach that user's systemd session (common under `sudo -u`
 
 ## Agents on devices
 
-`voleryd` finds agents on the device's `PATH` (Claude Code via its ACP adapter, Codex, Hermes, OpenCode, Goose, Gemini CLI, OpenClaw). Each agent uses the login already configured on that device, or you sign it in from the web app. See [agents.md](agents.md) to add others.
+`voleryd` finds the agents installed on the device's `PATH` (Claude Code, Codex, Gemini CLI, GitHub Copilot, OpenCode, Goose and many more; [agents.md](agents.md) has the full list and how to add others). Each agent uses the login already configured on that device, or you sign it in from the web app. `voleryd agents` shows what a device found.
 
 ## Upgrading
 
 **Server (Docker)**: `git pull`, then `docker compose -f deploy/docker-compose.yml up -d --build`. **Server (systemd)**: rebuild, copy `dist/` to `/opt/volery/` again, `sudo systemctl restart volery-server`.
 
-**Devices**: run the installer again with `--upgrade` instead of the join code. It downloads the new `voleryd` from your server, checks it, and restarts the service; the device keeps its keys and account (running agents keep going):
+**Devices**: run the installer again with `--upgrade` instead of the join code. The device keeps its keys and account, and the installer restarts the service:
 
 ```bash
 curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- --upgrade
 ```
 
-Pasting the original install command again does the same on a device that's already joined. With signed releases (`VOLERY_RELEASE_PUBKEY` and a signed `SHA256SUMS.sig` in the downloads), `voleryd update` also works and checks the signature. The Docker image's checksums aren't signed (the release key stays offline): to use `voleryd update` with Docker, sign `SHA256SUMS` with `volery-release` and mount that downloads directory over `/srv/downloads`.
+Pasting the original install command again does the same on a device that's already joined. The installer finds where the first install put `voleryd` and the device's state from the existing service, so custom `VOLERY_PREFIX` and `VOLERY_HOME` don't need repeating.
+
+- **With signed releases** (the server sets `VOLERY_RELEASE_PUBKEY`, and the downloads include `SHA256SUMS.sig`): devices pin the release key when they join. On such a device the installer runs `voleryd update`, which installs the new binary only if the pinned key signed it, and it never falls back to an unsigned download. If the server's release isn't signed, the upgrade stops and changes nothing. `voleryd update` on the device does the same; restart the service afterwards (`systemctl --user restart voleryd`, or on a Mac `launchctl unload ~/Library/LaunchAgents/dev.volery.voleryd.plist && launchctl load ~/Library/LaunchAgents/dev.volery.voleryd.plist`).
+- **Without a pinned key**, the installer downloads the new `voleryd` and checks it only against `SHA256SUMS` from the same server, and says so.
+
+The Docker image's checksums aren't signed (the release key stays offline): to use signed upgrades with Docker, sign `SHA256SUMS` with `volery-release` and mount that downloads directory over `/srv/downloads`.
+
+Running agents live in `sessiond`, a helper that outlives `voleryd` restarts so open chats keep going. It keeps running the previous version until it restarts. The installer restarts it too when no chats are open on the device; otherwise it prints the command to restart it once they're done (open chats resume after that, but a reply in progress or an open terminal ends). Rebooting the device also does it.
 
 ## Backups
 
