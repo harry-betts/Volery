@@ -272,6 +272,17 @@ impl SignedRoster {
         if prev.entries.iter().any(|old| !r.entries.iter().any(|e| e.id == old.id)) {
             return Err(Error::Invalid("endpoints can be revoked but not removed"));
         }
+        // The recovery entry is the account's: it comes with the genesis and
+        // only the kit can retire it. Otherwise an admin browser could swap in
+        // a recovery key it holds, read every later backup and sign itself back in.
+        if r.entries.iter().any(|e| e.role == Role::Recovery && !prev.entries.iter().any(|old| old.id == e.id)) {
+            return Err(Error::Invalid("a recovery key can't be added after the account was created"));
+        }
+        for old in prev.live(Role::Recovery) {
+            if r.entries.iter().any(|e| e.id == old.id && e.revoked) && self.signer != old.id {
+                return Err(Error::Invalid("only the recovery key itself can retire the recovery key"));
+            }
+        }
         r.check()?;
         Ok(r)
     }
@@ -412,6 +423,32 @@ mod tests {
         // Garbage is refused.
         let (_x, bad) = next(&r1, &s1, &rec, |r| r.entries.iter_mut().find(|e| e.role == Role::Recovery).unwrap().kem_pk = vec![1, 2, 3]);
         assert!(bad.verify_successor(&s1, &r1).is_err());
+    }
+
+    #[test]
+    fn an_admin_cant_replace_the_recovery_key() {
+        let (a, rec) = (key(1), key(9));
+        let (r1, s1) = genesis(&a, &rec);
+        let mine = key(8);
+        let mut planted = entry(&mine, Role::Recovery, false);
+        let (_, kem) = xwing::SecretKey::generate().unwrap();
+        planted.kem_pk = kem.as_bytes().to_vec();
+        let retire = |r: &mut Roster| r.entries.iter_mut().find(|e| e.id == rec.id).unwrap().revoked = true;
+        // Swapping in a recovery key the admin holds.
+        let (_x, bad) = next(&r1, &s1, &a, |r| {
+            retire(r);
+            r.entries.push(planted.clone());
+        });
+        assert!(bad.verify_successor(&s1, &r1).is_err());
+        // Retiring the recovery key, then adding one in the next version.
+        let (_x, bad) = next(&r1, &s1, &a, retire);
+        assert!(bad.verify_successor(&s1, &r1).is_err());
+        let (r2, s2) = next(&r1, &s1, &a, |_| {});
+        let (_x, bad) = next(&r2, &s2, &a, |r| r.entries.push(planted.clone()));
+        assert!(bad.verify_successor(&s2, &r2).is_err());
+        // The recovery key may retire itself.
+        let (_x, ok) = next(&r1, &s1, &rec, retire);
+        assert!(ok.verify_successor(&s1, &r1).is_ok());
     }
 
     #[test]

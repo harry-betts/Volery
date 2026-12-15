@@ -24,6 +24,9 @@ export interface RosterView {
   iAmAdmin: boolean;
   /** False while another browser rotated the account keys and ours are pending. */
   keysCurrent: boolean;
+  /** The account predates sealing its recovery backup to the recovery key: until
+   * `upgradeRecovery` runs, a removed browser could still read the backup. */
+  recoveryUpgradeNeeded: boolean;
 }
 
 export interface CoreEvent {
@@ -158,6 +161,8 @@ export interface RpcMethods {
   approveDevice(p: EnrolPending, name: string): Promise<{ ok: true }>;
   /** `orchestrator`: `name` is "on" or "off" (can this device host tasks). */
   rosterEdit(op: "rename" | "revoke" | "orchestrator" | "admin", endpoint: string, name?: string): Promise<{ ok: true }>;
+  /** Seals the recovery backup to the recovery key (accounts with `recoveryUpgradeNeeded`). */
+  upgradeRecovery(kit: string): Promise<{ ok: true }>;
   /** Loads the next page of the session index (older than what's loaded). */
   moreSessions(): Promise<{ ok: true }>;
   /** Loads a session's latest records, or the page before `before`. */

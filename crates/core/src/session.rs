@@ -89,6 +89,10 @@ pub struct Session {
     issuers: Option<Vec<Id>>,
 }
 
+/// `open_id` of a restored session: its real `Open` isn't kept, and no
+/// envelope has this id (ids are random), so every `Open` is refused.
+const RESTORED_OPEN: Id = [0; 16];
+
 fn now_header(account: Id, me: Id, to: Recipients, session: Option<Id>, epoch: u32, kind: Kind) -> Result<Header> {
     let mut h = Header::new(crate::new_id()?, account, me, to, session, epoch, kind);
     h.ts = crate::now_ms();
@@ -258,12 +262,18 @@ impl Session {
         self.keys.iter().map(|(e, k)| (*e, *k.as_bytes())).collect()
     }
 
-    /// Restores persisted device-side state. Only the device rotates the keys
-    /// of the sessions it runs, so a restored session takes no new keys from
-    /// anyone else.
+    /// Restores persisted endpoint-side state (a device's own sessions, or the
+    /// child sessions an orchestrator opened on other devices). The `Open` is
+    /// long past, so a new one is refused; key rotations are taken only from
+    /// the endpoints this side addresses: none for a session opened by a
+    /// browser (only the device itself rotates it), the opening orchestrator
+    /// for an orchestrated session, the child's device for an orchestrator's
+    /// child session (it rotates after every turn).
     pub fn restore(account: Id, id: Id, recipients: Recipients, keys: &[(u32, [u8; 32])]) -> Self {
+        let issuers = recipients.endpoints.clone();
         let mut s = Self::empty(account, id, recipients);
-        s.issuers = Some(vec![]);
+        s.issuers = Some(issuers);
+        s.open_id = Some(RESTORED_OPEN);
         for (e, k) in keys {
             s.keys.insert(*e, aead::Key::from_bytes(*k));
             s.epoch = s.epoch.max(*e);
@@ -479,9 +489,50 @@ mod tests {
         assert!(matches!(client.receive(&real, &acct, &roster).unwrap(), Received::New(_)));
         assert_eq!(client.epoch(), 1);
 
-        // A restored device session takes no keys from anyone else.
+        // A restored device session takes no keys from anyone else, nor a new opening.
         let mut restored = Session::restore(w.a.keyring.account, sid, Recipients::clients(), &device.export_keys());
         assert!(restored.receive(&rk, &dev_unwrap, &roster).is_err());
+        assert!(restored.receive(&fake_open, &dev_unwrap, &roster).is_err());
+    }
+
+    #[test]
+    fn restored_orchestrator_child_still_takes_the_devices_rotations() {
+        let w = world();
+        // The orchestrator host O opens a child session on device D.
+        let o = Identity::generate().unwrap();
+        let e = entry_for(&w.a.keyring, Role::Device, o.id, o.sig_pk(), o.kem_pk_bytes(), "orchestrator").unwrap();
+        let signed = w.roster.sign(w.a.identity.id, &w.a.identity.sig).unwrap();
+        let (roster, _) = next_roster(w.a.identity.id, &w.a.identity.sig, &signed, &w.roster, |r| r.entries.push(e)).unwrap();
+        let sid = crate::new_id().unwrap();
+        let mut child = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
+        let open = child.seal_open(&o, &Payload::Prompt { text: "x".into(), images: vec![] }, &targets(&roster, &[w.dev.id, o.id]).unwrap()).unwrap();
+        let dev_unwrap = Unwrapper::Endpoint(w.dev.id, &w.dev.kem);
+        let mut on_dev = Recipients::clients();
+        on_dev.endpoints.push(o.id);
+        let (mut device, _) = Session::join(&open, &dev_unwrap, &roster, on_dev.clone()).unwrap();
+
+        // O restarts and restores the child the way the daemon does.
+        let o_unwrap = Unwrapper::Endpoint(o.id, &o.kem);
+        let mut restored = Session::restore(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id), &child.export_keys());
+        let rk = device.rekey(&w.dev, &targets(&roster, &[o.id]).unwrap()).unwrap();
+        assert!(matches!(restored.receive(&rk, &o_unwrap, &roster).unwrap(), Received::New(_)));
+        let after = device.seal(&w.dev, &Payload::AgentMessage { text: "after".into() }).unwrap();
+        assert!(matches!(restored.receive(&after, &o_unwrap, &roster).unwrap(), Received::New(_)));
+        assert_eq!(restored.epoch(), 1);
+        // A second opening for the child is still refused.
+        let mut other = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
+        let fake = other.seal_open(&w.dev, &Payload::Cancel, &targets(&roster, &[o.id]).unwrap()).unwrap();
+        assert!(restored.receive(&fake, &o_unwrap, &roster).is_err());
+
+        // D restarts too: its restored copy takes O's rotations but nobody else's.
+        let mut dev_restored = Session::restore(w.a.keyring.account, sid, on_dev, &device.export_keys());
+        let rk2 = restored.rekey(&o, &targets(&roster, &[w.dev.id]).unwrap()).unwrap();
+        assert!(matches!(dev_restored.receive(&rk2, &dev_unwrap, &roster).unwrap(), Received::New(_)));
+        let mut stranger = Session::create(w.a.keyring.account, sid, Recipients::clients()).unwrap();
+        stranger.keys.insert(5, rng::random_key().unwrap());
+        stranger.epoch = 5;
+        let forged = stranger.rekey(&w.a.identity, &targets(&roster, &[w.dev.id]).unwrap()).unwrap();
+        assert!(dev_restored.receive(&forged, &dev_unwrap, &roster).is_err());
     }
 
     #[test]
