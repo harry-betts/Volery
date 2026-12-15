@@ -9,7 +9,7 @@ A self-hostable, end-to-end encrypted, post-quantum control plane for the AI age
 - **The server can't read anything**: X-Wing (X25519 + ML-KEM-768) key exchange, Ed25519 + ML-DSA-65 signatures, XChaCha20-Poly1305. See [docs/security.md](docs/security.md).
 - **You stay in charge**: risky actions need your approval in the browser; per-device policy decides the rest.
 
-**Status:** M0–M5 of [DESIGN.md](DESIGN.md) are built and tested: crypto, protocol, server, daemon, web app, policy and approvals, browser linking and recovery, multi-device tasks, self-host packaging. Hosted billing, teams and native apps (M6–M9) are not built yet.
+**Status:** the code implements design v0.3 (crypto, protocol, server, daemon, web app, approvals, linking and recovery, multi-device tasks, self-host packaging) plus the review fixes in [ADR 0005](docs/decisions/0005-review-fixes.md). [DESIGN.md](DESIGN.md) v0.4 is the redesign being built next: durable records + live streams, restart-safe sessions, per-browser admin keys, a built-in orchestrator and full coding workflows. See its roadmap (§15).
 
 ## Quick start (development)
 
