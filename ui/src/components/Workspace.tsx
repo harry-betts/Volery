@@ -4,7 +4,7 @@
 
 import clsx from "clsx";
 import { Archive, CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitCommitHorizontal, MessageSquareText, Play, RefreshCw, Send, Upload, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { core } from "../core";
 import { TerminalView } from "./TerminalView";
 import { toast } from "../lib/store";
@@ -75,7 +75,7 @@ function parse(diff: string): FileDiff[] {
 
 type Comment = { file: string; line: number; code: string; text: string };
 
-function Review({ device, cwd, session }: { device: string; cwd: string; session: string }) {
+function Review({ device, cwd, session, active }: { device: string; cwd: string; session: string; active: boolean }) {
   const [files, setFiles] = useState<FileDiff[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -87,15 +87,20 @@ function Review({ device, cwd, session }: { device: string; cwd: string; session
     setError(null);
     core
       .rpc(device, "git.diff", { cwd, base: "workspace" })
-      .then((r) => setFiles(parse((r as { diff: string }).diff)), (e) => setError(errText(e)))
+      .then(
+        (r) => setFiles(parse((r as { diff: string }).diff)),
+        (e) => setError(errText(e)),
+      )
       .finally(() => setBusy(false));
   }, [device, cwd]);
-  useEffect(load, [load]);
+  // Fresh changes each time the tab is shown (it stays mounted to keep unsent comments).
+  useEffect(() => {
+    if (active) load();
+  }, [load, active]);
 
   const send = async () => {
     const text =
-      "Review comments on your changes. Please address each one:\n\n" +
-      comments.map((c) => `- ${c.file}:${c.line} (\`${c.code.trim().slice(0, 80)}\`): ${c.text}`).join("\n");
+      "Review comments on your changes. Please address each one:\n\n" + comments.map((c) => `- ${c.file}:${c.line} (\`${c.code.trim().slice(0, 80)}\`): ${c.text}`).join("\n");
     try {
       await core.sendInSession(session, { type: "prompt", text });
       setComments([]);
@@ -238,7 +243,13 @@ function Run({ device, cwd }: { device: string; cwd: string }) {
           void run();
         }}
       >
-        <input className={clsx(inputClass, "font-mono text-[13.5px]")} value={cmd} onChange={(e) => setCmd(e.target.value)} placeholder="npm test, cargo build, make…" spellCheck={false} />
+        <input
+          className={clsx(inputClass, "font-mono text-[13.5px]")}
+          value={cmd}
+          onChange={(e) => setCmd(e.target.value)}
+          placeholder="npm test, cargo build, make…"
+          spellCheck={false}
+        />
         <Button type="submit" variant="primary" disabled={busy || !cmd.trim()}>
           <Play className="size-4" /> Run
         </Button>
@@ -270,7 +281,7 @@ function Run({ device, cwd }: { device: string; cwd: string }) {
 
 type Pr = { url: string; state: string; title: string; checks: { name: string; status: string; conclusion: string }[] };
 
-function Git({ device, row, title, onArchived }: { device: string; row: WorkspaceRow; title: string; onArchived: () => void }) {
+function Git({ device, row, title, active, onArchived }: { device: string; row: WorkspaceRow; title: string; active: boolean; onArchived: () => void }) {
   const cwd = row.workspace.path;
   const [msg, setMsg] = useState("");
   const [prTitle, setPrTitle] = useState(title);
@@ -280,13 +291,23 @@ function Git({ device, row, title, onArchived }: { device: string; row: Workspac
   const [discard, setDiscard] = useState(false);
 
   const refresh = useCallback(() => {
-    listWorkspaces(device).then((rows) => {
-      const r = rows.find((x) => x.workspace.id === row.workspace.id);
-      if (r) setStatus({ changed: r.changed, commits: r.commits });
-    }, () => {});
-    core.rpc(device, "gh.pr_status", { cwd }, 70_000).then((r) => setPr((r as { pr: Pr | null }).pr), () => setPr(null));
+    listWorkspaces(device).then(
+      (rows) => {
+        const r = rows.find((x) => x.workspace.id === row.workspace.id);
+        if (r) setStatus({ changed: r.changed, commits: r.commits });
+      },
+      () => {},
+    );
+    core.rpc(device, "gh.pr_status", { cwd }, 70_000).then(
+      (r) => setPr((r as { pr: Pr | null }).pr),
+      () => setPr(null),
+    );
   }, [device, cwd, row.workspace.id]);
-  useEffect(refresh, [refresh]);
+  useEffect(() => {
+    if (active) refresh();
+  }, [refresh, active]);
+  // The chat's activity refreshes `row`: follow it (the agent may have changed files).
+  useEffect(() => setStatus({ changed: row.changed, commits: row.commits }), [row.changed, row.commits]);
 
   const act = async (what: string, f: () => Promise<unknown>, done: string) => {
     setBusy(what);
@@ -315,7 +336,10 @@ function Git({ device, row, title, onArchived }: { device: string; row: Workspac
         <div className="text-[13.5px] font-medium">Commit everything</div>
         <textarea className={clsx(inputClass, "h-auto py-2")} rows={2} value={msg} onChange={(e) => setMsg(e.target.value)} placeholder="Commit message" />
         <div className="flex gap-2">
-          <Button disabled={!!busy || !msg.trim() || status.changed === 0} onClick={() => void act("commit", () => core.rpc(device, "git.commit", { cwd, message: msg }, 70_000).then(() => setMsg("")), "Committed.")}>
+          <Button
+            disabled={!!busy || !msg.trim() || status.changed === 0}
+            onClick={() => void act("commit", () => core.rpc(device, "git.commit", { cwd, message: msg }, 70_000).then(() => setMsg("")), "Committed.")}
+          >
             <GitCommitHorizontal className="size-4" /> {busy === "commit" ? "Committing…" : "Commit"}
           </Button>
           <Button disabled={!!busy || status.commits === 0} onClick={() => void act("push", () => core.rpc(device, "git.push", { cwd }, LONG), "Pushed.")}>
@@ -354,7 +378,10 @@ function Git({ device, row, title, onArchived }: { device: string; row: Workspac
           <>
             <input className={inputClass} value={prTitle} onChange={(e) => setPrTitle(e.target.value)} placeholder="Title" />
             <div>
-              <Button disabled={!!busy || !prTitle.trim()} onClick={() => void act("pr", () => core.rpc(device, "gh.pr_create", { cwd, title: prTitle, body: "Opened from Volery." }, LONG), "Pull request opened.")}>
+              <Button
+                disabled={!!busy || !prTitle.trim()}
+                onClick={() => void act("pr", () => core.rpc(device, "gh.pr_create", { cwd, title: prTitle, body: "Opened from Volery." }, LONG), "Pull request opened.")}
+              >
                 {busy === "pr" ? "Opening…" : "Open pull request"}
               </Button>
               <p className="mt-1.5 text-[12.5px] text-muted">Uses the GitHub CLI (gh) on the device, signed in there. Push first.</p>
@@ -368,7 +395,17 @@ function Git({ device, row, title, onArchived }: { device: string; row: Workspac
           <div className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-soft p-3">
             <p className="text-[13.5px] text-fg-soft">This workspace has uncommitted changes. Archiving removes them; the branch and its commits stay.</p>
             <div className="flex gap-2">
-              <Button variant="danger" disabled={!!busy} onClick={() => void act("archive", () => core.rpc(device, "workspace.archive", { id: row.workspace.id, force: true }, 70_000).then(onArchived), "Workspace archived. The branch is kept.")}>
+              <Button
+                variant="danger"
+                disabled={!!busy}
+                onClick={() =>
+                  void act(
+                    "archive",
+                    () => core.rpc(device, "workspace.archive", { id: row.workspace.id, force: true }, 70_000).then(onArchived),
+                    "Workspace archived. The branch is kept.",
+                  )
+                }
+              >
                 Discard changes and archive
               </Button>
               <Button variant="ghost" onClick={() => setDiscard(false)}>
@@ -403,8 +440,37 @@ function Git({ device, row, title, onArchived }: { device: string; row: Workspac
 
 // ---- panel ---------------------------------------------------------------------------
 
-export function WorkspacePanel({ device, session, title, row, onClose, onArchived }: { device: string; session: string; title: string; row: WorkspaceRow; onClose: () => void; onArchived: () => void }) {
-  const [tab, setTab] = useState<"review" | "terminal" | "run" | "git">("review");
+type Tab = "review" | "terminal" | "run" | "git";
+
+export function WorkspacePanel({
+  device,
+  session,
+  title,
+  row,
+  onClose,
+  onArchived,
+}: {
+  device: string;
+  session: string;
+  title: string;
+  row: WorkspaceRow;
+  onClose: () => void;
+  onArchived: () => void;
+}) {
+  const [tab, setTab] = useState<Tab>("review");
+  // Tabs stay mounted once opened, so unsent review comments, run history and
+  // the terminal survive switching between them.
+  const [opened, setOpened] = useState<Set<Tab>>(() => new Set(["review"]));
+  const show = (t: Tab) => {
+    setTab(t);
+    setOpened((o) => (o.has(t) ? o : new Set(o).add(t)));
+  };
+  const pane = (t: Tab, node: ReactNode) =>
+    opened.has(t) && (
+      <div className={clsx("min-h-0 flex-1 flex-col", tab === t ? "flex" : "hidden")} key={t}>
+        {node}
+      </div>
+    );
   return (
     // Beside the chat on wide screens; a drawer over it on narrower ones.
     <aside className="fixed inset-y-0 right-0 z-30 flex w-[min(560px,94vw)] shrink-0 flex-col border-l border-border bg-surface shadow-card xl:static xl:z-auto xl:w-[min(560px,40vw)] xl:shadow-none">
@@ -413,7 +479,7 @@ export function WorkspacePanel({ device, session, title, row, onClose, onArchive
           <button
             key={t}
             type="button"
-            onClick={() => setTab(t)}
+            onClick={() => show(t)}
             className={clsx("h-8 rounded-lg px-3 text-[13.5px] capitalize", tab === t ? "bg-surface-3 font-medium text-fg" : "text-fg-soft hover:bg-surface-2")}
           >
             {t}
@@ -426,10 +492,10 @@ export function WorkspacePanel({ device, session, title, row, onClose, onArchive
           <X className="size-4" />
         </Button>
       </div>
-      {tab === "review" && <Review device={device} cwd={row.workspace.path} session={session} />}
-      {tab === "terminal" && <TerminalView device={device} cwd={row.workspace.path} />}
-      {tab === "run" && <Run device={device} cwd={row.workspace.path} />}
-      {tab === "git" && <Git device={device} row={row} title={title} onArchived={onArchived} />}
+      {pane("review", <Review device={device} cwd={row.workspace.path} session={session} active={tab === "review"} />)}
+      {pane("terminal", <TerminalView device={device} cwd={row.workspace.path} />)}
+      {pane("run", <Run device={device} cwd={row.workspace.path} />)}
+      {pane("git", <Git device={device} row={row} title={title} active={tab === "git"} onArchived={onArchived} />)}
     </aside>
   );
 }

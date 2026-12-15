@@ -46,6 +46,9 @@ export type Item =
       orchestrated: boolean;
       state: "pending" | "allowed" | "denied";
       reason?: string;
+      /** The ACP tool kind ("execute", "edit", …) and any proposed file changes. */
+      toolKind?: string;
+      diffs?: Diff[];
     }
   | { kind: "note"; id: string; text: string; tone: "muted" | "error" };
 
@@ -558,6 +561,8 @@ function onSessionEnvelope(ev: CoreEvent) {
           orchestrated: p.orchestrated,
           state: early ? (early.allowed ? "allowed" : "denied") : "pending",
           reason: early?.reason,
+          toolKind: typeof (p.args as { kind?: unknown } | null)?.kind === "string" ? (p.args as { kind: string }).kind : undefined,
+          diffs: toolOutput((p.args as { content?: unknown } | null)?.content).diffs,
         });
         dropLive((i) => i.kind === "agent");
         break;
