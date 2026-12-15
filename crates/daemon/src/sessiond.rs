@@ -33,6 +33,8 @@ pub enum ToSessiond {
     },
     SetMode { sid: String, mode_id: String },
     SetConfig { sid: String, config_id: String, value: serde_json::Value },
+    TerminalInput { sid: String, data: Vec<u8> },
+    TerminalResize { sid: String, cols: u16, rows: u16 },
     Cancel { sid: String },
     Close { sid: String },
     Permission { sid: String, ask_id: String, allow: bool },
@@ -97,7 +99,10 @@ impl Shared {
     fn emit(&mut self, sid: &str, ev: SessEvent) {
         match &ev {
             SessEvent::Started { acp_session, .. } => {
-                if let Some((_, p)) = self.sessions.get_mut(sid) {
+                // Terminals have no ACP session: they end with sessiond instead of resuming.
+                if let Some((_, p)) = self.sessions.get_mut(sid)
+                    && !acp_session.is_empty()
+                {
                     p.acp_session = Some(acp_session.clone());
                 }
                 self.persist();
@@ -132,7 +137,11 @@ fn start_session(shared: &Arc<Mutex<Shared>>, sid: String, start: StartSpec, me:
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     me.sessions.insert(sid.clone(), (cmd_tx, Persisted { sid: sid.clone(), start: start.clone(), acp_session: start.resume.clone() }));
     me.persist();
-    tokio::spawn(agent::run(me.pool.clone(), start, cmd_rx, ev_tx));
+    if start.spec.id == crate::terminal::AGENT_ID {
+        tokio::spawn(crate::terminal::run(start, cmd_rx, ev_tx));
+    } else {
+        tokio::spawn(agent::run(me.pool.clone(), start, cmd_rx, ev_tx));
+    }
     let sh = shared.clone();
     tokio::spawn(async move {
         while let Some(ev) = ev_rx.recv().await {
@@ -222,6 +231,8 @@ async fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
             ToSessiond::Prompt { sid, text, images } => send(&me, &sid, Cmd::Prompt(text, images)),
             ToSessiond::SetMode { sid, mode_id } => send(&me, &sid, Cmd::SetMode(mode_id)),
             ToSessiond::SetConfig { sid, config_id, value } => send(&me, &sid, Cmd::SetConfig(config_id, value)),
+            ToSessiond::TerminalInput { sid, data } => send(&me, &sid, Cmd::TerminalInput(data)),
+            ToSessiond::TerminalResize { sid, cols, rows } => send(&me, &sid, Cmd::TerminalResize(cols, rows)),
             ToSessiond::Cancel { sid } => send(&me, &sid, Cmd::Cancel),
             ToSessiond::Close { sid } => send(&me, &sid, Cmd::Close),
             ToSessiond::Permission { sid, ask_id, allow } => {

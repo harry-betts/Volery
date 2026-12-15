@@ -56,10 +56,11 @@ For code, start a chat with a **branch** (or use **Workspaces → New workspace*
 In the chat, **Workspace** opens a panel:
 
 - **Review**: everything the agent changed since the workspace started (including new files). Click a line to comment; **Send to agent** turns your comments into one prompt with `file:line` anchors.
-- **Run**: run a command in the workspace (tests, builds), up to 10 minutes.
+- **Terminal**: a real shell in the workspace (a PTY on the device), end-to-end encrypted like chats. It keeps running when you leave and reattaches when you come back.
+- **Run**: run a one-off command (tests, builds) and see its output and exit code, up to 10 minutes.
 - **Git**: commit, push, and open a pull request with the device's own GitHub CLI (`gh`, signed in on the device); see the PR's checks. Volery never holds forge credentials.
 - **Archive** removes the worktree; the branch and its commits stay.
 
 The **Workspaces** board shows every workspace on your online devices by state: needs approval, running, ready for review, idle. The orchestrator can also start coding sessions on a branch (`fleet_start_session` with `cwd` and `branch`), and its results list the files each agent changed.
 
-Committing, pushing, opening PRs, running commands and archiving need an admin browser. A full interactive terminal is planned; for now, **Run** covers non-interactive commands.
+Terminals, committing, pushing, opening PRs, running commands and archiving need an admin browser; the orchestrator can never open a terminal. A device's policy can leave `terminal` out of its allowed agents to disable terminals there.

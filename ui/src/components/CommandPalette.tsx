@@ -17,6 +17,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
   const devices = useStore(liveDevices);
   const sessions = useStore((s) =>
     Object.values(s.sessions)
+      .filter((x) => x.agent !== "terminal")
       .sort((a, b) => b.lastActivity - a.lastActivity)
       .slice(0, 200)
       .map((x) => ({ id: x.id, title: x.title, device: x.device, task: !!x.task, at: x.lastActivity })),

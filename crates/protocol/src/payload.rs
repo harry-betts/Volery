@@ -68,6 +68,24 @@ pub enum Payload {
         /// `keys.auth` (base64url).
         auth: String,
     },
+    /// Browser → device (terminal sessions): keystrokes, base64.
+    TerminalInput {
+        /// Bytes for the PTY, base64.
+        data: String,
+    },
+    /// Browser → device (terminal sessions): the terminal's size.
+    TerminalResize {
+        /// Columns.
+        cols: u16,
+        /// Rows.
+        rows: u16,
+    },
+    /// Record (terminal sessions): recent output (base64) for redrawing the
+    /// screen after a reload. Live output streams as `AgentUpdate`s.
+    TerminalSnapshot {
+        /// Up to 128 KB of the latest output, base64.
+        data: String,
+    },
     /// Browser → device: switch the agent's mode (ACP `session/set_mode`).
     SetMode {
         /// Mode id from `SessionControls.modes`.

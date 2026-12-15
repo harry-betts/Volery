@@ -47,6 +47,8 @@ pub enum Cmd {
     Prompt(String, Vec<Attachment>),
     SetMode(String),
     SetConfig(String, Value),
+    TerminalInput(Vec<u8>),
+    TerminalResize(u16, u16),
     Cancel,
     Close,
     Permission { ask_id: String, allow: bool },
@@ -420,6 +422,8 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         tokio::select! {
             c = cmd_rx.recv() => match c {
                 Some(Cmd::Prompt(t, images)) => queue.push_back((t, images)),
+                // Terminal commands don't apply to agent sessions.
+                Some(Cmd::TerminalInput(_) | Cmd::TerminalResize(..)) => {}
                 Some(Cmd::SetMode(mode)) => match agent.set_mode(&acp_sid, &mode).await {
                     Ok(()) => {
                         if let Some(m) = controls.modes.as_mut().and_then(Value::as_object_mut) {

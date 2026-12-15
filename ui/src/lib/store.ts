@@ -246,6 +246,11 @@ export function timeAgo(ms: number) {
 
 // ------------------------------------------------------------ derived --
 
+/** Terminals are sessions too, but not chats. */
+export function isChat(x: SessionState) {
+  return x.agent !== "terminal";
+}
+
 export function isUnread(s: State, x: SessionState) {
   return x.lastActivity > (s.seen[x.id] ?? 0) && x.openedBy !== "orchestrator";
 }

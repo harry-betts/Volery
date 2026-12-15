@@ -20,6 +20,8 @@ volery-protocol.workspace = true
 volery-core.workspace = true
 volery-net.workspace = true
 volery-push.workspace = true
+base64.workspace = true
+libc = "0.2"
 agent-client-protocol-schema = { version = "=1.25.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "fs", "signal", "net"] }
 serde.workspace = true

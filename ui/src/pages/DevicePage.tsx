@@ -17,7 +17,7 @@ function agentName(info: { agents: { id: string; name: string }[] } | undefined,
 function SessionList({ device, active }: { device: string; active?: string }) {
   const sessions = useStore((s) =>
     Object.values(s.sessions)
-      .filter((x) => x.device === device)
+      .filter((x) => x.device === device && x.agent !== "terminal")
       .sort((a, b) => b.lastActivity - a.lastActivity),
   );
   const more = useStore((s) => s.moreSessions);

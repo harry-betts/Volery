@@ -6,6 +6,7 @@ import clsx from "clsx";
 import { Archive, CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitCommitHorizontal, MessageSquareText, Play, RefreshCw, Send, Upload, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { core } from "../core";
+import { TerminalView } from "./TerminalView";
 import { toast } from "../lib/store";
 import { Button, Spinner, inputClass } from "./ui";
 
@@ -23,10 +24,12 @@ export async function listWorkspaces(device: string): Promise<WorkspaceRow[]> {
   return r.workspaces;
 }
 
-/** The workspace a session works in, if any. `activity` changes re-check
- * while none is known (the device creates it as the session opens). */
+/** The workspace a session works in, if any. While none is known it asks
+ * again on chat activity and a few times with backoff (the device creates the
+ * workspace as the session opens, and early requests can race the connection). */
 export function useSessionWorkspace(device: string, session: string, online: boolean, activity: number) {
   const [row, setRow] = useState<WorkspaceRow | null | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
   const refresh = useCallback(() => {
     if (!online) return;
     listWorkspaces(device).then(
@@ -34,12 +37,12 @@ export function useSessionWorkspace(device: string, session: string, online: boo
       () => setRow((r) => r ?? null),
     );
   }, [device, session, online]);
-  useEffect(refresh, [refresh]);
-  const known = !!row;
+  useEffect(refresh, [refresh, activity, attempt]);
   useEffect(() => {
-    if (!known) refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activity]);
+    if (row || !online || attempt >= 4) return;
+    const t = setTimeout(() => setAttempt((a) => a + 1), 1500 * 2 ** attempt);
+    return () => clearTimeout(t);
+  }, [row, online, attempt]);
   return [row, refresh] as const;
 }
 
@@ -401,12 +404,12 @@ function Git({ device, row, title, onArchived }: { device: string; row: Workspac
 // ---- panel ---------------------------------------------------------------------------
 
 export function WorkspacePanel({ device, session, title, row, onClose, onArchived }: { device: string; session: string; title: string; row: WorkspaceRow; onClose: () => void; onArchived: () => void }) {
-  const [tab, setTab] = useState<"review" | "run" | "git">("review");
+  const [tab, setTab] = useState<"review" | "terminal" | "run" | "git">("review");
   return (
     // Beside the chat on wide screens; a drawer over it on narrower ones.
     <aside className="fixed inset-y-0 right-0 z-30 flex w-[min(560px,94vw)] shrink-0 flex-col border-l border-border bg-surface shadow-card xl:static xl:z-auto xl:w-[min(560px,40vw)] xl:shadow-none">
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
-        {(["review", "run", "git"] as const).map((t) => (
+        {(["review", "terminal", "run", "git"] as const).map((t) => (
           <button
             key={t}
             type="button"
@@ -424,6 +427,7 @@ export function WorkspacePanel({ device, session, title, row, onClose, onArchive
         </Button>
       </div>
       {tab === "review" && <Review device={device} cwd={row.workspace.path} session={session} />}
+      {tab === "terminal" && <TerminalView device={device} cwd={row.workspace.path} />}
       {tab === "run" && <Run device={device} cwd={row.workspace.path} />}
       {tab === "git" && <Git device={device} row={row} title={title} onArchived={onArchived} />}
     </aside>

@@ -370,6 +370,30 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let t = b.text_of(sid2);
     assert!(t.contains("[1 image(s) attached]") && t.contains("[mode: plan, model: mock-large]"), "{t}");
 
+    // ---- an interactive terminal on the device --------------------------------
+    {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let tid = b.open(nas, "terminal", "", None).await;
+        b.say(tid, Payload::TerminalResize { cols: 120, rows: 40 }).await;
+        b.say(tid, Payload::TerminalInput { data: b64.encode("echo volery-$((40+2))\n") }).await;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut seen = String::new();
+        while !seen.contains("volery-42") {
+            assert!(Instant::now() < deadline, "terminal output: {seen:?}");
+            let (_, _, p) = b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::AgentUpdate { .. })).await;
+            if let Payload::AgentUpdate { updates } = p {
+                for u in updates {
+                    if let Some(d) = u["data"].as_str() {
+                        seen.push_str(&String::from_utf8_lossy(&b64.decode(d).unwrap()));
+                    }
+                }
+            }
+        }
+        b.say(tid, Payload::SessionClose).await;
+        b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::SessionEnd { .. })).await;
+    }
+
     // ---- paging the stored history --------------------------------------
     match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {
         Response::Records { records, count, .. } => {

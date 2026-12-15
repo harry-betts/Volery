@@ -6,12 +6,12 @@ import { CheckCheck, Inbox as InboxIcon, Sparkles } from "lucide-react";
 import { Link } from "react-router";
 import { PermissionCard } from "../components/Chat";
 import { Button, Empty, PageHeader, StatusDot } from "../components/ui";
-import { type SessionState, type State, endpointName, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
+import { type SessionState, type State, endpointName, isChat, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
 
 const RECENT_DAYS = 7;
 
 function groups(s: State) {
-  const all = Object.values(s.sessions).sort((a, b) => b.lastActivity - a.lastActivity);
+  const all = Object.values(s.sessions).filter(isChat).sort((a, b) => b.lastActivity - a.lastActivity);
   const waitingIds = new Set(pendingApprovals(s).map((a) => a.session.id));
   const recentCut = Date.now() - RECENT_DAYS * 86_400_000;
   const reply: SessionState[] = [];

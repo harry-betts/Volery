@@ -84,7 +84,23 @@ p256dh: string,
 /**
  * `keys.auth` (base64url).
  */
-auth: string, } | { "type": "set_mode", 
+auth: string, } | { "type": "terminal_input", 
+/**
+ * Bytes for the PTY, base64.
+ */
+data: string, } | { "type": "terminal_resize", 
+/**
+ * Columns.
+ */
+cols: number, 
+/**
+ * Rows.
+ */
+rows: number, } | { "type": "terminal_snapshot", 
+/**
+ * Up to 128 KB of the latest output, base64.
+ */
+data: string, } | { "type": "set_mode", 
 /**
  * Mode id from `SessionControls.modes`.
  */

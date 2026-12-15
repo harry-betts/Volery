@@ -34,7 +34,7 @@ export function Layout() {
   const devices = useStore(liveDevices);
   const online = useStore((s) => s.online);
   const approvals = useStore((s) => pendingApprovals(s).length);
-  const unread = useStore((s) => Object.values(s.sessions).filter((x) => x.status === "idle" && isUnread(s, x)).length);
+  const unread = useStore((s) => Object.values(s.sessions).filter((x) => x.status === "idle" && x.agent !== "terminal" && isUnread(s, x)).length);
   const workingKey = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.status === "working")

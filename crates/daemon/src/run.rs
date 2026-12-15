@@ -548,7 +548,7 @@ impl Daemon {
                 recipients.endpoints.extend(orchestrator);
                 let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
                 match Session::join(&env, &unwrap, &self.roster, recipients) {
-                    Ok((sess, payload)) => self.open_session(sid, sess, orchestrator, payload).await,
+                    Ok((sess, payload)) => self.open_session(sid, sess, orchestrator, h.from, payload).await,
                     Err(e) => tracing::warn!("could not join session {}: {e}", hex(&sid)),
                 }
             }
@@ -609,7 +609,7 @@ impl Daemon {
         }
     }
 
-    async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, payload: Payload) {
+    async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
         self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None });
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, .. } = payload else {
@@ -639,7 +639,14 @@ impl Daemon {
             self.end_with_error(sid, r).await;
             return;
         }
-        let Some(spec) = self.agents.iter().find(|a| a.id == agent).cloned() else {
+        // A terminal: a login shell for a person at an admin browser, never the orchestrator.
+        let terminal = agent == crate::terminal::AGENT_ID;
+        if terminal && (orchestrator.is_some() || !self.roster.is_admin(&opener)) {
+            self.end_with_error(sid, "only admin browsers can open a terminal".into()).await;
+            return;
+        }
+        let terminal_spec = terminal.then(|| AgentSpec { id: crate::terminal::AGENT_ID.into(), name: "Terminal".into(), command: vec![] });
+        let Some(spec) = terminal_spec.or_else(|| self.agents.iter().find(|a| a.id == agent).cloned()) else {
             self.end_with_error(sid, format!("agent {agent:?} isn't installed on this device")).await;
             return;
         };
@@ -667,6 +674,8 @@ impl Daemon {
                 }
             },
             (_, Ok(c)) => c,
+            // A folder inside a live workspace (its worktree lives in the state dir).
+            (_, Err(_)) if crate::workspaces::containing(std::path::Path::new(&cwd)).is_some() => std::path::PathBuf::from(&cwd),
             (_, Err(e)) => {
                 self.end_with_error(sid, e).await;
                 return;
@@ -750,6 +759,13 @@ impl Daemon {
                 self.publish_sessions().await;
             }
             Payload::Cancel => self.to_sessiond(ToSessiond::Cancel { sid: sh }),
+            Payload::TerminalInput { data } if role == Role::Client => {
+                use base64::Engine;
+                if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data) {
+                    self.to_sessiond(ToSessiond::TerminalInput { sid: sh, data });
+                }
+            }
+            Payload::TerminalResize { cols, rows } if role == Role::Client => self.to_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
             // Agent controls: from a person's browser only.
             Payload::SetMode { mode_id } if role == Role::Client => self.to_sessiond(ToSessiond::SetMode { sid: sh, mode_id }),
             Payload::SetConfigOption { config_id, value } if role == Role::Client => self.to_sessiond(ToSessiond::SetConfig { sid: sh, config_id, value }),
