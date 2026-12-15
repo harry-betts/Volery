@@ -104,6 +104,8 @@ async fn main() {
             }
         }
         Some("leave") => {
+            // End this machine's agent sessions first: nobody could watch or stop them afterwards.
+            sessiond::shutdown_running().await;
             for f in ["identity.cbor", "state.json", "roster.cbor", "policy.json"] {
                 let _ = std::fs::remove_file(paths.dir.join(f));
             }

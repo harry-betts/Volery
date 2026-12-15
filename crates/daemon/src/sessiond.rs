@@ -19,7 +19,7 @@ use tokio::{
 use crate::agent::{self, Cmd, SessEvent, StartSpec};
 
 /// voleryd → sessiond.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum ToSessiond {
     /// Replays unacknowledged events, then reports running sessions.
@@ -40,6 +40,9 @@ pub enum ToSessiond {
     Permission { sid: String, ask_id: String, allow: bool },
     /// Everything up to and including `seq` is safely handled.
     Ack { seq: u64 },
+    /// The device left the account: end every session, forget them (nothing
+    /// is resumed) and exit.
+    Shutdown,
 }
 
 /// sessiond → voleryd.
@@ -50,6 +53,9 @@ pub enum FromSessiond {
     Event { seq: u64, sid: String, ev: SessEvent },
     /// Sent after `Hello`: sessions alive right now, and permission questions still open.
     Running { sids: Vec<String>, open_asks: Vec<(String, String)> },
+    /// Not sent by sessiond: the client reports that the link dropped.
+    #[serde(skip)]
+    Disconnected,
 }
 
 pub fn socket_path() -> PathBuf {
@@ -66,6 +72,27 @@ struct Persisted {
     sid: String,
     start: StartSpec,
     acp_session: Option<String>,
+    /// A turn was running (a restart interrupts it).
+    #[serde(default)]
+    busy: bool,
+}
+
+/// The session's current mode and option values, from its controls record:
+/// re-applied when the session is resumed after a restart, so a mode the
+/// person changed since the chat started stays changed.
+fn current_choices(modes: Option<&serde_json::Value>, options: Option<&serde_json::Value>) -> Option<volery_protocol::payload::StartChoices> {
+    let mode = modes.and_then(|m| m.get("currentModeId")).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let config: Vec<(String, serde_json::Value)> = options
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            let id = o.get("id")?.as_str()?.to_owned();
+            let v = o.get("currentValue").filter(|v| v.is_string() || v.is_boolean())?.clone();
+            Some((id, v))
+        })
+        .collect();
+    (mode.is_some() || !config.is_empty()).then_some(volery_protocol::payload::StartChoices { mode, config })
 }
 
 const MAX_BUFFER: usize = 20_000;
@@ -81,7 +108,7 @@ struct Shared {
 
 impl Shared {
     fn persist(&self) {
-        let v: Vec<&Persisted> = self.sessions.values().map(|(_, p)| p).collect();
+        let v: Vec<&Persisted> = self.sessions.values().map(|(_, p)| p).filter(|p| !p.start.probe).collect();
         if let Ok(b) = serde_json::to_vec(&v) {
             let path = state_path();
             let tmp = path.with_extension("tmp");
@@ -93,6 +120,15 @@ impl Shared {
                 }
                 let _ = std::fs::rename(tmp, path);
             }
+        }
+    }
+
+    fn set_busy(&mut self, sid: &str, busy: bool) {
+        if let Some((_, p)) = self.sessions.get_mut(sid)
+            && p.busy != busy
+        {
+            p.busy = busy;
+            self.persist();
         }
     }
 
@@ -113,6 +149,17 @@ impl Shared {
                 self.persist();
             }
             SessEvent::Permission { ask_id, .. } => self.open_asks.push((sid.to_owned(), ask_id.clone())),
+            SessEvent::PermissionGone { ask_ids, .. } => self.open_asks.retain(|(s, a)| !(s == sid && ask_ids.contains(a))),
+            SessEvent::TurnEnd { queued: 0, .. } => self.set_busy(sid, false),
+            SessEvent::Record { payload: volery_protocol::Payload::SessionControls { modes, config_options, .. } } => {
+                if let Some((_, p)) = self.sessions.get_mut(sid)
+                    && let Some(c) = current_choices(modes.as_ref(), config_options.as_ref())
+                    && p.start.initial.as_ref() != Some(&c)
+                {
+                    p.start.initial = Some(c);
+                    self.persist();
+                }
+            }
             _ => {}
         }
         let seq = self.next_seq;
@@ -135,7 +182,8 @@ impl Shared {
 fn start_session(shared: &Arc<Mutex<Shared>>, sid: String, start: StartSpec, me: &mut Shared) {
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-    me.sessions.insert(sid.clone(), (cmd_tx, Persisted { sid: sid.clone(), start: start.clone(), acp_session: start.resume.clone() }));
+    let busy = start.prompt.is_some();
+    me.sessions.insert(sid.clone(), (cmd_tx, Persisted { sid: sid.clone(), start: start.clone(), acp_session: start.resume.clone(), busy }));
     me.persist();
     if start.spec.id == crate::terminal::AGENT_ID {
         tokio::spawn(crate::terminal::run(start, cmd_rx, ev_tx));
@@ -179,12 +227,18 @@ pub async fn main() {
         let mut me = shared.lock().await;
         for p in previous {
             match p.acp_session.clone() {
-                Some(acp) => {
+                Some(acp) if !p.start.probe => {
                     let mut start = p.start.clone();
                     start.prompt = None;
                     start.resume = Some(acp);
                     start_session(&shared, p.sid.clone(), start, &mut me);
+                    if p.busy {
+                        // The turn that was running is gone: say so, and let the session be idle.
+                        me.emit(&p.sid, SessEvent::Record { payload: volery_protocol::Payload::Error { message: "The device restarted while the agent was working; that reply was interrupted.".into() } });
+                        me.emit(&p.sid, SessEvent::TurnEnd { stop: "cancelled".into(), queued: 0 });
+                    }
                 }
+                Some(_) => {}
                 None => me.emit(&p.sid, SessEvent::Ended { reason: "lost when the device restarted".into() }),
             }
         }
@@ -212,8 +266,12 @@ async fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
     let mut lines = BufReader::new(r).lines();
     while let Ok(Some(line)) = lines.next_line().await {
         let Ok(msg) = serde_json::from_str::<ToSessiond>(&line) else { continue };
+        if matches!(msg, ToSessiond::Shutdown) {
+            shutdown(&shared).await;
+        }
         let mut me = shared.lock().await;
         match msg {
+            ToSessiond::Shutdown => {}
             ToSessiond::Hello => {
                 // One voleryd at a time: the newest connection takes over.
                 me.out = Some(out_tx.clone());
@@ -228,7 +286,10 @@ async fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
                     start_session(&shared, sid, start, &mut me);
                 }
             }
-            ToSessiond::Prompt { sid, text, images } => send(&me, &sid, Cmd::Prompt(text, images)),
+            ToSessiond::Prompt { sid, text, images } => {
+                me.set_busy(&sid, true);
+                send(&me, &sid, Cmd::Prompt(text, images));
+            }
             ToSessiond::SetMode { sid, mode_id } => send(&me, &sid, Cmd::SetMode(mode_id)),
             ToSessiond::SetConfig { sid, config_id, value } => send(&me, &sid, Cmd::SetConfig(config_id, value)),
             ToSessiond::TerminalInput { sid, data } => send(&me, &sid, Cmd::TerminalInput(data)),
@@ -244,6 +305,61 @@ async fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
     writer.abort();
 }
 
+/// Ends every session (stopping their agents), forgets them and exits.
+async fn shutdown(shared: &Arc<Mutex<Shared>>) -> ! {
+    eprintln!("sessiond: the device left the account; ending every session");
+    {
+        let me = shared.lock().await;
+        for (tx, _) in me.sessions.values() {
+            let _ = tx.send(Cmd::Close);
+        }
+    }
+    // Agents get a moment to exit cleanly before their process groups are killed.
+    for _ in 0..80 {
+        if shared.lock().await.sessions.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    forget_files();
+    std::process::exit(0);
+}
+
+fn forget_files() {
+    let home = crate::config::home();
+    for f in ["sessiond.json", "sessiond.tmp", "sessiond.pid"] {
+        let _ = std::fs::remove_file(home.join(f));
+    }
+    let _ = std::fs::remove_file(socket_path());
+}
+
+/// For `voleryd leave` and a revoked device: stops sessiond (ending every
+/// session) if it is running, and makes sure nothing is resumed later.
+pub async fn shutdown_running() {
+    if let Ok(mut s) = UnixStream::connect(socket_path()).await {
+        let mut line = serde_json::to_vec(&ToSessiond::Shutdown).unwrap_or_default();
+        line.push(b'\n');
+        if s.write_all(&line).await.is_ok() {
+            // sessiond closes the connection when it exits.
+            let mut buf = [0u8; 4096];
+            let _ = tokio::time::timeout(Duration::from_secs(12), async {
+                use tokio::io::AsyncReadExt;
+                while matches!(s.read(&mut buf).await, Ok(n) if n > 0) {}
+            })
+            .await;
+        }
+    } else if let Some(pid) = std::fs::read_to_string(crate::config::home().join("sessiond.pid")).ok().and_then(|p| p.trim().parse::<i32>().ok())
+        && pid > 1
+    {
+        #[cfg(unix)]
+        // SAFETY: sends SIGTERM to the pid sessiond recorded.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    forget_files();
+}
+
 fn send(me: &Shared, sid: &str, cmd: Cmd) {
     if let Some((tx, _)) = me.sessions.get(sid) {
         let _ = tx.send(cmd);
@@ -253,6 +369,10 @@ fn send(me: &Shared, sid: &str, cmd: Cmd) {
 /// voleryd side: connects to sessiond (starting it if needed) and forwards messages.
 pub struct Client {
     tx: mpsc::UnboundedSender<ToSessiond>,
+    /// False once the link dropped (sessiond exited or crashed).
+    open: Arc<std::sync::atomic::AtomicBool>,
+    /// Messages that couldn't be delivered, to send again after reconnecting.
+    unsent: Arc<std::sync::Mutex<Vec<ToSessiond>>>,
 }
 
 impl Client {
@@ -281,41 +401,82 @@ impl Client {
         Err("sessiond didn't start".into())
     }
 
-    /// Connects and pumps messages from sessiond into `events` until the link drops.
-    pub async fn connect(events: mpsc::UnboundedSender<FromSessiond>) -> Result<Self, String> {
+    /// Connects and pumps messages from sessiond into `events` until the link
+    /// drops (then sends [`FromSessiond::Disconnected`]). `resend` (from the
+    /// previous link's [`Client::take_unsent`]) goes first, before `Hello`, so
+    /// sessiond's answer already counts the sessions it starts.
+    pub async fn connect(events: mpsc::UnboundedSender<FromSessiond>, resend: Vec<ToSessiond>) -> Result<Self, String> {
         let stream = Self::ensure_running().await?;
         let (r, mut w) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<ToSessiond>();
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let unsent: Arc<std::sync::Mutex<Vec<ToSessiond>>> = Arc::default();
+        let (o, u) = (open.clone(), unsent.clone());
         tokio::spawn(async move {
             while let Some(m) = rx.recv().await {
                 let mut line = serde_json::to_vec(&m).unwrap_or_default();
                 line.push(b'\n');
                 if w.write_all(&line).await.is_err() {
+                    o.store(false, std::sync::atomic::Ordering::Relaxed);
+                    let mut u = u.lock().unwrap_or_else(|e| e.into_inner());
+                    u.push(m);
+                    rx.close();
+                    while let Ok(m) = rx.try_recv() {
+                        u.push(m);
+                    }
                     break;
                 }
             }
         });
+        let o = open.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(r).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Ok(m) = serde_json::from_str::<FromSessiond>(&line)
                     && events.send(m).is_err()
                 {
-                    break;
+                    return;
                 }
             }
+            o.store(false, std::sync::atomic::Ordering::Relaxed);
+            let _ = events.send(FromSessiond::Disconnected);
         });
-        let c = Self { tx };
+        let c = Self { tx, open, unsent };
+        for m in resend {
+            if !matches!(m, ToSessiond::Hello | ToSessiond::Ack { .. }) {
+                c.send(m);
+            }
+        }
         c.send(ToSessiond::Hello);
         Ok(c)
     }
 
     pub fn send(&self, m: ToSessiond) {
-        let _ = self.tx.send(m);
+        if let Err(e) = self.tx.send(m) {
+            self.unsent.lock().unwrap_or_else(|e| e.into_inner()).push(e.0);
+        }
     }
 
     pub fn is_open(&self) -> bool {
-        !self.tx.is_closed()
+        self.open.load(std::sync::atomic::Ordering::Relaxed) && !self.tx.is_closed()
+    }
+
+    /// Messages this link failed to deliver.
+    pub fn take_unsent(&self) -> Vec<ToSessiond> {
+        std::mem::take(&mut *self.unsent.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Asks sessiond to end every session and exit; waits (a few seconds at
+    /// most) until it has.
+    pub async fn shutdown(&self) {
+        self.send(ToSessiond::Shutdown);
+        for _ in 0..120 {
+            if !self.is_open() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        forget_files();
     }
 }
 
@@ -325,10 +486,25 @@ mod tests {
     use volery_protocol::Payload;
 
     #[test]
+    fn current_settings_are_kept_for_a_resume() {
+        let modes = serde_json::json!({"currentModeId": "default", "availableModes": []});
+        let options = serde_json::json!([
+            {"id": "model", "type": "select", "currentValue": "opus"},
+            {"id": "thinking", "type": "boolean", "currentValue": true},
+            {"id": "unset", "type": "select"}
+        ]);
+        let c = current_choices(Some(&modes), Some(&options)).unwrap();
+        assert_eq!(c.mode.as_deref(), Some("default"));
+        assert_eq!(c.config, vec![("model".into(), serde_json::json!("opus")), ("thinking".into(), serde_json::json!(true))]);
+        assert!(current_choices(None, None).is_none());
+    }
+
+    #[test]
     fn events_survive_json() {
         for ev in [
             SessEvent::Record { payload: Payload::AgentMessage { text: "hi".into() } },
-            SessEvent::TurnEnd { stop: "end_turn".into() },
+            SessEvent::TurnEnd { stop: "end_turn".into(), queued: 0 },
+            SessEvent::PermissionGone { ask_ids: vec!["a1".into()], reason: "stopped".into() },
             SessEvent::Record { payload: Payload::Plan { entries: vec![] } },
         ] {
             let m = FromSessiond::Event { seq: 1, sid: "x".into(), ev };
