@@ -571,7 +571,13 @@ export function Settings() {
       </Card>
 
       <Card title="Sign out of this browser" icon={LogOut}>
-        <p className="text-[14px] leading-relaxed text-muted">Deletes this browser's keys. Remove it from another browser too, so it can't reconnect.</p>
+        <p className="text-[14px] leading-relaxed text-muted">
+          Deletes this browser's keys, so it can no longer open your account. It stays listed under Browsers until you remove it there from another browser.
+        </p>
+        <p className="mt-2 text-[13.5px] leading-relaxed text-muted">
+          On a shared, lost or sold computer, remove it from another browser as well: that also replaces the account keys, so a copy of the old ones made before signing out is
+          useless.
+        </p>
         <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
           Sign out and delete keys
         </Button>
@@ -614,7 +620,11 @@ export function Settings() {
       )}
       {forget && (
         <Modal title="Delete this browser's keys?" onClose={() => setForget(false)}>
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">Make sure another browser is linked or you have your recovery key. Otherwise you lose access.</p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            {clients.length > 1
+              ? "You can get back in later by linking this browser again from another one, or with your recovery key."
+              : "This is your only linked browser. Without your recovery key you won't be able to get back into your account."}
+          </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setForget(false)}>Cancel</Button>
             <Button variant="danger" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
