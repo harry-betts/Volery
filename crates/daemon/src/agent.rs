@@ -367,6 +367,16 @@ impl Controls {
         Some(Value::Array(all))
     }
 
+    /// The id of the agent's model setting, if it has one.
+    fn model_id(&self) -> Option<String> {
+        self.options()?.as_array()?.iter().find(|o| o.get("category").and_then(Value::as_str) == Some("model") || o.get("id").and_then(Value::as_str) == Some("model"))?.get("id")?.as_str().map(str::to_owned)
+    }
+
+    /// The current value of setting `id`.
+    fn current(&self, id: &str) -> Option<Value> {
+        self.options()?.as_array()?.iter().find(|o| o.get("id").and_then(Value::as_str) == Some(id))?.get("currentValue").cloned()
+    }
+
     /// True if `u` changed the controls.
     fn on_update(&mut self, u: &Value) -> bool {
         match u.get("sessionUpdate").and_then(Value::as_str) {
@@ -645,6 +655,14 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<Changed>();
     let mut queue: std::collections::VecDeque<(String, Vec<Attachment>)> = first_prompt.map(|p| (p, vec![])).into_iter().collect();
     let mut busy = false;
+    // The model the person picked. Some agents switch model by themselves when
+    // the mode changes (Claude Code goes back to its default): after a mode
+    // change, the picked model is set again, so the choice sticks.
+    let model_id = controls.model_id();
+    let mut chosen_model: Option<Value> = start.initial.as_ref().and_then(|i| i.config.iter().find(|(id, _)| Some(id) == model_id.as_ref()).map(|(_, v)| v.clone()));
+    let mut mode_changed = start.initial.as_ref().is_some_and(|i| i.mode.is_some());
+    // At most this many corrections per mode change (an agent that insists wins).
+    let mut corrections = 0u8;
     // Mode/option changes in flight: the next prompt waits for them, so it
     // runs with the settings the person chose.
     let mut changing = 0usize;
@@ -675,6 +693,26 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         ask_ids.sort();
         let _ = ev.send(SessEvent::PermissionGone { ask_ids, reason: reason.into() });
     };
+
+    // Sets the picked model again after a mode change: right away (`force`, the
+    // next message waits for it), and if the agent then reports another model.
+    macro_rules! keep_model {
+        ($force:expr) => {
+            if mode_changed
+                && corrections < 2
+                && let (Some(id), Some(want)) = (&model_id, &chosen_model)
+                && ($force || controls.current(id).is_some_and(|now| &now != want))
+            {
+                corrections += 1;
+                changing += 1;
+                let (agent, sid, tx, session_models, what) = (agent.clone(), acp_sid.clone(), ctl_tx.clone(), controls.uses_session_models(), Change::Config(id.clone(), want.clone()));
+                tokio::spawn(async move {
+                    let _ = tx.send(change(&agent, &sid, what, session_models).await);
+                });
+            }
+        };
+    }
+    keep_model!(false);
 
     loop {
         if !busy
@@ -712,8 +750,17 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 // session (approvals and Stop keep working meanwhile).
                 Some(c @ (Cmd::SetMode(_) | Cmd::SetConfig(..))) => {
                     let what = match c {
-                        Cmd::SetMode(m) => Change::Mode(m),
-                        Cmd::SetConfig(id, v) => Change::Config(id, v),
+                        Cmd::SetMode(m) => {
+                            mode_changed = true;
+                            corrections = 0;
+                            Change::Mode(m)
+                        }
+                        Cmd::SetConfig(id, v) => {
+                            if Some(&id) == model_id.as_ref() {
+                                chosen_model = Some(v.clone());
+                            }
+                            Change::Config(id, v)
+                        }
                         _ => unreachable!(),
                     };
                     changing += 1;
@@ -755,17 +802,20 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             },
             Some(done) = ctl_rx.recv() => {
                 changing -= 1;
+                let mode_done = matches!(done, Changed::Mode(_, Ok(())));
                 if let Some(e) = controls.apply(done) {
                     records(vec![Payload::Error { message: e }]);
                 }
                 if let Some(p) = controls.payload() { records(vec![p]); }
+                keep_model!(mode_done);
             }
             a = aev_rx.recv() => match a {
                 Some(AgentEvent::Update(u)) => {
-                    if controls.on_update(&u)
-                        && let Some(p) = controls.payload()
-                    {
-                        records(vec![p]);
+                    if controls.on_update(&u) {
+                        if let Some(p) = controls.payload() {
+                            records(vec![p]);
+                        }
+                        keep_model!(false);
                     }
                     let rs = compactor.on_update(&u);
                     buf_bytes += u.to_string().len();
@@ -804,6 +854,8 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             },
             Some(r) = turn_rx.recv() => {
                 busy = false;
+                // Model changes after a finished turn are the agent's (or a `/model` typed in the chat).
+                mode_changed = false;
                 flush_live(&mut buf, &mut buf_bytes);
                 let stop = match r {
                     Ok(s) => s,

@@ -92,7 +92,8 @@ mod imp {
     fn open_pty() -> io::Result<(OwnedFd, OwnedFd)> {
         let (mut master, mut slave) = (0, 0);
         // SAFETY: out-pointers to two ints; no name/termios/winsize requested.
-        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) } != 0 {
+        // (null_mut: macOS takes *mut for these, Linux *const; *mut fits both.)
+        if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) } != 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: openpty returned two fresh descriptors we now own.

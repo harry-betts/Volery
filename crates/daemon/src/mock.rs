@@ -339,9 +339,18 @@ pub async fn main() {
             "session/set_mode" => {
                 let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
                 let mode = msg.pointer("/params/modeId").and_then(Value::as_str).unwrap_or("default").to_owned();
-                settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into(), "medium".into())).0 = mode.clone();
+                let s = settings.entry(sid.clone()).or_insert_with(|| ("default".into(), "mock-small".into(), "medium".into()));
+                s.0 = mode.clone();
+                // Like Claude Code: a mode change puts the model back to the default, a moment later.
+                let reset = s.1 != "mock-small";
+                s.1 = "mock-small".into();
+                let effort = s.2.clone();
                 send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await;
                 update(&out, &sid, json!({"sessionUpdate": "current_mode_update", "currentModeId": mode})).await;
+                if reset {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    update(&out, &sid, json!({"sessionUpdate": "config_option_update", "configOptions": mock_options("mock-small", &effort)})).await;
+                }
             }
             "session/set_config_option" => {
                 let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();

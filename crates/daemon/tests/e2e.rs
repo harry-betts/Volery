@@ -605,6 +605,15 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let sid3 = b.open_with(nas, "mock", "first message", None, Some(start)).await;
     b.until(20, is_turn_end(sid3)).await;
     assert!(b.text_of(sid3).contains("[mode: plan, model: mock-large] [effort: high]"), "{}", b.text_of(sid3));
+    // Changing the mode keeps the picked model, though the agent puts its own
+    // default back on a mode change (as Claude Code does), and the next message
+    // runs with both.
+    b.say(sid3, Payload::SetMode { mode_id: "default".into() }).await;
+    let before = b.log.len();
+    b.say(sid3, Payload::Prompt { text: "after the mode change".into(), images: vec![] }).await;
+    b.until(20, is_turn_end(sid3)).await;
+    let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text, .. } if *s == Some(sid3) => Some(text.clone()), _ => None }).collect();
+    assert!(reply.contains("[mode: default, model: mock-large]"), "{reply}");
 
     // ---- paging the stored history --------------------------------------
     match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {

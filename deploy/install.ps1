@@ -233,7 +233,10 @@ function Invoke-VoleryInstall {
         if ($parts.Count -eq 2 -and ($parts[1] -eq $Name -or $parts[1] -eq "*$Name")) { $want = $parts[0].ToLowerInvariant() }
       }
       if (-not $want) { Fail "$Name is not listed in the release checksums" }
-      $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $script:Tmp).Hash.ToLowerInvariant()
+      # .NET directly: Get-FileHash is missing when Windows PowerShell starts from PowerShell 7.
+      $sha = [System.Security.Cryptography.SHA256]::Create()
+      $stream = [System.IO.File]::OpenRead($script:Tmp)
+      try { $got = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace "-", "").ToLowerInvariant() } finally { $stream.Dispose(); $sha.Dispose() }
       if ($want -ne $got) { Fail "checksum mismatch for ${Name}: the download is corrupt or was tampered with" }
       Say "Checksum OK"
     } else {
