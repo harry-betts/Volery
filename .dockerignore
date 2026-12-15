@@ -1,0 +1,15 @@
+# Docker build context (both images build from the repo root). Keep host
+# build output and dependencies out: they are large, and host node_modules
+# can hold another platform's native binaries.
+.git
+.github
+.claude
+target
+dist
+**/node_modules
+ui/dist
+ui/src/core/pkg
+ui/tsconfig.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm
