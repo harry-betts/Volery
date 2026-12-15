@@ -128,7 +128,16 @@ fn main() {
     }
     // Agents installed per user live outside a service manager's PATH.
     config::augment_path();
-    tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime").block_on(cli());
+    // On a thread with a roomy stack: the daemon's main future is large, and
+    // Windows gives the main thread only 1 MB (Linux and macOS 8 MB).
+    let main = std::thread::Builder::new()
+        .name("voleryd".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| tokio::runtime::Builder::new_multi_thread().enable_all().thread_stack_size(8 * 1024 * 1024).build().expect("tokio runtime").block_on(cli()))
+        .expect("main thread");
+    if main.join().is_err() {
+        std::process::exit(101);
+    }
 }
 
 async fn cli() {
