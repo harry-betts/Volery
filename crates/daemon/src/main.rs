@@ -408,8 +408,39 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
     std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
-    println!("Installed the signed update to {}. Restart the service (running agents keep going in sessiond).", exe.display());
+    println!("Installed the signed update to {}.", exe.display());
+    // The installer restarts the service and sessiond itself, and says so.
+    if std::env::var_os("VOLERY_INSTALLER").is_none() {
+        println!("{}", after_update_note(&paths.dir));
+    }
     Ok(())
+}
+
+/// What to restart after `voleryd update`. Restarting the service restarts only
+/// `voleryd`: agents run in sessiond, which outlives it (so open chats keep
+/// going) and keeps running the previous version until it restarts too.
+fn after_update_note(dir: &std::path::Path) -> String {
+    let (restart, stop, start) = if cfg!(target_os = "macos") {
+        let plist = "~/Library/LaunchAgents/dev.volery.voleryd.plist";
+        (format!("launchctl unload {plist} && launchctl load {plist}"), format!("launchctl unload {plist}"), format!("launchctl load {plist}"))
+    } else {
+        ("systemctl --user restart voleryd".to_owned(), "systemctl --user stop voleryd".to_owned(), "systemctl --user start voleryd".to_owned())
+    };
+    let pid_file = dir.join("sessiond.pid");
+    // Stop voleryd first, or it would start a new sessiond from the old binary.
+    let full = format!("{stop} && kill $(cat '{}') && {start}", pid_file.display());
+    if sessiond::running_pid().is_none() {
+        return format!("Restart the service to use it: {restart}");
+    }
+    if sessiond::has_open_sessions() {
+        format!(
+            "Restart the service to use it: {restart}\n\
+             Chats open on this device keep running in the agent supervisor (sessiond), which a service restart leaves alone, \
+             so they use the previous version until it restarts. When they're done, restart both with: {full}"
+        )
+    } else {
+        format!("Restart the service and its agent supervisor (sessiond) to use it; no chats are open, so nothing is interrupted: {full}")
+    }
 }
 
 /// `voleryd mock-login [--status]`: a stand-in for a provider's CLI sign-in:
