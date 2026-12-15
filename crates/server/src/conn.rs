@@ -1,6 +1,6 @@
 //! One WebSocket connection: authentication, then request handling.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -14,7 +14,7 @@ use volery_protocol::{
 
 use crate::{
     db::{StoreError, now},
-    state::{Online, Shared, Signup},
+    state::{OUTBOX, Online, Outbox, Shared, Signup},
 };
 
 /// Max envelope size accepted (bytes of CBOR).
@@ -24,6 +24,40 @@ const ENROL_TTL: i64 = 15 * 60;
 const LINK_TTL: i64 = 900;
 
 type Reply = Result<Response, WireError>;
+
+/// Requests per second and burst, before and after authentication. History
+/// paging and approvals burst; nothing legitimate sustains more.
+const RATE_ANON: (f64, f64) = (5.0, 20.0);
+const RATE_AUTHED: (f64, f64) = (100.0, 400.0);
+/// Rejected requests in a row before the connection is closed.
+const MAX_REJECTED: u32 = 100;
+
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Bucket {
+    fn take(&mut self, (rate, burst): (f64, f64)) -> bool {
+        let now = Instant::now();
+        self.tokens = (self.tokens + now.duration_since(self.at).as_secs_f64() * rate).min(burst);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Runs blocking work (SQLite) without stalling other connections' tasks.
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
 
 fn err(code: &str, msg: impl Into<String>) -> WireError {
     WireError::new(code, msg)
@@ -42,14 +76,16 @@ enum Auth {
 
 struct Conn {
     st: Shared,
-    tx: mpsc::UnboundedSender<ServerFrame>,
+    tx: Outbox,
     kill: Arc<Notify>,
     auth: Auth,
+    /// Pushes produced while handling a request, sent before its reply.
+    queued: Vec<ServerFrame>,
 }
 
 pub async fn handle(socket: WebSocket, st: Shared) {
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerFrame>();
+    let (tx, mut rx) = mpsc::channel::<ServerFrame>(OUTBOX);
     let kill = Arc::new(Notify::new());
 
     let writer = tokio::spawn(async move {
@@ -61,7 +97,9 @@ pub async fn handle(socket: WebSocket, st: Shared) {
         let _ = sink.close().await;
     });
 
-    let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), auth: Auth::None };
+    let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), auth: Auth::None, queued: Vec::new() };
+    let mut bucket = Bucket { tokens: RATE_ANON.1, at: Instant::now() };
+    let mut rejected = 0u32;
     loop {
         tokio::select! {
             _ = kill.notified() => break,
@@ -84,8 +122,24 @@ pub async fn handle(socket: WebSocket, st: Shared) {
                     Ok(f) => f,
                     Err(e) => { tracing::debug!("undecodable frame, closing: {e}"); break }
                 };
-                let result = c.dispatch(frame.msg).await;
-                if tx.send(ServerFrame::Reply { rid: frame.rid, result }).is_err() {
+                let rate = if matches!(c.auth, Auth::Done { .. }) { RATE_AUTHED } else { RATE_ANON };
+                let result = if bucket.take(rate) {
+                    rejected = 0;
+                    blocking(|| c.dispatch(frame.msg))
+                } else {
+                    rejected += 1;
+                    if rejected > MAX_REJECTED {
+                        tracing::debug!("client ignores rate limits, closing");
+                        break;
+                    }
+                    Err(err("rate_limited", "too many requests; slow down"))
+                };
+                // Waiting here (not dropping) applies backpressure to this client only.
+                let mut closed = false;
+                for f in c.queued.drain(..) {
+                    closed |= tx.send(f).await.is_err();
+                }
+                if closed || tx.send(ServerFrame::Reply { rid: frame.rid, result }).await.is_err() {
                     break;
                 }
             }
@@ -115,7 +169,11 @@ impl Conn {
         }
     }
 
-    async fn dispatch(&mut self, req: Request) -> Reply {
+    fn queue(&mut self, push: Push) {
+        self.queued.push(ServerFrame::Push { push });
+    }
+
+    fn dispatch(&mut self, req: Request) -> Reply {
         match req {
             Request::Info => Ok(Response::Info {
                 name: self.st.config.name.clone(),
@@ -163,6 +221,7 @@ impl Conn {
                     return Err(err("forbidden", "only admins can delete history"));
                 }
                 self.st.db.delete_session(&account, &session).map_err(internal)?;
+                self.st.recount(&account);
                 Ok(Response::Ok)
             }
             Request::GetRoster => {
@@ -292,7 +351,10 @@ impl Conn {
             .map_err(|_| err("unauthorized", "bad signature"))?;
         let role = entry.role;
         self.auth = Auth::Done { account, endpoint, role };
-        self.st.register(endpoint, Online { account, role, tx: self.tx.clone(), kill: self.kill.clone() });
+        if !self.st.register(endpoint, Online { account, role, tx: self.tx.clone(), kill: self.kill.clone() }) {
+            self.auth = Auth::None;
+            return Err(err("too_many_connections", "this endpoint has too many open connections"));
+        }
         tracing::debug!(endpoint = %hex::encode(endpoint), ?role, "authenticated");
 
         // Devices get their queued envelopes immediately; clients ask with Sync.
@@ -302,12 +364,12 @@ impl Conn {
                 if let Ok(env) = Envelope::from_cbor(&bytes)
                     && env.header.to.endpoints.contains(&endpoint)
                 {
-                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor: 0, index: None, env } });
+                    self.queue(Push::Deliver { cursor: 0, index: None, env });
                 }
             }
             for (cursor, bytes) in self.st.db.inbox(&endpoint).map_err(internal)? {
                 if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } });
+                    self.queue(Push::Deliver { cursor, index: None, env });
                 }
             }
         } else {
@@ -315,9 +377,7 @@ impl Conn {
                 if let Some(ep) = e.endpoint
                     && r.entry(&ep).is_none()
                 {
-                    let _ = self.tx.send(ServerFrame::Push {
-                        push: Push::EnrolPending { token, endpoint: ep, sig_pk: e.sig_pk, kem_pk: e.kem_pk, mac: e.mac, info_ct: e.info_ct },
-                    });
+                    self.queue(Push::EnrolPending { token, endpoint: ep, sig_pk: e.sig_pk, kem_pk: e.kem_pk, mac: e.mac, info_ct: e.info_ct });
                 }
             }
         }
@@ -355,6 +415,9 @@ impl Conn {
         let bytes = env.to_cbor();
         if bytes.len() > MAX_FRAME {
             return Err(err("too_large", "envelope too large"));
+        }
+        if h.kind.stored() && !self.st.reserve(&account, bytes.len() as u64) {
+            return Err(err("quota", "this account's storage is full; delete old sessions or upgrade"));
         }
         let recipients: Vec<Id> = h.to.endpoints.iter().copied().filter(|e| e != &endpoint).collect();
         let store_err = |e: StoreError| match e {
@@ -414,7 +477,7 @@ impl Conn {
             for (cursor, bytes) in batch {
                 after = cursor;
                 if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    let _ = self.tx.send(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } });
+                    self.queue(Push::Deliver { cursor, index: None, env });
                 }
             }
         }

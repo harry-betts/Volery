@@ -40,7 +40,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 async fn start_server() -> String {
-    let st = AppState::new(volery_server::db::Db::open(&tmp("db").join("v.db")).unwrap(), Config { name: "e2e".into(), signup: Signup::First }).unwrap();
+    let st = AppState::new(volery_server::db::Db::open(&tmp("db").join("v.db")).unwrap(), Config::new("e2e", Signup::First)).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, volery_server::api(st)).await.unwrap() });

@@ -1,8 +1,9 @@
-//! Shared server state: storage, verified roster cache, and who is online.
+//! Shared server state: storage, verified roster cache, who is online (indexed
+//! by account), and per-account storage use.
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use tokio::sync::{Notify, mpsc};
@@ -13,6 +14,13 @@ use volery_protocol::{
 };
 
 use crate::db::Db;
+
+/// Frames queued for one connection before it counts as too slow. A client
+/// that falls this far behind is disconnected; it catches up from storage
+/// when it reconnects (live events are best-effort by design).
+pub const OUTBOX: usize = 2048;
+/// Simultaneous connections per endpoint (browser tabs, reconnect overlap).
+pub const MAX_CONNECTIONS_PER_ENDPOINT: usize = 16;
 
 /// Sign-up policy for creating accounts.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,14 +46,43 @@ impl Signup {
 pub struct Config {
     pub name: String,
     pub signup: Signup,
+    /// Stored bytes allowed per account; 0 = unlimited (self-hosting default).
+    pub quota_bytes: u64,
 }
 
-/// An online endpoint.
+impl Config {
+    /// Unlimited storage: the self-hosting default.
+    pub fn new(name: impl Into<String>, signup: Signup) -> Self {
+        Self { name: name.into(), signup, quota_bytes: 0 }
+    }
+}
+
+pub type Outbox = mpsc::Sender<ServerFrame>;
+
+/// An online endpoint's connection.
 pub struct Online {
     pub account: Id,
     pub role: Role,
-    pub tx: mpsc::UnboundedSender<ServerFrame>,
+    pub tx: Outbox,
     pub kill: Arc<Notify>,
+}
+
+impl Online {
+    /// Queues a push; a connection that can't keep up is disconnected.
+    fn push(&self, push: Push) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = self.tx.try_send(ServerFrame::Push { push }) {
+            tracing::warn!("client too slow, disconnecting it");
+            self.kill.notify_one();
+        }
+    }
+}
+
+#[derive(Default)]
+struct OnlineIndex {
+    /// Endpoint → its live connections (a browser may have several tabs).
+    by_endpoint: HashMap<Id, Vec<Online>>,
+    /// Account → its online endpoints, so pushes never scan other accounts.
+    by_account: HashMap<Id, HashSet<Id>>,
 }
 
 pub struct AppState {
@@ -53,23 +90,28 @@ pub struct AppState {
     pub config: Config,
     pub server_id: Id,
     rosters: Mutex<HashMap<Id, (Roster, SignedRoster)>>,
-    /// Endpoint → its live connections (a browser profile may have several tabs).
-    online: Mutex<HashMap<Id, Vec<Online>>>,
+    online: Mutex<OnlineIndex>,
+    /// Stored bytes per account (loaded lazily from the database).
+    usage: Mutex<HashMap<Id, u64>>,
 }
 
 pub type Shared = Arc<AppState>;
 
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 impl AppState {
     pub fn new(db: Db, config: Config) -> anyhow_like::Result<Shared> {
         let server_id = db.server_id()?;
-        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::new(HashMap::new()), online: Mutex::new(HashMap::new()) });
+        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default() });
         // Re-verify every stored chain at startup: a tampered database is refused, not trusted.
         for account in s.db.accounts()? {
             let chain = s.db.rosters(&account)?;
             match SignedRoster::verify_chain(&chain, None) {
                 Ok(r) => {
                     let last = chain.last().cloned().expect("non-empty chain verified");
-                    s.rosters.lock().unwrap_or_else(|e| e.into_inner()).insert(account, (r, last));
+                    lock(&s.rosters).insert(account, (r, last));
                 }
                 Err(e) => tracing::error!(account = %hex::encode(account), "stored roster chain failed verification, account disabled: {e}"),
             }
@@ -78,35 +120,78 @@ impl AppState {
     }
 
     pub fn roster(&self, account: &Id) -> Option<(Roster, SignedRoster)> {
-        self.rosters.lock().unwrap_or_else(|e| e.into_inner()).get(account).cloned()
+        lock(&self.rosters).get(account).cloned()
     }
 
     pub fn set_roster(&self, account: Id, roster: Roster, signed: SignedRoster) {
-        self.rosters.lock().unwrap_or_else(|e| e.into_inner()).insert(account, (roster, signed));
+        lock(&self.rosters).insert(account, (roster, signed));
     }
 
-    pub fn register(&self, endpoint: Id, online: Online) {
+    // ---- quota ---------------------------------------------------------------
+
+    /// Reserves `bytes` of the account's quota; false if it would go over.
+    pub fn reserve(&self, account: &Id, bytes: u64) -> bool {
+        let quota = self.config.quota_bytes;
+        if quota == 0 {
+            return true;
+        }
+        let mut u = lock(&self.usage);
+        let used = match u.get(account) {
+            Some(v) => *v,
+            None => self.db.account_bytes(account).unwrap_or(0),
+        };
+        if used + bytes > quota {
+            u.insert(*account, used);
+            return false;
+        }
+        u.insert(*account, used + bytes);
+        true
+    }
+
+    /// Forget cached usage (after deletions); it's recounted on next use.
+    pub fn recount(&self, account: &Id) {
+        lock(&self.usage).remove(account);
+    }
+
+    // ---- online endpoints ----------------------------------------------------------
+
+    /// Registers a connection; false if the endpoint has too many already.
+    pub fn register(&self, endpoint: Id, online: Online) -> bool {
         let account = online.account;
         let first = {
-            let mut m = self.online.lock().unwrap_or_else(|e| e.into_inner());
-            let v = m.entry(endpoint).or_default();
+            let mut m = lock(&self.online);
+            let v = m.by_endpoint.entry(endpoint).or_default();
+            if v.len() >= MAX_CONNECTIONS_PER_ENDPOINT {
+                return false;
+            }
             v.push(online);
-            v.len() == 1
+            let first = v.len() == 1;
+            m.by_account.entry(account).or_default().insert(endpoint);
+            first
         };
         if first {
             self.push_clients(&account, Push::Presence { endpoint, online: true }, Some(endpoint));
         }
+        true
     }
 
     /// Removes the connection `tx` of `endpoint`.
-    pub fn unregister(&self, endpoint: &Id, tx: &mpsc::UnboundedSender<ServerFrame>) {
+    pub fn unregister(&self, endpoint: &Id, tx: &Outbox) {
         let gone = {
-            let mut m = self.online.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(v) = m.get_mut(endpoint) else { return };
+            let mut m = lock(&self.online);
+            let Some(v) = m.by_endpoint.get_mut(endpoint) else { return };
             let account = v.first().map(|o| o.account);
             v.retain(|o| !o.tx.same_channel(tx));
             if v.is_empty() {
-                m.remove(endpoint);
+                m.by_endpoint.remove(endpoint);
+                if let Some(a) = account
+                    && let Some(set) = m.by_account.get_mut(&a)
+                {
+                    set.remove(endpoint);
+                    if set.is_empty() {
+                        m.by_account.remove(&a);
+                    }
+                }
                 account
             } else {
                 None
@@ -119,7 +204,8 @@ impl AppState {
 
     /// Disconnects every connection of `endpoint` (after revocation).
     pub fn kick(&self, endpoint: &Id) {
-        if let Some(v) = self.online.lock().unwrap_or_else(|e| e.into_inner()).remove(endpoint) {
+        let m = lock(&self.online);
+        if let Some(v) = m.by_endpoint.get(endpoint) {
             for o in v {
                 o.kill.notify_one();
             }
@@ -127,56 +213,48 @@ impl AppState {
     }
 
     pub fn online_in(&self, account: &Id) -> Vec<Id> {
-        self.online
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .filter(|(_, v)| v.first().is_some_and(|o| &o.account == account))
-            .map(|(id, _)| *id)
-            .collect()
+        lock(&self.online).by_account.get(account).map(|s| s.iter().copied().collect()).unwrap_or_default()
     }
 
-    pub fn push_to(&self, endpoint: &Id, push: Push) -> bool {
-        match self.online.lock().unwrap_or_else(|e| e.into_inner()).get(endpoint) {
-            Some(v) => {
-                // Send to every connection (no short-circuit).
-                let mut ok = false;
-                for o in v {
-                    ok |= o.tx.send(ServerFrame::Push { push: push.clone() }).is_ok();
-                }
-                ok
+    pub fn push_to(&self, endpoint: &Id, push: Push) {
+        if let Some(v) = lock(&self.online).by_endpoint.get(endpoint) {
+            for o in v {
+                o.push(push.clone());
             }
-            None => false,
         }
     }
 
     /// Push to every connection of `endpoint` except the one using `skip`.
-    pub fn push_to_except(&self, endpoint: &Id, push: Push, skip: &mpsc::UnboundedSender<ServerFrame>) {
-        if let Some(v) = self.online.lock().unwrap_or_else(|e| e.into_inner()).get(endpoint) {
+    pub fn push_to_except(&self, endpoint: &Id, push: Push, skip: &Outbox) {
+        if let Some(v) = lock(&self.online).by_endpoint.get(endpoint) {
             for o in v.iter().filter(|o| !o.tx.same_channel(skip)) {
-                let _ = o.tx.send(ServerFrame::Push { push: push.clone() });
+                o.push(push.clone());
+            }
+        }
+    }
+
+    fn each_in_account(&self, account: &Id, mut f: impl FnMut(&Id, &Online)) {
+        let m = lock(&self.online);
+        let Some(eps) = m.by_account.get(account) else { return };
+        for ep in eps {
+            for o in m.by_endpoint.get(ep).into_iter().flatten() {
+                f(ep, o);
             }
         }
     }
 
     /// Push to every online client of `account` except `skip`.
     pub fn push_clients(&self, account: &Id, push: Push, skip: Option<Id>) {
-        for (id, v) in self.online.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-            for o in v {
-                if &o.account == account && o.role == Role::Client && Some(*id) != skip {
-                    let _ = o.tx.send(ServerFrame::Push { push: push.clone() });
-                }
+        self.each_in_account(account, |id, o| {
+            if o.role == Role::Client && Some(*id) != skip {
+                o.push(push.clone());
             }
-        }
+        });
     }
 
     /// Push to every online endpoint of `account`.
     pub fn push_all(&self, account: &Id, push: Push) {
-        for o in self.online.lock().unwrap_or_else(|e| e.into_inner()).values().flatten() {
-            if &o.account == account {
-                let _ = o.tx.send(ServerFrame::Push { push: push.clone() });
-            }
-        }
+        self.each_in_account(account, |_, o| o.push(push.clone()));
     }
 }
 

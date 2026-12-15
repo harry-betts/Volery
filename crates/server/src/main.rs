@@ -10,6 +10,7 @@
 //! | `VOLERY_DOWNLOADS_DIR` | — | Serve `voleryd` binaries and `install.sh` from here at `/download/` |
 //! | `VOLERY_SIGNUP` | `first` | `first` (only the first account), `open`, or `token:<secret>` |
 //! | `VOLERY_NAME` | `Volery` | Name shown to clients |
+//! | `VOLERY_QUOTA_MB` | `0` | Stored megabytes allowed per account (0 = unlimited) |
 //! | `RUST_LOG` | `info` | Log filter |
 
 use std::{net::SocketAddr, path::PathBuf};
@@ -55,7 +56,8 @@ async fn main() -> state::anyhow_like::Result<()> {
 
     let listen: SocketAddr = std::env::var("VOLERY_LISTEN").unwrap_or_else(|_| "127.0.0.1:7878".into()).parse()?;
     let db_path = PathBuf::from(std::env::var("VOLERY_DB").unwrap_or_else(|_| "volery.db".into()));
-    let config = Config { name: std::env::var("VOLERY_NAME").unwrap_or_else(|_| "Volery".into()), signup: signup_from_env() };
+    let quota_mb: u64 = std::env::var("VOLERY_QUOTA_MB").ok().map(|v| v.parse().expect("VOLERY_QUOTA_MB must be a number")).unwrap_or(0);
+    let config = Config { name: std::env::var("VOLERY_NAME").unwrap_or_else(|_| "Volery".into()), signup: signup_from_env(), quota_bytes: quota_mb * 1024 * 1024 };
     tracing::info!(signup = config.signup.label(), db = %db_path.display(), "starting");
 
     let st = AppState::new(db::Db::open(&db_path)?, config)?;

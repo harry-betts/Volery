@@ -314,6 +314,14 @@ impl Db {
         Ok((page, keys))
     }
 
+    /// Bytes this account stores (envelopes and slots), for quotas.
+    pub fn account_bytes(&self, account: &Id) -> DbResult<u64> {
+        let c = self.c();
+        let envs: i64 = c.query_row("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM envs WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
+        let slots: i64 = c.query_row("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM slots WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
+        Ok((envs + slots) as u64)
+    }
+
     pub fn delete_session(&self, account: &Id, session: &Id) -> DbResult<()> {
         let mut c = self.c();
         let tx = c.transaction()?;

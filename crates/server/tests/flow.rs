@@ -20,9 +20,13 @@ use volery_protocol::{
 use volery_server::state::{AppState, Config, Signup};
 
 async fn start_server() -> String {
+    start_server_with(Config::new("test", Signup::First)).await
+}
+
+async fn start_server_with(config: Config) -> String {
     let _ = tracing_subscriber::fmt().with_env_filter("volery_server=debug").with_test_writer().try_init();
     let path = std::env::temp_dir().join(format!("volery-test-{}.db", volery_core::id_hex(&volery_core::new_id().unwrap())));
-    let st = AppState::new(volery_server::db::Db::open(&path).unwrap(), Config { name: "test".into(), signup: Signup::First }).unwrap();
+    let st = AppState::new(volery_server::db::Db::open(&path).unwrap(), config).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, volery_server::api(st)).await.unwrap() });
@@ -254,4 +258,41 @@ async fn link_recover_and_rotate() {
     anon.request(Request::PublishRosterFor { account: account_id, roster: s4 }).await.unwrap();
     let (t, _) = Connection::connect(&server).await.unwrap();
     t.authenticate(account_id, &third).await.unwrap();
+}
+
+/// Abuse limits: anonymous request floods and per-account storage quotas.
+#[tokio::test]
+async fn rate_limits_and_quota() {
+    let server = start_server_with(Config { quota_bytes: 64 * 1024, ..Config::new("test", Signup::First) }).await;
+
+    let (anon, _) = Connection::connect(&server).await.unwrap();
+    let mut limited = 0;
+    for _ in 0..40 {
+        if let Err(e) = anon.request(Request::Info).await {
+            assert!(e.to_string().contains("rate_limited"), "{e}");
+            limited += 1;
+        }
+    }
+    assert!(limited > 0, "an anonymous flood was never limited");
+
+    let acct = create_account("quota browser").unwrap();
+    let (c, _) = Connection::connect(&server).await.unwrap();
+    c.request(Request::CreateAccount { roster: acct.signed.clone(), backup_id: acct.backup_id.clone(), backup: acct.backup.clone(), signup_token: None }).await.unwrap();
+    c.authenticate(acct.keyring.account, &acct.identity).await.unwrap();
+    let sid = volery_core::new_id().unwrap();
+    let mut sess = Session::create(acct.keyring.account, sid, Recipients::clients()).unwrap();
+    let open = Payload::Prompt { text: "x".into() };
+    c.request(Request::Send { env: sess.seal_open(&acct.identity, &open, &targets(&acct.roster, &[]).unwrap()).unwrap() }).await.unwrap();
+    let big = Payload::Prompt { text: "y".repeat(20 * 1024) };
+    let mut refused = None;
+    for i in 0..10 {
+        if let Err(e) = c.request(Request::Send { env: sess.seal(&acct.identity, &big).unwrap() }).await {
+            refused = Some((i, e.to_string()));
+            break;
+        }
+    }
+    let (i, e) = refused.expect("quota never enforced");
+    assert!(e.contains("quota") && i <= 3, "{i}: {e}");
+    // Live traffic isn't stored, so it doesn't count.
+    c.request(Request::Send { env: sess.seal_live(&acct.identity, &big).unwrap() }).await.unwrap();
 }

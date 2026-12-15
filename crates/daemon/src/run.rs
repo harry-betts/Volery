@@ -98,6 +98,9 @@ pub(crate) struct Daemon {
     sessiond: Option<sessiond::Client>,
     /// Highest sessiond event seq handled but not yet acknowledged.
     unacked: Option<u64>,
+    /// Sessions we knew when we last said Hello to sessiond: only these can be
+    /// "lost" (one opened since is simply newer than sessiond's answer).
+    known_at_hello: HashSet<Id>,
 }
 
 fn allow_key(kind: &str, summary: &str) -> String {
@@ -162,6 +165,7 @@ impl Daemon {
             fleet_mcp: None,
             sessiond: None,
             unacked: None,
+            known_at_hello: HashSet::new(),
         };
         d.restore_sessions();
         Ok((d, ev_rx))
@@ -373,6 +377,7 @@ impl Daemon {
     }
 
     async fn connect_sessiond(&mut self) {
+        self.known_at_hello = self.sessions.keys().copied().collect();
         let (tx, mut rx) = mpsc::unbounded_channel();
         match sessiond::Client::connect(tx).await {
             Ok(c) => {
@@ -699,13 +704,14 @@ impl Daemon {
             Ev::Sessiond(FromSessiond::Running { sids, open_asks }) => {
                 // Sessions we know about that the supervisor doesn't: gone for good.
                 let alive: HashSet<String> = sids.into_iter().collect();
-                let lost: Vec<Id> = self.sessions.keys().filter(|id| !alive.contains(&hex(id))).copied().collect();
+                let known = std::mem::take(&mut self.known_at_hello);
+                let lost: Vec<Id> = self.sessions.keys().filter(|id| known.contains(*id) && !alive.contains(&hex(id))).copied().collect();
                 for id in lost {
                     self.record(&id, Payload::SessionEnd { summary: Some("lost when the device restarted".into()) }).await;
                     self.sessions.remove(&id);
                     self.fleet_tokens.retain(|_, s| *s != id);
                 }
-                for (id, l) in self.sessions.iter_mut() {
+                for (id, l) in self.sessions.iter_mut().filter(|(id, _)| known.contains(*id)) {
                     let h = hex(id);
                     l.pending.retain(|rid, _| open_asks.iter().any(|(s, a)| s == &h && a == rid));
                 }
