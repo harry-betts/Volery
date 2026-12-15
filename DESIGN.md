@@ -8,7 +8,7 @@
 
 | Area | v0.3 | v0.4 |
 |---|---|---|
-| Product focus | Device-first chat + orchestrator | **Fleet orchestration and sysadmin first, coding workflows fully supported.** Work (inbox, workspaces, tasks) is the primary object; devices are where it runs |
+| Product focus | Device-first chat + orchestrator | **Fleet/sysadmin and coding, both first-class** on shared foundations. Work (inbox, workspaces, tasks) is the primary object; devices are where it runs |
 | History | One account log of signed 250 ms token batches, replayed in full by every browser | **Durable compacted records per session** + **live stream that isn't stored**; session index, paging, retention, browser cache |
 | Device state | Log entries every 60 s | **Replaceable slots** (latest value only) |
 | Browser↔device | Only session messages | Adds an **encrypted RPC channel** (git, files, diffs, directory pickers) and **live channels** (terminals, logs) that are never stored |
@@ -23,8 +23,8 @@
 ## 1. Product
 
 ### 1.1 Who it's for
-- **Primary:** one person running AI agents across a handful of their own machines (servers, laptop, Pi, VPS) who today SSHes into a "central" box to drive them.
-- **Also:** developers who want to run and supervise coding agents on their own machines from anywhere, with real review tools.
+- **One person running AI agents across a handful of their own machines** (servers, laptop, Pi, VPS) who today SSHes into a "central" box to drive them.
+- **Developers** who want to run and supervise coding agents on their own machines from anywhere, with real review tools.
 - **Later:** small teams sharing a fleet.
 
 ### 1.2 What it does
@@ -34,14 +34,18 @@
 4. **Coding workflows:** isolated workspaces per branch, diff review, terminals, PRs.
 5. **Everything end-to-end encrypted with post-quantum key exchange**; the server routes and stores ciphertext.
 
-### 1.3 Positioning (Decision §14.2)
-Happier (MIT) and Paseo (Apache-2.0) already ship E2EE relays and strong coding UIs. Volery's niche, which nobody covers today, is:
-- **multi-device orchestration** with a model-agnostic orchestrator;
-- **fleet and sysadmin** work as a first-class use, not an afterthought;
-- **post-quantum, signed-roster trust** a careful user can audit;
+### 1.3 Positioning (decided 2026-12-15: both)
+Volery is **both** a fleet/sysadmin control plane and a first-class coding-agent control plane. These aren't competing products: they share almost all of their foundations (sessions that survive restarts, encrypted RPC and terminals, diffs, approvals, push, the inbox). A workspace is either a plain folder (sysadmin) or a repo + worktree (coding); everything else is the same machinery.
+
+What sets Volery apart from Happier, Paseo and others, whichever way it's used:
+- **multi-device orchestration** with a model-agnostic orchestrator (e.g. "implement on the laptop, run the GPU tests on the workstation", or "update every machine and report");
+- **post-quantum, signed-roster trust**;
 - **self-hosted first**, Tailscale-style business model.
 
-Coding support must be good enough to be someone's daily driver, and borrows proven UX (Conductor, Vibe Kanban, Happier) instead of inventing new patterns.
+How "both" stays realistic:
+- **Shared foundations first** (R1), so neither side is built twice.
+- **Coding gets the features people actually use daily** (worktrees, diff review with comments, terminal, PRs, checks) using proven UX from Conductor, Vibe Kanban and Happier, rather than chasing every feature competitors ship (voice, built-in browsers, kanban extras) before they're asked for.
+- **Ship order is by shared value:** daily-driver basics and the orchestrator (R2) and the coding core (R3) both land before hosted extras.
 
 ### 1.4 Non-goals
 Running agents in our cloud by default (the cloud device is opt-in and enrolled like any device); replacing SSH or the network layer; hiding traffic metadata from the server; a general chat assistant.
@@ -226,7 +230,7 @@ Sysadmin work uses plain-folder workspaces and gets the same terminal, diff (for
 
 ## 14. Decisions for the owner
 1. ~~Per-message PQ signatures~~ **Decided:** full post-quantum composite signatures on everything (§5.4).
-2. **Positioning.** (a) Recommended: lead with fleet orchestration + sysadmin + PQ trust; coding workflows done well using borrowed UX. (b) Compete head-on as a coding-agent control plane.
+2. ~~Positioning~~ **Decided:** both, first-class for fleet/sysadmin and for coding, on shared foundations (§1.3).
 3. **Direct mode over a tailnet** (browser ↔ device without server storage). Recommended: yes, as an optional transport after R2.
 4. **Cloud device as the main paid feature.** Recommended: yes.
 
