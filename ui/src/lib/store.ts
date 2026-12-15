@@ -87,7 +87,7 @@ export interface SessionState {
 
 export interface State {
   phase: "loading" | "setup" | "member";
-  setup: { serverName?: string; signup?: string; hasAccounts?: boolean; error?: string };
+  setup: { serverName?: string; signup?: string; hasAccounts?: boolean; error?: string; notice?: string };
   me: Me | null;
   connection: ConnectionState;
   connectionError?: string;

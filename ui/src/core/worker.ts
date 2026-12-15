@@ -406,13 +406,24 @@ const methods: RpcMethods = {
   async start(server) {
     await ready;
     serverUrl = server;
-    if (await loadClient()) {
-      void connect();
-      return { phase: "member", accountId: client!.accountId(), endpointId: client!.endpointId(), safetyCode: client!.safetyCode() };
+    let notice: string | undefined;
+    try {
+      if (await loadClient()) {
+        void connect();
+        return { phase: "member", accountId: client!.accountId(), endpointId: client!.endpointId(), safetyCode: client!.safetyCode() };
+      }
+    } catch {
+      // Keys from an older, incompatible version of Volery: keep them aside
+      // (never silently destroyed) and start this browser fresh.
+      const old = await kvGet("client");
+      if (old) await kvSet(`client-unreadable-${Date.now()}`, old);
+      await kvDel("client");
+      client = null;
+      notice = "This browser had keys from an older version of Volery that this version can't read. They were set aside. Recover with your recovery key, or link this browser from another one.";
     }
     try {
       const info = await withSocket(() => request((id) => Client.frameSimple(id, "info")));
-      return { phase: "setup", serverName: info.name as string, signup: info.signup as string, hasAccounts: info.hasAccounts as boolean };
+      return { phase: "setup", serverName: info.name as string, signup: info.signup as string, hasAccounts: info.hasAccounts as boolean, notice };
     } catch (e) {
       return { phase: "setup", error: e instanceof Error ? e.message : String(e) };
     }

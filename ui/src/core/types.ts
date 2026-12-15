@@ -87,7 +87,7 @@ export interface Me {
 
 export type StartResult =
   | ({ phase: "member" } & Me)
-  | { phase: "setup"; serverName?: string; signup?: string; hasAccounts?: boolean; error?: string };
+  | { phase: "setup"; serverName?: string; signup?: string; hasAccounts?: boolean; error?: string; notice?: string };
 
 export interface SelfTestResult {
   suite: number;

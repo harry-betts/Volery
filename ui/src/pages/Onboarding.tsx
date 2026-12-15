@@ -245,6 +245,7 @@ export function Onboarding() {
   const canCreate = setup.signup !== "first" || !setup.hasAccounts;
   return (
     <Shell>
+      {setup.notice && <p className="mb-6 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[14px] leading-relaxed text-fg-soft">{setup.notice}</p>}
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Your machines, one conversation away.</h1>
       <p className="mt-3 text-[15.5px] leading-relaxed text-muted">
         Chat with the AI agent on any of your devices, or give one task to several of them at once. Everything is end-to-end encrypted with
