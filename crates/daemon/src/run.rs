@@ -43,6 +43,17 @@ pub(crate) enum Ev {
     RpcDone { to: Id, id: String, result: Result<Value, String>, redetect: bool },
     /// Agents' sign-in status was checked.
     SignedIn(HashMap<String, bool>),
+    /// A new session's workspace (git worktree) was created, or not.
+    WorkspaceReady { sid: Id, result: Result<crate::workspaces::Workspace, String>, opening: Box<Opening> },
+}
+
+/// A session being opened, between checking the request and starting its agent.
+pub(crate) struct Opening {
+    spec: AgentSpec,
+    prompt: String,
+    task: Option<TaskSpec>,
+    start: Option<volery_protocol::payload::StartChoices>,
+    terminal: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -72,6 +83,8 @@ pub(crate) struct Live {
     login_for: Option<String>,
     /// Seen this session's first controls report (the agent's own defaults).
     controls_seen: bool,
+    /// Its workspace is still being created (the agent hasn't started).
+    preparing: bool,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -85,6 +98,56 @@ struct PersistedSession {
     session_allow: HashSet<String>,
     task: Option<TaskSpec>,
     fleet_token: Option<String>,
+    /// The task's limits survive a restart: when it started (Unix ms), how
+    /// many sessions it opened, whether its time ran out.
+    #[serde(default)]
+    task_started_ms: Option<u64>,
+    #[serde(default)]
+    task_children: u32,
+    #[serde(default)]
+    task_expired: bool,
+    /// Sessions the task opened on other devices, so they can still be
+    /// waited on, read and cancelled after a restart.
+    #[serde(default)]
+    children: Vec<PersistedChild>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedChild {
+    sid: String,
+    device: volery_protocol::payload::TaskDevice,
+    keys: Vec<(u32, String)>,
+    status: String,
+    #[serde(default)]
+    last_message: String,
+}
+
+fn status_name(s: crate::orchestrate::Status) -> &'static str {
+    use crate::orchestrate::Status;
+    match s {
+        Status::Working => "working",
+        Status::WaitingApproval => "waiting",
+        Status::Idle => "idle",
+        Status::Ended => "ended",
+    }
+}
+
+fn status_from(s: &str) -> crate::orchestrate::Status {
+    use crate::orchestrate::Status;
+    match s {
+        "waiting" => Status::WaitingApproval,
+        "idle" => Status::Idle,
+        "ended" => Status::Ended,
+        _ => Status::Working,
+    }
+}
+
+fn export_keys(sess: &Session) -> Vec<(u32, String)> {
+    sess.export_keys().into_iter().map(|(e, k)| (e, ::hex::encode(k))).collect()
+}
+
+fn import_keys(keys: &[(u32, String)]) -> Vec<(u32, [u8; 32])> {
+    keys.iter().filter_map(|(e, k)| Some((*e, ::hex::decode(k).ok()?.try_into().ok()?))).collect()
 }
 
 pub(crate) struct Daemon {
@@ -104,6 +167,8 @@ pub(crate) struct Daemon {
     pub(crate) fleet_tokens: HashMap<String, Id>,
     pub fleet_mcp: Option<crate::fleet::McpProvider>,
     sessiond: Option<sessiond::Client>,
+    /// Commands for sessiond while it is unreachable; sent once it is back.
+    sessiond_backlog: Vec<ToSessiond>,
     /// Highest sessiond event seq handled but not yet acknowledged.
     unacked: Option<u64>,
     /// Sessions we knew when we last said Hello to sessiond: only these can be
@@ -180,6 +245,7 @@ impl Daemon {
             fleet_tokens: HashMap::new(),
             fleet_mcp: None,
             sessiond: None,
+            sessiond_backlog: Vec::new(),
             unacked: None,
             known_at_hello: HashSet::new(),
             push_subs: HashMap::new(),
@@ -256,7 +322,7 @@ impl Daemon {
         }
         let sd = self.sessiond.as_ref().ok_or("the session supervisor isn't running")?;
         let sid = volery_core::new_id().map_err(|e| e.to_string())?;
-        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir), prompt: None, mcp: vec![], resume: None, initial: None } });
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir), prompt: None, mcp: vec![], resume: None, initial: None, probe: true } });
         self.probes.insert(sid, (agent.to_owned(), std::time::Instant::now()));
         Ok(())
     }
@@ -266,7 +332,7 @@ impl Daemon {
             SessEvent::Record { payload: Payload::SessionControls { modes, config_options, .. } } => {
                 let agent = self.probes.get(&sid).map(|(a, _)| a.clone()).unwrap_or_default();
                 self.learn_caps(&agent, modes.as_ref(), config_options.as_ref(), true).await;
-                self.to_sessiond(ToSessiond::Close { sid: hex(&sid) });
+                self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
             }
             SessEvent::Failed { .. } | SessEvent::Ended { .. } => {
                 self.probes.remove(&sid);
@@ -279,7 +345,7 @@ impl Daemon {
         let stale: Vec<Id> = self.probes.iter().filter(|(_, (_, t))| t.elapsed() > Duration::from_secs(90)).map(|(id, _)| *id).collect();
         for sid in stale {
             self.probes.remove(&sid);
-            self.to_sessiond(ToSessiond::Close { sid: hex(&sid) });
+            self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
         }
     }
 
@@ -329,19 +395,29 @@ impl Daemon {
 
     // ---- persistence ------------------------------------------------------------
 
-    fn persist_sessions(&self) {
+    pub(crate) fn persist_sessions(&self) {
+        let now = volery_core::now_ms();
         let v: Vec<PersistedSession> = self
             .sessions
             .iter()
             .map(|(id, l)| PersistedSession {
                 sid: hex(id),
                 endpoints: l.sess.recipients.endpoints.iter().map(hex).collect(),
-                keys: l.sess.export_keys().into_iter().map(|(e, k)| (e, ::hex::encode(k))).collect(),
+                keys: export_keys(&l.sess),
                 orchestrator: l.orchestrator.as_ref().map(hex),
                 pending: l.pending.clone(),
                 session_allow: l.session_allow.clone(),
                 task: l.task.as_ref().map(|t| t.spec.clone()),
                 fleet_token: l.fleet_token.clone(),
+                task_started_ms: l.task.as_ref().map(|t| now.saturating_sub(u64::try_from(t.started.elapsed().as_millis()).unwrap_or(u64::MAX))),
+                task_children: l.task.as_ref().map_or(0, |t| t.children),
+                task_expired: l.task.as_ref().is_some_and(|t| t.expired),
+                children: self
+                    .children
+                    .iter()
+                    .filter(|(_, c)| c.orchestrator_session == *id)
+                    .map(|(cid, c)| PersistedChild { sid: hex(cid), device: c.device.clone(), keys: export_keys(&c.sess), status: status_name(c.status).into(), last_message: c.last_message.clone() })
+                    .collect(),
             })
             .collect();
         let _ = self.paths.write_secret("sessions.json", &serde_json::to_vec(&v).unwrap_or_default());
@@ -353,10 +429,44 @@ impl Daemon {
         for p in v {
             let Ok(sid) = volery_core::id_from_hex(&p.sid) else { continue };
             let endpoints = p.endpoints.iter().filter_map(|h| volery_core::id_from_hex(h).ok()).collect();
-            let keys: Vec<(u32, [u8; 32])> = p.keys.iter().filter_map(|(e, k)| Some((*e, ::hex::decode(k).ok()?.try_into().ok()?))).collect();
-            let sess = Session::restore(self.account, sid, Recipients { endpoints, clients: true }, &keys);
+            let sess = Session::restore(self.account, sid, Recipients { endpoints, clients: true }, &import_keys(&p.keys));
             if let Some(t) = &p.fleet_token {
                 self.fleet_tokens.insert(t.clone(), sid);
+            }
+            let now = volery_core::now_ms();
+            let task = p.task.map(|spec| {
+                let mut t = crate::orchestrate::TaskState::new(spec);
+                // Keep its clock and counts: a restart doesn't buy a task more time or sessions.
+                if let Some(ms) = p.task_started_ms {
+                    let age = Duration::from_millis(now.saturating_sub(ms));
+                    match std::time::Instant::now().checked_sub(age) {
+                        Some(at) => t.started = at,
+                        // Older than this machine's clock can express: long over.
+                        None => t.expired = true,
+                    }
+                }
+                t.expired |= p.task_expired;
+                t.children = p.task_children;
+                t
+            });
+            for c in p.children {
+                let (Ok(cid), Ok(dev)) = (volery_core::id_from_hex(&c.sid), volery_core::id_from_hex(&c.device.id)) else { continue };
+                let csess = Session::restore(self.account, cid, Recipients::endpoint_and_clients(dev), &import_keys(&c.keys));
+                self.children.insert(
+                    cid,
+                    crate::orchestrate::Child {
+                        sess: csess,
+                        orchestrator_session: sid,
+                        device: c.device,
+                        turns: vec![],
+                        current: String::new(),
+                        status: status_from(&c.status),
+                        pending_permission: None,
+                        last_message: c.last_message,
+                        tools: vec![],
+                        files: Default::default(),
+                    },
+                );
             }
             self.sessions.insert(
                 sid,
@@ -365,12 +475,13 @@ impl Daemon {
                     orchestrator: p.orchestrator.and_then(|h| volery_core::id_from_hex(&h).ok()),
                     pending: p.pending,
                     session_allow: p.session_allow,
-                    task: p.task.map(crate::orchestrate::TaskState::new),
+                    task,
                     state: "idle",
                     fleet_token: p.fleet_token,
                     agent: String::new(),
                     login_for: None,
                     controls_seen: true,
+                    preparing: false,
                 },
             );
         }
@@ -491,7 +602,7 @@ impl Daemon {
         let (conn, rx) = Connection::connect(&self.state.server).await.map_err(|e| e.to_string())?;
         conn.authenticate(self.account, &self.me).await.map_err(|e| e.to_string())?;
         if let Ok(volery_protocol::wire::Response::Roster { chain }) = conn.request(Request::GetRoster).await {
-            self.adopt_chain(chain);
+            self.adopt_chain(chain).await;
         }
         self.conn = Some(conn);
         self.flush().await;
@@ -500,33 +611,54 @@ impl Daemon {
         Ok(rx)
     }
 
-    fn adopt_chain(&mut self, chain: Vec<SignedRoster>) {
+    async fn adopt_chain(&mut self, chain: Vec<SignedRoster>) {
         match SignedRoster::verify_chain(&chain, Some(&fpr_of(&self.state))) {
             Ok(r) if r.version >= self.roster.version => {
                 self.roster = r;
                 self.chain = chain;
                 let _ = self.paths.save_roster_chain(&self.chain);
-                self.check_revoked();
+                self.check_revoked().await;
             }
             Ok(_) => tracing::warn!("server offered an older roster; keeping ours"),
             Err(e) => tracing::error!("server offered an invalid roster chain: {e}"),
         }
     }
 
-    fn check_revoked(&self) {
+    async fn check_revoked(&self) {
         if self.roster.entry(&self.me.id).is_none() {
-            tracing::error!("this device was removed from the account; deleting its keys and stopping");
-            for f in ["identity.cbor", "state.json", "sessions.json"] {
-                let _ = std::fs::remove_file(self.paths.dir.join(f));
-            }
-            std::process::exit(0);
+            tracing::error!("this device was removed from the account; ending its sessions, deleting its keys and stopping");
+            self.leave(0).await;
         }
     }
 
+    /// The device is no longer part of the account: nobody can watch or stop
+    /// its agents any more, so end every session (nothing is resumed later),
+    /// forget the keys and exit.
+    async fn leave(&self, code: i32) -> ! {
+        match self.sessiond.as_ref().filter(|s| s.is_open()) {
+            Some(sd) => sd.shutdown().await,
+            None => sessiond::shutdown_running().await,
+        }
+        for f in ["identity.cbor", "state.json", "sessions.json"] {
+            let _ = std::fs::remove_file(self.paths.dir.join(f));
+        }
+        std::process::exit(code);
+    }
+
     async fn connect_sessiond(&mut self) {
+        // What the previous link couldn't deliver goes first on the new one.
+        let mut resend = std::mem::take(&mut self.sessiond_backlog);
+        if let Some(old) = self.sessiond.take() {
+            resend.extend(old.take_unsent());
+            // That sessiond is gone, and its event numbering with it.
+            self.unacked = None;
+        }
+        if !resend.is_empty() {
+            tracing::info!(count = resend.len(), "re-sending commands to the session supervisor");
+        }
         self.known_at_hello = self.sessions.keys().copied().collect();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        match sessiond::Client::connect(tx).await {
+        match sessiond::Client::connect(tx, resend.clone()).await {
             Ok(c) => {
                 self.sessiond = Some(c);
                 let ev = self.ev_tx.clone();
@@ -538,7 +670,10 @@ impl Daemon {
                     }
                 });
             }
-            Err(e) => tracing::error!("session supervisor unavailable: {e}"),
+            Err(e) => {
+                tracing::error!("session supervisor unavailable: {e}");
+                self.sessiond_backlog = resend;
+            }
         }
     }
 
@@ -562,7 +697,7 @@ impl Daemon {
                     }
                     Err(e) if e.contains("revoked") || e.contains("unknown account") => {
                         tracing::error!("the server says this device is no longer part of the account ({e}). Re-add it from the web app. Stopping.");
-                        std::process::exit(3);
+                        self.leave(3).await;
                     }
                     Err(e) => {
                         tracing::warn!("connect failed: {e}; retrying in {}s", backoff.as_secs());
@@ -624,13 +759,13 @@ impl Daemon {
                         self.roster = r;
                         self.chain.push(roster);
                         let _ = self.paths.save_roster_chain(&self.chain);
-                        self.check_revoked();
+                        self.check_revoked().await;
                     }
                     _ => {
                         if let Some(c) = &self.conn
                             && let Ok(volery_protocol::wire::Response::Roster { chain }) = c.request(Request::GetRoster).await
                         {
-                            self.adopt_chain(chain);
+                            self.adopt_chain(chain).await;
                         }
                     }
                 }
@@ -662,6 +797,10 @@ impl Daemon {
             (_, Some(sid)) => {
                 if self.children.contains_key(&sid) {
                     self.on_child_envelope(sid, &env, sender.role).await;
+                    if h.kind == Kind::Rekey {
+                        // Keep the child's newest key: it's needed to read it after a restart.
+                        self.persist_sessions();
+                    }
                     return;
                 }
                 let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
@@ -717,7 +856,10 @@ impl Daemon {
     }
 
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
-        self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false });
+        self.sessions.insert(
+            sid,
+            Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false, preparing: false },
+        );
 
         let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, .. } = payload else {
             self.end_with_error(sid, "first message was not a session request".into()).await;
@@ -763,11 +905,20 @@ impl Daemon {
         if let Some(l) = self.sessions.get_mut(&sid) {
             l.agent = agent.clone();
             l.login_for = login_for;
+            // A terminal (or sign-in) is never agent work: it doesn't make the device busy.
+            if terminal {
+                l.state = "idle";
+            }
         }
         let Some(spec) = terminal_spec.or_else(|| self.agents.iter().find(|a| a.id == agent).cloned()) else {
             self.end_with_error(sid, format!("agent {agent:?} isn't installed on this device")).await;
             return;
         };
+        if task.is_some() && !self.roster.entry(&self.me.id).is_some_and(|e| e.orchestrator_host) {
+            self.end_with_error(sid, "this device isn't the account's orchestrator host — set it in the web app first".into()).await;
+            return;
+        }
+        let opening = Opening { spec, prompt, task, start, terminal };
         let cwd = match (&workspace, config::resolve_cwd(&cwd, &policy.allowed_cwds)) {
             // Continue in an existing workspace (its worktree lives in the state dir).
             (Some(w), _) if !w.id.is_empty() => match crate::workspaces::find(&w.id) {
@@ -780,17 +931,21 @@ impl Daemon {
                     return;
                 }
             },
-            // A new workspace: a worktree of the repository at `cwd` on its own branch.
-            (Some(w), Ok(repo)) => match crate::workspaces::create(&repo, &w.branch, w.base.as_deref()).await {
-                Ok(ws) => {
-                    crate::workspaces::add_session(&ws.id, &hex(&sid));
-                    std::path::PathBuf::from(ws.path)
+            // A new workspace: a worktree of the repository at `cwd` on its own
+            // branch. Checking it out can take a while: not on this loop.
+            (Some(w), Ok(repo)) => {
+                if let Some(l) = self.sessions.get_mut(&sid) {
+                    l.preparing = true;
                 }
-                Err(e) => {
-                    self.end_with_error(sid, format!("couldn't create the workspace: {e}")).await;
-                    return;
-                }
-            },
+                self.persist_sessions();
+                self.publish_sessions().await;
+                let (ev, branch, base) = (self.ev_tx.clone(), w.branch.clone(), w.base.clone());
+                tokio::spawn(async move {
+                    let result = crate::workspaces::create(&repo, &branch, base.as_deref()).await;
+                    let _ = ev.send(Ev::WorkspaceReady { sid, result, opening: Box::new(opening) });
+                });
+                return;
+            }
             (_, Ok(c)) => c,
             // A folder inside a live workspace (its worktree lives in the state dir).
             (_, Err(_)) if crate::workspaces::containing(std::path::Path::new(&cwd)).is_some() => std::path::PathBuf::from(&cwd),
@@ -799,11 +954,26 @@ impl Daemon {
                 return;
             }
         };
-        let mut prompt = prompt;
-        if task.is_some() && !self.roster.entry(&self.me.id).is_some_and(|e| e.orchestrator_host) {
-            self.end_with_error(sid, "this device isn't the account's orchestrator host — set it in the web app first".into()).await;
-            return;
+        self.start_agent(sid, opening, cwd).await;
+    }
+
+    async fn on_workspace_ready(&mut self, sid: Id, result: Result<crate::workspaces::Workspace, String>, opening: Opening) {
+        let Some(l) = self.sessions.get_mut(&sid).filter(|l| l.preparing) else {
+            return; // closed meanwhile
+        };
+        l.preparing = false;
+        match result {
+            Ok(ws) => {
+                crate::workspaces::add_session(&ws.id, &hex(&sid));
+                self.start_agent(sid, opening, std::path::PathBuf::from(ws.path)).await;
+            }
+            Err(e) => self.end_with_error(sid, format!("couldn't create the workspace: {e}")).await,
         }
+    }
+
+    /// The request checked out and the folder is ready: start the agent.
+    async fn start_agent(&mut self, sid: Id, opening: Opening, cwd: std::path::PathBuf) {
+        let Opening { spec, mut prompt, task, start, terminal } = opening;
         let mcp = match (&task, &self.fleet_mcp) {
             (Some(spec), Some(f)) => {
                 let Some(g) = &spec.grant else {
@@ -847,7 +1017,7 @@ impl Daemon {
         // An empty first prompt (the browser sends a first message with images
         // as a follow-up prompt) starts the agent without a turn.
         let prompt = if terminal || prompt.is_empty() { None } else { Some(prompt) };
-        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start } });
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start, probe: false } });
         self.persist_sessions();
         self.publish_sessions().await;
     }
@@ -862,10 +1032,15 @@ impl Daemon {
         self.publish_sessions().await;
     }
 
-    fn to_sessiond(&self, m: ToSessiond) {
+    fn send_sessiond(&mut self, m: ToSessiond) {
         match &self.sessiond {
             Some(sd) => sd.send(m),
-            None => tracing::warn!("session supervisor not connected; command dropped"),
+            None => {
+                tracing::warn!("session supervisor not connected; the command waits until it is back");
+                if self.sessiond_backlog.len() < 1000 {
+                    self.sessiond_backlog.push(m);
+                }
+            }
         }
     }
 
@@ -876,21 +1051,31 @@ impl Daemon {
                 if let Some(l) = self.sessions.get_mut(&sid) {
                     l.state = "working";
                 }
-                self.to_sessiond(ToSessiond::Prompt { sid: sh, text, images });
+                self.send_sessiond(ToSessiond::Prompt { sid: sh, text, images });
                 self.publish_sessions().await;
             }
-            Payload::Cancel => self.to_sessiond(ToSessiond::Cancel { sid: sh }),
+            Payload::Cancel => self.send_sessiond(ToSessiond::Cancel { sid: sh }),
             Payload::TerminalInput { data } if role == Role::Client => {
                 use base64::Engine;
                 if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data) {
-                    self.to_sessiond(ToSessiond::TerminalInput { sid: sh, data });
+                    self.send_sessiond(ToSessiond::TerminalInput { sid: sh, data });
                 }
             }
-            Payload::TerminalResize { cols, rows } if role == Role::Client => self.to_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
+            Payload::TerminalResize { cols, rows } if role == Role::Client => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
             // Agent controls: from a person's browser only.
-            Payload::SetMode { mode_id } if role == Role::Client => self.to_sessiond(ToSessiond::SetMode { sid: sh, mode_id }),
-            Payload::SetConfigOption { config_id, value } if role == Role::Client => self.to_sessiond(ToSessiond::SetConfig { sid: sh, config_id, value }),
-            Payload::SessionClose => self.to_sessiond(ToSessiond::Close { sid: sh }),
+            Payload::SetMode { mode_id } if role == Role::Client => self.send_sessiond(ToSessiond::SetMode { sid: sh, mode_id }),
+            Payload::SetConfigOption { config_id, value } if role == Role::Client => self.send_sessiond(ToSessiond::SetConfig { sid: sh, config_id, value }),
+            Payload::SessionClose => {
+                if self.sessions.get(&sid).is_some_and(|l| l.preparing) {
+                    // Its agent never started: nothing to stop in sessiond.
+                    self.record(&sid, Payload::SessionEnd { summary: Some("closed".into()) }).await;
+                    self.sessions.remove(&sid);
+                    self.persist_sessions();
+                    self.publish_sessions().await;
+                } else {
+                    self.send_sessiond(ToSessiond::Close { sid: sh });
+                }
+            }
             Payload::PermissionResponse { request_id, decision, scope } => {
                 // Only a person's browser can approve. Never the orchestrator.
                 if role != Role::Client {
@@ -904,10 +1089,7 @@ impl Daemon {
                     // Only this exact command/path, never the whole tool kind.
                     live.session_allow.insert(p.allow_key.clone());
                 }
-                if live.pending.is_empty() {
-                    live.state = "working";
-                }
-                self.to_sessiond(ToSessiond::Permission { sid: sh, ask_id: request_id.clone(), allow });
+                self.send_sessiond(ToSessiond::Permission { sid: sh, ask_id: request_id.clone(), allow });
                 let reason = format!("{} by you{}", if allow { "approved" } else { "denied" }, if allow && scope == Scope::Session { " for this session" } else { "" });
                 self.record(&sid, Payload::PermissionResolved { request_id, decision, reason }).await;
                 self.persist_sessions();
@@ -940,9 +1122,23 @@ impl Daemon {
                     let h = hex(id);
                     l.pending.retain(|rid, _| open_asks.iter().any(|(s, a)| s == &h && a == rid));
                 }
+                // Sessions the supervisor runs that nobody here knows (a model
+                // probe from before a restart, a session ended meanwhile): stop them.
+                for s in &alive {
+                    let ours = volery_core::id_from_hex(s).is_ok_and(|id| self.sessions.contains_key(&id) || self.probes.contains_key(&id));
+                    if !ours {
+                        tracing::info!(session = %s, "stopping a session nobody uses any more");
+                        self.send_sessiond(ToSessiond::Close { sid: s.clone() });
+                    }
+                }
                 self.persist_sessions();
                 self.publish_sessions().await;
             }
+            Ev::Sessiond(FromSessiond::Disconnected) => {
+                tracing::warn!("the session supervisor went away; reconnecting");
+                // The run loop reconnects (restarting it) before the next event.
+            }
+            Ev::WorkspaceReady { sid, result, opening } => self.on_workspace_ready(sid, result, *opening).await,
             Ev::RpcDone { to, id, result, redetect } => self.rpc_reply(to, id, result, redetect).await,
             Ev::SignedIn(m) => {
                 if m != self.signed_in {
@@ -989,15 +1185,26 @@ impl Daemon {
                 }
             }
             SessEvent::Permission { ask_id, tool_call } => self.on_permission(sid, ask_id, tool_call).await,
-            SessEvent::TurnEnd { stop } => {
-                // A person's chat finished a turn: let them know (not for orchestrated children).
-                if stop == "end_turn" && self.sessions.get(&sid).is_some_and(|l| l.orchestrator.is_none()) {
+            SessEvent::PermissionGone { ask_ids, reason } => {
+                let gone: Vec<String> = match self.sessions.get_mut(&sid) {
+                    Some(l) => ask_ids.into_iter().filter(|a| l.pending.remove(a).is_some()).collect(),
+                    None => vec![],
+                };
+                self.resolve_gone(sid, gone, &reason).await;
+            }
+            SessEvent::TurnEnd { stop, queued } => {
+                // A person's chat finished a turn: let them know (not for
+                // orchestrated children, nor while queued messages keep it going).
+                if stop == "end_turn" && queued == 0 && self.sessions.get(&sid).is_some_and(|l| l.orchestrator.is_none()) {
                     let (title, url) = (format!("{}: reply ready", self.device_name()), self.session_url(&sid));
                     self.notify(&title, "The agent finished and is waiting for you.", &url, &format!("r{}", &hex(&sid)[..12]), false).await;
                 }
+                // The agent can't be waiting for an answer once its turn is over.
+                let gone: Vec<String> = self.sessions.get_mut(&sid).map(|l| l.pending.drain().map(|(k, _)| k).collect()).unwrap_or_default();
+                self.resolve_gone(sid, gone, "the turn ended").await;
                 self.record(&sid, Payload::TurnEnd { stop_reason: stop }).await;
                 if let Some(l) = self.sessions.get_mut(&sid) {
-                    l.state = "idle";
+                    l.state = if queued > 0 { "working" } else { "idle" };
                 }
                 self.rotate(&sid).await;
                 self.publish_sessions().await;
@@ -1041,15 +1248,15 @@ impl Daemon {
             // Approvals wait for a person; a timeout applies only if the policy sets one.
             let t = policy.approval_timeout_secs;
             let deadline = (t > 0 && t < u32::MAX).then(|| now_s() + u64::from(t));
+            // "Waiting" is shown while anything is pending; the state stays "working".
             live.pending.insert(ask_id.clone(), PendingAsk { allow_key: allow_key(&kind, &summary), summary: summary.clone(), tool: tool.clone(), risk, orchestrated, deadline });
-            live.state = "waiting";
         }
         let sh = hex(&sid);
         match auto {
             // Allowed: the tool call itself already shows in the chat.
-            Some((true, _)) => self.to_sessiond(ToSessiond::Permission { sid: sh, ask_id, allow: true }),
+            Some((true, _)) => self.send_sessiond(ToSessiond::Permission { sid: sh, ask_id, allow: true }),
             Some((false, reason)) => {
-                self.to_sessiond(ToSessiond::Permission { sid: sh, ask_id: ask_id.clone(), allow: false });
+                self.send_sessiond(ToSessiond::Permission { sid: sh, ask_id: ask_id.clone(), allow: false });
                 self.record(&sid, Payload::PermissionRequest { request_id: ask_id.clone(), tool, summary, args: raw, risk, orchestrated }).await;
                 self.record(&sid, Payload::PermissionResolved { request_id: ask_id, decision: Decision::Deny, reason }).await;
             }
@@ -1061,6 +1268,19 @@ impl Daemon {
                 self.notify(&title, &summary, &url, &format!("a{}", &hex(&sid)[..12]), true).await;
             }
         }
+    }
+
+    /// Approval questions the agent withdrew: closed as denied, with why.
+    async fn resolve_gone(&mut self, sid: Id, mut ids: Vec<String>, reason: &str) {
+        if ids.is_empty() {
+            return;
+        }
+        ids.sort();
+        for request_id in ids {
+            self.record(&sid, Payload::PermissionResolved { request_id, decision: Decision::Deny, reason: format!("no longer needed: {reason}") }).await;
+        }
+        self.persist_sessions();
+        self.publish_sessions().await;
     }
 
     async fn expire_permissions(&mut self) {
@@ -1077,7 +1297,7 @@ impl Daemon {
             return;
         }
         for (sid, request_id) in expired {
-            self.to_sessiond(ToSessiond::Permission { sid: hex(&sid), ask_id: request_id.clone(), allow: false });
+            self.send_sessiond(ToSessiond::Permission { sid: hex(&sid), ask_id: request_id.clone(), allow: false });
             self.record(&sid, Payload::PermissionResolved { request_id, decision: Decision::Deny, reason: "no answer in time, denied".into() }).await;
         }
         self.persist_sessions();

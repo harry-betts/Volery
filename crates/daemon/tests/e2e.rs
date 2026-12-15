@@ -4,9 +4,11 @@
 //!
 //! Covers: `voleryd join` approval, device status slots, an encrypted chat
 //! turn stored as compacted records, asking for and granting permission,
-//! auto-approval by policy, a policy update, restarting `voleryd` while the
-//! agent keeps running in `sessiond`, an RPC request, and a multi-device task
-//! driven through `voleryd fleet-mcp`.
+//! auto-approval by policy, Stop while an approval is open, queued messages,
+//! a policy update, restarting `voleryd` while the agent keeps running in
+//! `sessiond`, `sessiond` crashing mid-turn (sessions resume with their
+//! settings), an RPC request, a multi-device task driven through
+//! `voleryd fleet-mcp`, and removing a device (its sessions end).
 
 use std::{
     collections::HashMap,
@@ -32,6 +34,12 @@ use volery_protocol::{
     wire::{Push, Request, Response},
 };
 use volery_server::state::{AppState, Config, Signup};
+
+/// The `voleryd` under test; `VOLERY_E2E_BIN` overrides it (e.g. a copy, when
+/// several checkouts share one cargo build directory).
+fn voleryd_bin() -> String {
+    std::env::var("VOLERY_E2E_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_voleryd").into())
+}
 
 fn tmp(name: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("volery-e2e-{name}-{}", volery_core::id_hex(&volery_core::new_id().unwrap())));
@@ -86,7 +94,7 @@ impl Browser {
         };
         let code = JoinCode::new(server, &token, self.fpr()).unwrap();
         let home = tmp(name);
-        let child = Command::new(env!("CARGO_BIN_EXE_voleryd"))
+        let child = Command::new(voleryd_bin())
             .args(["join", &code.encode()])
             .env("VOLERY_HOME", &home)
             .env("VOLERY_MOCK_AGENT", "1")
@@ -309,6 +317,28 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     );
     assert!(b.text_of(sid).contains("You said: \"check the disk\""));
 
+    // ---- Stop while an approval is open: the question goes away -------------
+    b.say(sid, Payload::Prompt { text: "run the cleanup again".into(), images: vec![] }).await;
+    let (_, _, req) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })).await;
+    let Payload::PermissionRequest { request_id, .. } = req else { unreachable!() };
+    b.say(sid, Payload::Cancel).await;
+    b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionResolved { request_id: r, decision: Decision::Deny, reason } if *r == request_id && reason.contains("no longer needed"))).await;
+    b.until(20, is_turn_end(sid)).await;
+    b.until(10, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::PendingApprovals { approvals } if approvals.is_empty())).await;
+
+    // ---- a message sent while the agent works waits its turn; the chat stays busy ----
+    b.say(sid, Payload::Prompt { text: "slow first".into(), images: vec![] }).await;
+    b.say(sid, Payload::Prompt { text: "then second".into(), images: vec![] }).await;
+    let (_, _, _) = b.until(30, is_turn_end(sid)).await;
+    let first_end = b.log.len();
+    b.until(30, is_turn_end(sid)).await;
+    let h = volery_core::id_hex(&sid);
+    assert!(
+        !b.log[first_end..].iter().any(|(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::LiveSessions { sessions } if sessions.iter().any(|x| x.id == h && x.state == "idle"))),
+        "the chat isn't shown idle while a queued message runs"
+    );
+    assert!(b.text_of(sid).contains("You said: \"then second\""));
+
     // ---- "allow for this session" covers that exact command only ----------
     b.say(sid, Payload::Prompt { text: "run it once more".into(), images: vec![] }).await;
     let (_, _, req) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })).await;
@@ -373,6 +403,19 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(20, is_turn_end(sid2)).await;
     let t = b.text_of(sid2);
     assert!(t.contains("[1 image(s) attached]") && t.contains("[mode: plan, model: mock-large]"), "{t}");
+
+    // ---- sessiond crashes mid-turn: the turn ends as interrupted, the chat
+    // resumes with the settings chosen in it, and nothing sent meanwhile is lost ----
+    b.say(sid2, Payload::Prompt { text: "slow job".into(), images: vec![] }).await;
+    b.until(20, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::AgentUpdate { .. })).await;
+    let pid = std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap();
+    std::process::Command::new("kill").args(["-9", pid.trim()]).status().unwrap();
+    b.until(30, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::TurnEnd { stop_reason } if stop_reason == "cancelled")).await;
+    let before = b.log.len();
+    b.say(sid2, Payload::Prompt { text: "are you back".into(), images: vec![] }).await;
+    b.until(30, is_turn_end(sid2)).await;
+    let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text } if *s == Some(sid2) => Some(text.clone()), _ => None }).collect();
+    assert!(reply.contains("are you back") && reply.contains("[mode: plan, model: mock-large]"), "resumed with its settings: {reply}");
 
     // ---- an interactive terminal on the device --------------------------------
     {
@@ -468,7 +511,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
 
     // ---- orchestration: homelab coordinates the NAS ---------------------
     let (homelab, _hl_proc, hl_home) = b.add_device(&server, "homelab").await;
-    let _g2 = SessiondGuard(hl_home);
+    let _g2 = SessiondGuard(hl_home.clone());
     b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { .. })).await;
     // Restore a policy that asks, so the orchestrated child needs our approval.
     b.set_policy(nas, DevicePolicy::default()).await;
@@ -537,6 +580,16 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
     let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(bsid) && matches!(p, Payload::Error { .. })).await;
     assert!(matches!(e, Payload::Error { message } if message.contains("grant")));
+
+    // ---- removing a device ends its sessions: nothing runs unsupervised ------
+    let hl_sessiond = std::fs::read_to_string(hl_home.join("sessiond.pid")).unwrap();
+    b.publish(|r| r.entries.iter_mut().find(|e| e.id == homelab).unwrap().revoked = true).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while hl_home.join("identity.cbor").exists() || std::path::Path::new(&format!("/proc/{}", hl_sessiond.trim())).exists() {
+        assert!(Instant::now() < deadline, "the removed device stopped its sessions and forgot its keys");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(!hl_home.join("sessiond.json").exists(), "nothing is resumed later");
 }
 
 /// A stand-in push service: records each notification's headers and body.
@@ -604,7 +657,7 @@ async fn fake_anthropic() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String
 
 /// Starts `voleryd run` for an already-joined device.
 fn run_device(home: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_voleryd"))
+    Command::new(voleryd_bin())
         .arg("run")
         .env("VOLERY_HOME", home)
         .env("VOLERY_MOCK_AGENT", "1")

@@ -36,8 +36,16 @@ pub enum SessEvent {
     Record { payload: Payload },
     /// The agent asks permission; answer with the same `ask_id`.
     Permission { ask_id: String, tool_call: Value },
-    /// A turn finished.
-    TurnEnd { stop: String },
+    /// Permission questions that no longer need an answer (the person
+    /// stopped the turn, or it ended): they were answered "cancelled".
+    PermissionGone { ask_ids: Vec<String>, reason: String },
+    /// A turn finished. `queued`: prompts still waiting, the next of which
+    /// starts right away (the session stays busy).
+    TurnEnd {
+        stop: String,
+        #[serde(default)]
+        queued: usize,
+    },
     /// The session is over.
     Ended { reason: String },
 }
@@ -230,22 +238,65 @@ impl Compactor {
     }
 }
 
-/// The agent's modes, config options and slash commands, kept current from
-/// the session start reply and `session/update`s; sent as a record on change.
+/// The option id under which the older session models API (`models`,
+/// `session/set_model`) is offered, as if it were a config option.
+const MODEL_OPTION: &str = "model";
+
+/// The agent's modes, config options, models and slash commands, kept current
+/// from the session start reply and `session/update`s; sent as a record on change.
 #[derive(Default)]
 struct Controls {
     modes: Option<Value>,
     config_options: Option<Value>,
+    /// `{currentModelId, availableModels}` from agents that use the session
+    /// models API instead of a model config option.
+    models: Option<Value>,
     commands: Option<Value>,
 }
 
 impl Controls {
     fn payload(&self) -> Option<Payload> {
-        (self.modes.is_some() || self.config_options.is_some() || self.commands.is_some()).then(|| Payload::SessionControls {
-            modes: self.modes.clone(),
-            config_options: self.config_options.clone(),
-            commands: self.commands.clone(),
+        let config_options = self.options();
+        (self.modes.is_some() || config_options.is_some() || self.commands.is_some()).then(|| Payload::SessionControls { modes: self.modes.clone(), config_options, commands: self.commands.clone() })
+    }
+
+    /// Does the agent offer a model as a real config option?
+    fn has_model_option(&self) -> bool {
+        self.config_options.as_ref().and_then(Value::as_array).is_some_and(|a| {
+            a.iter().any(|o| o.get("category").and_then(Value::as_str) == Some("model") || o.get("id").and_then(Value::as_str) == Some(MODEL_OPTION))
         })
+    }
+
+    /// Models come through the session models API (and a real option, if
+    /// the agent also has one, wins).
+    fn uses_session_models(&self) -> bool {
+        !self.has_model_option() && self.models.as_ref().and_then(|m| m.get("availableModels")).and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+    }
+
+    /// The config options, plus the session models as a `model` select option.
+    fn options(&self) -> Option<Value> {
+        if !self.uses_session_models() {
+            return self.config_options.clone();
+        }
+        let m = self.models.as_ref()?;
+        let choices: Vec<Value> = m
+            .get("availableModels")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|x| {
+                let id = x.get("modelId").and_then(Value::as_str)?;
+                let mut c = json!({ "value": id, "name": x.get("name").and_then(Value::as_str).unwrap_or(id) });
+                if let Some(d) = x.get("description").and_then(Value::as_str) {
+                    c["description"] = json!(d);
+                }
+                Some(c)
+            })
+            .collect();
+        let model = json!({ "id": MODEL_OPTION, "name": "Model", "category": "model", "type": "select", "currentValue": m.get("currentModelId").cloned().unwrap_or(Value::Null), "options": choices });
+        let mut all = vec![model];
+        all.extend(self.config_options.as_ref().and_then(Value::as_array).cloned().unwrap_or_default());
+        Some(Value::Array(all))
     }
 
     /// True if `u` changed the controls.
@@ -261,6 +312,16 @@ impl Controls {
                 }
                 true
             }
+            Some("current_model_update") => {
+                let id = u.get("currentModelId").or_else(|| u.get("modelId")).cloned().unwrap_or(Value::Null);
+                match self.models.as_mut().and_then(Value::as_object_mut) {
+                    Some(m) => {
+                        m.insert("currentModelId".into(), id);
+                        true
+                    }
+                    None => false,
+                }
+            }
             Some("config_option_update") => {
                 self.config_options = u.get("configOptions").cloned();
                 true
@@ -273,8 +334,21 @@ impl Controls {
         }
     }
 
+    fn set_mode(&mut self, mode: String) {
+        if let Some(m) = self.modes.as_mut().and_then(Value::as_object_mut) {
+            m.insert("currentModeId".into(), Value::String(mode));
+        }
+    }
+
     /// Records a value we set when the agent didn't echo its options back.
     fn set_value(&mut self, id: &str, value: &Value) {
+        if id == MODEL_OPTION
+            && self.uses_session_models()
+            && let Some(m) = self.models.as_mut().and_then(Value::as_object_mut)
+        {
+            m.insert("currentModelId".into(), value.clone());
+            return;
+        }
         if let Some(opts) = self.config_options.as_mut().and_then(Value::as_array_mut) {
             for o in opts {
                 if o.get("id").and_then(Value::as_str) == Some(id)
@@ -285,6 +359,59 @@ impl Controls {
             }
         }
     }
+
+    /// Applies the result of a change; returns an error message for the chat.
+    fn apply(&mut self, done: Changed) -> Option<String> {
+        match done {
+            Changed::Mode(mode, Ok(())) => {
+                self.set_mode(mode);
+                None
+            }
+            Changed::Mode(_, Err(e)) => Some(format!("couldn't switch mode: {e}")),
+            Changed::Config(_, _, Ok(Some(opts))) => {
+                self.config_options = Some(opts);
+                None
+            }
+            Changed::Config(id, value, Ok(None)) => {
+                self.set_value(&id, &value);
+                None
+            }
+            Changed::Config(id, _, Err(e)) => Some(format!("couldn't change {id}: {e}")),
+        }
+    }
+}
+
+/// A mode or option change and what the agent said.
+enum Changed {
+    Mode(String, Result<(), String>),
+    Config(String, Value, Result<Option<Value>, String>),
+}
+
+/// Asks the agent for a change. `session_models`: the `model` option is the
+/// session models API (`session/set_model`).
+async fn change(agent: &Agent, sid: &SessionId, what: Change, session_models: bool) -> Changed {
+    match what {
+        Change::Mode(m) => {
+            let r = agent.set_mode(sid, &m).await;
+            Changed::Mode(m, r)
+        }
+        Change::Config(id, value) if session_models && id == MODEL_OPTION => {
+            let r = match value.as_str() {
+                Some(model) => agent.set_model(sid, model).await.map(|()| None),
+                None => Err("a model id is needed".into()),
+            };
+            Changed::Config(id, value, r)
+        }
+        Change::Config(id, value) => {
+            let r = agent.set_config_option(sid, &id, &value).await;
+            Changed::Config(id, value, r)
+        }
+    }
+}
+
+enum Change {
+    Mode(String),
+    Config(String, Value),
 }
 
 /// How to (re)start a session's agent.
@@ -297,9 +424,13 @@ pub struct StartSpec {
     pub mcp: Vec<McpServer>,
     /// ACP session id to resume.
     pub resume: Option<String>,
-    /// Mode and model to set before the first message.
+    /// Mode and model to set before the first message (after a restart: the
+    /// session's settings when it stopped).
     #[serde(default)]
     pub initial: Option<volery_protocol::payload::StartChoices>,
+    /// Started only to learn the agent's models: never resumed after a restart.
+    #[serde(default)]
+    pub probe: bool,
 }
 
 /// Agent processes shared by sessions that use the same agent command (ACP
@@ -362,61 +493,88 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     let agent = match pool.get(&argv, &start.cwd) {
         Ok(a) => a,
         Err(e) => {
-            let _ = ev.send(SessEvent::Failed { error: format!("{}: {e}", argv.join(" ")) });
+            let _ = ev.send(SessEvent::Failed { error: format!("couldn't start {}: {e}", argv.join(" ")) });
             return;
         }
     };
-    let started = match &start.resume {
-        Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id, aev_tx).await,
-        None => agent.start_session(&start.cwd, start.mcp.clone(), aev_tx).await,
-    };
-    let mut controls = Controls::default();
-    let token;
-    let acp_sid = match started {
-        Ok(st) => {
-            let _ = ev.send(SessEvent::Started { agent_name: st.name, acp_session: st.id.to_string() });
-            controls.modes = st.modes;
-            controls.config_options = st.config_options;
-            // First report: the agent's own defaults, before anyone's choices.
-            if start.initial.is_some()
-                && let Some(p) = controls.payload()
-            {
-                let _ = ev.send(SessEvent::Record { payload: p });
-            }
-            // The person's choices from the new-chat form, before the first prompt.
-            if let Some(init) = &start.initial {
-                if let Some(m) = &init.mode
-                    && agent.set_mode(&st.id, m).await.is_ok()
-                    && let Some(o) = controls.modes.as_mut().and_then(Value::as_object_mut)
-                {
-                    o.insert("currentModeId".into(), Value::String(m.clone()));
-                }
-                for (id, value) in &init.config {
-                    match agent.set_config_option(&st.id, id, value).await {
-                        Ok(Some(opts)) => controls.config_options = Some(opts),
-                        Ok(None) => controls.set_value(id, value),
-                        Err(e) => {
-                            let _ = ev.send(SessEvent::Record { payload: Payload::Error { message: format!("couldn't set {id}: {e}") } });
-                        }
-                    }
-                }
-            }
-            if let Some(p) = controls.payload() {
-                let _ = ev.send(SessEvent::Record { payload: p });
-            }
-            token = st.token;
-            st.id
-        }
-        Err(e) => {
-            let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't resume after a restart: {e}") } } else { SessEvent::Failed { error: e } });
-            pool.release(&argv, &agent, None).await;
-            return;
+    let records = |rs: Vec<Payload>| {
+        for payload in rs {
+            let _ = ev.send(SessEvent::Record { payload });
         }
     };
 
+    // Starting can take long (a first `npx` run downloads the agent) or hang
+    // (an agent waiting for a sign-in): keep listening, so Close still works.
+    let starting = async {
+        let st = match &start.resume {
+            Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id, aev_tx).await,
+            None => agent.start_session(&start.cwd, start.mcp.clone(), aev_tx).await,
+        }?;
+        let _ = ev.send(SessEvent::Started { agent_name: st.name.clone(), acp_session: st.id.to_string() });
+        let mut controls = Controls { modes: st.modes.clone(), config_options: st.config_options.clone(), models: st.models.clone(), commands: None };
+        // First report: the agent's own defaults, before anyone's choices.
+        if start.initial.is_some()
+            && let Some(p) = controls.payload()
+        {
+            records(vec![p]);
+        }
+        // The person's choices (from the new-chat form, or the session's
+        // settings before a restart), before the first prompt.
+        if let Some(init) = &start.initial {
+            let mut wanted: Vec<Change> = init.mode.iter().map(|m| Change::Mode(m.clone())).collect();
+            wanted.extend(init.config.iter().map(|(id, v)| Change::Config(id.clone(), v.clone())));
+            for w in wanted {
+                let done = change(&agent, &st.id, w, controls.uses_session_models()).await;
+                if let Some(e) = controls.apply(done) {
+                    records(vec![Payload::Error { message: e }]);
+                }
+            }
+        }
+        if let Some(p) = controls.payload() {
+            records(vec![p]);
+        }
+        Ok::<_, String>((st, controls))
+    };
+    tokio::pin!(starting);
+    let mut early: std::collections::VecDeque<Cmd> = Default::default();
+    let mut first_prompt = start.prompt.clone();
+    let started = loop {
+        tokio::select! {
+            r = &mut starting => break Some(r),
+            c = cmd_rx.recv() => match c {
+                Some(Cmd::Close) | None => break None,
+                Some(Cmd::Cancel) => {
+                    first_prompt = None;
+                    early.retain(|c| !matches!(c, Cmd::Prompt(..)));
+                }
+                Some(c) => early.push_back(c),
+            },
+        }
+    };
+    let (st, mut controls) = match started {
+        Some(Ok(x)) => x,
+        Some(Err(e)) => {
+            let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't continue after a restart: {e}") } } else { SessEvent::Failed { error: e } });
+            pool.release(&argv, &agent, None).await;
+            return;
+        }
+        None => {
+            // Given up while starting. A session the agent may still create is
+            // never subscribed; the process stops if nobody else uses it.
+            pool.release(&argv, &agent, None).await;
+            let _ = ev.send(SessEvent::Ended { reason: "closed".into() });
+            return;
+        }
+    };
+    let (token, acp_sid) = (st.token, st.id);
+
     let (turn_tx, mut turn_rx) = mpsc::unbounded_channel::<Result<String, String>>();
-    let mut queue: std::collections::VecDeque<(String, Vec<Attachment>)> = start.prompt.map(|p| (p, vec![])).into_iter().collect();
+    let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel::<Changed>();
+    let mut queue: std::collections::VecDeque<(String, Vec<Attachment>)> = first_prompt.map(|p| (p, vec![])).into_iter().collect();
     let mut busy = false;
+    // Mode/option changes in flight: the next prompt waits for them, so it
+    // runs with the settings the person chose.
+    let mut changing = 0usize;
     let mut buf: Vec<Value> = vec![];
     let mut buf_bytes = 0usize;
     let mut flush = tokio::time::interval(BATCH);
@@ -431,14 +589,25 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             *bytes = 0;
         }
     };
-    let records = |rs: Vec<Payload>| {
-        for payload in rs {
-            let _ = ev.send(SessEvent::Record { payload });
+    // Questions nobody needs to answer any more: the agent hears "cancelled".
+    let drop_asks = |asks: &mut HashMap<String, (Box<RequestPermissionRequest>, oneshot::Sender<RequestPermissionOutcome>)>, reason: &str| {
+        if asks.is_empty() {
+            return;
         }
+        let mut ask_ids = vec![];
+        for (id, (_, reply)) in asks.drain() {
+            let _ = reply.send(RequestPermissionOutcome::Cancelled);
+            ask_ids.push(id);
+        }
+        ask_ids.sort();
+        let _ = ev.send(SessEvent::PermissionGone { ask_ids, reason: reason.into() });
     };
 
     loop {
-        if !busy && let Some((text, images)) = queue.pop_front() {
+        if !busy
+            && changing == 0
+            && let Some((text, images)) = queue.pop_front()
+        {
             busy = true;
             stopped = false;
             let (agent, sid, tx) = (agent.clone(), acp_sid.clone(), turn_tx.clone());
@@ -446,31 +615,38 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 let _ = tx.send(agent.prompt(&sid, &text, &images).await);
             });
         }
+        let next_cmd = async {
+            match early.pop_front() {
+                Some(c) => Some(c),
+                None => cmd_rx.recv().await,
+            }
+        };
         tokio::select! {
-            c = cmd_rx.recv() => match c {
+            c = next_cmd => match c {
                 Some(Cmd::Prompt(t, images)) => queue.push_back((t, images)),
                 // Terminal commands don't apply to agent sessions.
                 Some(Cmd::TerminalInput(_) | Cmd::TerminalResize(..)) => {}
-                Some(Cmd::SetMode(mode)) => match agent.set_mode(&acp_sid, &mode).await {
-                    Ok(()) => {
-                        if let Some(m) = controls.modes.as_mut().and_then(Value::as_object_mut) {
-                            m.insert("currentModeId".into(), Value::String(mode));
-                        }
-                        if let Some(p) = controls.payload() { records(vec![p]); }
-                    }
-                    Err(e) => records(vec![Payload::Error { message: format!("couldn't switch mode: {e}") }]),
-                },
-                Some(Cmd::SetConfig(id, value)) => match agent.set_config_option(&acp_sid, &id, &value).await {
-                    Ok(updated) => {
-                        match updated {
-                            Some(opts) => controls.config_options = Some(opts),
-                            None => controls.set_value(&id, &value),
-                        }
-                        if let Some(p) = controls.payload() { records(vec![p]); }
-                    }
-                    Err(e) => records(vec![Payload::Error { message: format!("couldn't change {id}: {e}") }]),
-                },
-                Some(Cmd::Cancel) => { queue.clear(); stopped = true; let _ = agent.cancel(&acp_sid).await; }
+                // Asked in the background: a slow agent mustn't freeze the
+                // session (approvals and Stop keep working meanwhile).
+                Some(c @ (Cmd::SetMode(_) | Cmd::SetConfig(..))) => {
+                    let what = match c {
+                        Cmd::SetMode(m) => Change::Mode(m),
+                        Cmd::SetConfig(id, v) => Change::Config(id, v),
+                        _ => unreachable!(),
+                    };
+                    changing += 1;
+                    let (agent, sid, tx, session_models) = (agent.clone(), acp_sid.clone(), ctl_tx.clone(), controls.uses_session_models());
+                    tokio::spawn(async move {
+                        let _ = tx.send(change(&agent, &sid, what, session_models).await);
+                    });
+                }
+                Some(Cmd::Cancel) => {
+                    queue.clear();
+                    stopped = true;
+                    let _ = agent.cancel(&acp_sid).await;
+                    // ACP: after session/cancel, every open question is answered "cancelled".
+                    drop_asks(&mut asks, "stopped");
+                }
                 Some(Cmd::Permission { ask_id, allow }) => {
                     if let Some((req, reply)) = asks.remove(&ask_id) {
                         let _ = reply.send(crate::acp::choose(&req, allow));
@@ -489,6 +665,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                     return;
                 }
             },
+            Some(done) = ctl_rx.recv() => {
+                changing -= 1;
+                if let Some(e) = controls.apply(done) {
+                    records(vec![Payload::Error { message: e }]);
+                }
+                if let Some(p) = controls.payload() { records(vec![p]); }
+            }
             a = aev_rx.recv() => match a {
                 Some(AgentEvent::Update(u)) => {
                     if controls.on_update(&u)
@@ -505,6 +688,11 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                     records(rs);
                 }
                 Some(AgentEvent::Permission { request, raw_tool_call, reply }) => {
+                    if stopped {
+                        // Asked after the person pressed Stop: no.
+                        let _ = reply.send(RequestPermissionOutcome::Cancelled);
+                        continue;
+                    }
                     flush_live(&mut buf, &mut buf_bytes);
                     records(compactor.before_question());
                     let ask_id = format!("a{next_ask}");
@@ -532,12 +720,15 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 let stop = match r {
                     Ok(s) => s,
                     Err(e) => {
-                        compactor.on_update(&json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("\n\n[voleryd] agent error: {e}")}}));
+                        records(compactor.before_question());
+                        records(vec![Payload::Error { message: format!("The agent reported an error: {e}") }]);
                         "error".into()
                     }
                 };
                 records(compactor.end_turn(stopped || stop == "cancelled"));
-                let _ = ev.send(SessEvent::TurnEnd { stop });
+                // The turn is over: the agent can't be waiting for these any more.
+                drop_asks(&mut asks, "the turn ended");
+                let _ = ev.send(SessEvent::TurnEnd { stop, queued: queue.len() });
             }
             _ = flush.tick() => flush_live(&mut buf, &mut buf_bytes),
         }
@@ -565,5 +756,33 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(matches!(&r[0], Payload::AgentMessage { text } if text == "Done."));
         assert!(matches!(&r[1], Payload::Plan { .. }));
+    }
+
+    #[test]
+    fn session_models_show_as_a_model_option() {
+        let models = json!({"currentModelId": "gemini-2.5-pro", "availableModels": [
+            {"modelId": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"},
+            {"modelId": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "description": "Faster"}
+        ]});
+        let mut c = Controls { models: Some(models.clone()), ..Default::default() };
+        assert!(c.uses_session_models());
+        let Some(Payload::SessionControls { config_options: Some(o), .. }) = c.payload() else { panic!("no controls") };
+        assert_eq!(o[0]["id"], MODEL_OPTION);
+        assert_eq!(o[0]["category"], "model");
+        assert_eq!(o[0]["currentValue"], "gemini-2.5-pro");
+        assert_eq!(o[0]["options"][1], json!({"value": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "description": "Faster"}));
+        let caps = crate::config::caps_from_controls(None, Some(&o));
+        assert_eq!(caps.models.len(), 2);
+        assert_eq!(caps.model_option.as_deref(), Some(MODEL_OPTION));
+
+        c.set_value(MODEL_OPTION, &json!("gemini-2.5-flash"));
+        assert!(c.on_update(&json!({"sessionUpdate": "current_model_update", "currentModelId": "gemini-2.5-flash"})));
+        let Some(Payload::SessionControls { config_options: Some(o), .. }) = c.payload() else { panic!("no controls") };
+        assert_eq!(o[0]["currentValue"], "gemini-2.5-flash");
+
+        // A real model option wins over the session models API.
+        let c = Controls { models: Some(models), config_options: Some(json!([{"id": "model", "type": "select", "currentValue": "x", "options": []}])), ..Default::default() };
+        assert!(!c.uses_session_models());
+        assert_eq!(c.options().unwrap().as_array().unwrap().len(), 1);
     }
 }
