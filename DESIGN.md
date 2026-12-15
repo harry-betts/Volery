@@ -1,6 +1,6 @@
 # Volery — Design Document v0.4
 
-> **Status:** v0.4, 2026-12-15. Redesign after the [independent review](docs/reviews/2026-12-15-independent-design-review.md). The code implements v0.3 ([archived](docs/archive/DESIGN-v0.3.md)) plus the fixes in [ADR 0005](docs/decisions/0005-review-fixes.md). This document is the target; §15 lists what's built.
+> **Status:** v0.4, 2026-12-15. Redesign after the [independent review](docs/reviews/2026-12-15-independent-design-review.md). The code implements R0 ([ADR 0005](docs/decisions/0005-review-fixes.md)) and R1's foundations ([ADR 0006](docs/decisions/0006-r1-protocol-v2.md)); §15 lists exactly what's built and what's left.
 >
 > **Owner decisions (§14) are all settled:** full PQ signatures on everything, both fleet/sysadmin and coding as first-class, direct tailnet mode later, cloud device as the main paid feature.
 
@@ -239,8 +239,8 @@ All §14 decisions are settled as of 2026-12-15.
 ## 15. Roadmap
 | Phase | Contents | Status |
 |---|---|---|
-| **R0 Stop the bleeding** | Policy merge, exact-command session approvals, signed task grants, fleet tokens, child cleanup and time limits, ephemeral status, sessions-lost notice, timestamps, real diff, pinned adapters, 15-min enrolment, corrected security docs | **Done** (ADR 0005), except: browser cache + cursor, CI, signed releases |
-| **R1 Foundations** | History v2 (records/live/slots, index, paging, retention, cache); per-browser admin keys + AKK rotation; `sessiond` + persistence + ACP resume; agent process reuse; RPC + live channels; daemon pipelining and bounded queues; server per-account routing, rate limits, quotas; CI; signed releases | Next |
+| **R0 Stop the bleeding** | Policy merge, exact-command session approvals, signed task grants, fleet tokens, child cleanup and time limits, ephemeral status, sessions-lost notice, timestamps, real diff, pinned adapters, 15-min enrolment, corrected security docs | **Done** (ADR 0005); CI and signed releases landed in R1 |
+| **R1 Foundations** | History v2 (records/live/slots, index, paging, retention, cache); per-browser admin keys + AKK rotation; `sessiond` + persistence + ACP resume; agent process reuse; RPC + live channels; daemon pipelining and bounded queues; server per-account routing, rate limits, quotas; CI; signed releases | **Mostly done** (ADR 0006): history v2 with records, live overlay, slots, index and paging; per-browser admin keys, recovery signer, key rotation on browser removal; `sessiond` with event replay, per-turn key rotation and ACP resume; encrypted RPC (`fs.list`, `git.status`, `git.diff`, `agents.list`); bounded queues, rate limits, quotas, account-indexed routing; CI; PQ-signed release checksums. **Left:** retention settings and the browser-side cache (IndexedDB), agent process reuse across sessions, a session-delete button in the UI, release-key pinning in join codes |
 | **R2 Daily driver** | Encrypted push; Inbox home; ⌘K; virtualised chat; model/mode/slash/attachments/queue-steer; built-in BYO-key orchestrator; per-task placement; structured fleet results; `ask_user`; synced notes | |
 | **R3 Coding** | Repos, worktree workspaces, diff review with line comments, terminals, git/PR/checks, run scripts and ports, tailnet previews, workspace board, orchestrated coding | |
 | **R4 Hosted** (parallel with R3) | Postgres + object storage, multi-node, billing identity, plans, quotas, metrics, backups; **cloud device** | |

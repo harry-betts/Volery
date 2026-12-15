@@ -1,0 +1,80 @@
+# Checks every push and pull request: Rust (lint + tests, including the
+# whole-system test with real voleryd processes and the mock agent), the
+# post-quantum known-answer tests inside WebAssembly, and the web app.
+# Release binaries are built and signed offline (scripts/build-release.sh with
+# VOLERY_RELEASE_KEY): the release key never touches CI.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Rust (clippy, tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --workspace --exclude volery-core-wasm --all-targets
+      - name: Tests
+        run: cargo test --workspace --exclude volery-core-wasm
+
+  wasm:
+    name: WebAssembly core (build, KATs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install wasm-bindgen (matching Cargo.lock)
+        run: cargo install wasm-bindgen-cli --locked --version "$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')"
+      - name: Clippy (wasm32)
+        run: cargo clippy -p volery-core-wasm --target wasm32-unknown-unknown
+      - name: Known-answer tests in WebAssembly (X-Wing, ML-DSA-65)
+        run: sh scripts/wasm-kat.sh
+
+  ui:
+    name: Web app (typecheck, build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install wasm-bindgen (matching Cargo.lock)
+        run: cargo install wasm-bindgen-cli --locked --version "$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')"
+      - run: npm --prefix ui ci
+      - run: npm --prefix ui run wasm
+      - run: npm --prefix ui run build

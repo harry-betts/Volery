@@ -6,6 +6,8 @@
 #   dist/downloads/voleryd-<os>-<arch>   daemon for this platform
 # Cross-compiling other targets: set TARGETS="x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu"
 # (needs the targets and linkers installed).
+# Signing: set VOLERY_RELEASE_KEY=/path/to/offline/release.key to write
+# dist/downloads/SHA256SUMS.sig (see `volery-release`, DESIGN.md §5.6).
 set -eu
 cd "$(dirname "$0")/.."
 OUT=dist
@@ -30,6 +32,11 @@ for t in ${TARGETS:-}; do
 done
 cp deploy/install.sh "$OUT/downloads/"
 ( cd "$OUT/downloads" && sha256sum voleryd-* install.sh > SHA256SUMS )
+if [ -n "${VOLERY_RELEASE_KEY:-}" ]; then
+  cargo run -q --release -p voleryd --bin volery-release -- sign "$VOLERY_RELEASE_KEY" "$OUT/downloads/SHA256SUMS"
+else
+  echo "note: VOLERY_RELEASE_KEY not set; SHA256SUMS is unsigned" >&2
+fi
 
 npm --prefix ui ci --silent
 npm --prefix ui run -s wasm

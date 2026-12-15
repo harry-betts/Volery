@@ -38,7 +38,21 @@ if [ -n "${VOLERY_SERVER:-}" ]; then
   URL="${VOLERY_SERVER%/}/download/voleryd-$OS-$ARCH"
   say "Downloading voleryd for $OS/$ARCH from $URL"
   TMP=$(mktemp)
-  if command -v curl >/dev/null 2>&1; then curl -fsSL "$URL" -o "$TMP"; else wget -qO "$TMP" "$URL"; fi
+  SUMS=$(mktemp)
+  fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"; else wget -qO "$2" "$1"; fi; }
+  fetch "$URL" "$TMP"
+  # Check the download against the release checksums (signed with the
+  # offline release key; `volery-release verify` checks that signature).
+  if fetch "${VOLERY_SERVER%/}/download/SHA256SUMS" "$SUMS" 2>/dev/null; then
+    want=$(awk -v f="voleryd-$OS-$ARCH" '$2 == f { print $1 }' "$SUMS")
+    if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$TMP" | cut -d' ' -f1); else got=$(shasum -a 256 "$TMP" | cut -d' ' -f1); fi
+    [ -n "$want" ] || die "voleryd-$OS-$ARCH is not listed in the release checksums"
+    [ "$want" = "$got" ] || die "checksum mismatch for voleryd-$OS-$ARCH: the download is corrupt or was tampered with"
+    say "Checksum OK"
+  else
+    say "warning: no release checksums on this server; skipping the integrity check"
+  fi
+  rm -f "$SUMS"
   chmod 755 "$TMP"
   mv "$TMP" "$BIN"
 elif ! [ -x "$BIN" ]; then
@@ -61,6 +75,9 @@ After=network-online.target
 
 [Service]
 ExecStart=$BIN run
+# Only restart voleryd itself: running agents live in its sessiond child,
+# which must survive daemon restarts and upgrades.
+KillMode=process
 Restart=always
 RestartSec=5
 Environment=PATH=$PATH
@@ -85,6 +102,7 @@ elif [ "$OS" = darwin ]; then
   <key>ProgramArguments</key><array><string>$BIN</string><string>run</string></array>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>$PATH</string></dict>
   <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
+  <key>AbandonProcessGroup</key><true/>
   <key>StandardErrorPath</key><string>$HOME/Library/Logs/voleryd.log</string>
 </dict></plist>
 PL

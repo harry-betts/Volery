@@ -28,6 +28,7 @@ VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/downloads VOLERY_DB=/var/lib/vol
 | `VOLERY_DOWNLOADS_DIR` | — | Serves `install.sh` and `voleryd-<os>-<arch>` at `/download/`. |
 | `VOLERY_SIGNUP` | `first` | `first`: only the first account can sign up. `open`: anyone. `token:<secret>`: needs the code. |
 | `VOLERY_NAME` | `Volery` | Name shown on the sign-in screen. |
+| `VOLERY_QUOTA_MB` | `0` | Stored megabytes per account; `0` means unlimited. Live streaming doesn't count. |
 | `RUST_LOG` | `info` | Log level. Logs contain ids, never message content. |
 
 ## 3. TLS

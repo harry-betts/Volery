@@ -2556,6 +2556,7 @@ dependencies = [
  "volery-net",
  "volery-protocol",
  "volery-server",
+ "zeroize",
 ]
 
 [[package]]
