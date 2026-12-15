@@ -65,17 +65,24 @@ pub fn entry_for(keyring: &Keyring, role: Role, id: Id, sig_pk: Vec<u8>, kem_pk:
 struct RecoveryKeys {
     id: Id,
     sig: sig::SigningKey,
-    backup_key: [u8; 32],
+    /// Opens the backup (sealed to `kem_pk`, which is in the roster).
+    kem: xwing::SecretKey,
+    kem_pk: xwing::PublicKey,
+    /// Legacy symmetric backup key (accounts from before `kem`).
+    backup_key: Zeroizing<[u8; 32]>,
     backup_id: Vec<u8>,
 }
 
 fn recovery_keys(rs: &[u8; 32]) -> Result<RecoveryKeys> {
     let id: Id = kdf::derive::<16>(rs, None, "recovery-id", b"")?;
     let seed = Zeroizing::new(kdf::derive::<64>(rs, None, "recovery-sig", b"")?);
+    let (kem, kem_pk) = xwing::SecretKey::from_seed(kdf::derive::<32>(rs, None, "recovery-kem", b"")?);
     Ok(RecoveryKeys {
         id,
         sig: sig::SigningKey::from_seed(&seed),
-        backup_key: kdf::derive::<32>(rs, None, "backup-key", b"")?,
+        kem,
+        kem_pk,
+        backup_key: Zeroizing::new(kdf::derive::<32>(rs, None, "backup-key", b"")?),
         backup_id: kdf::derive::<32>(rs, None, "backup-id", b"")?.to_vec(),
     })
 }
@@ -85,9 +92,9 @@ pub fn create_account(client_name: &str) -> Result<NewAccount> {
     let account = crate::new_id()?;
     let rs = Zeroizing::new(rng::random_array::<32>()?);
     let rk = recovery_keys(&rs)?;
-    let mut keyring = Keyring::generate(account, rk.backup_key, rk.backup_id.clone())?;
+    let mut keyring = Keyring::generate(account, rk.backup_id.clone())?;
     let identity = Identity::generate()?;
-    let mut recovery = entry_for(&keyring, Role::Recovery, rk.id, rk.sig.verifying_key().as_bytes().to_vec(), vec![], "Recovery key")?;
+    let mut recovery = entry_for(&keyring, Role::Recovery, rk.id, rk.sig.verifying_key().as_bytes().to_vec(), rk.kem_pk.as_bytes().to_vec(), "Recovery key")?;
     recovery.admin = false;
     let roster = Roster {
         account,
@@ -99,13 +106,36 @@ pub fn create_account(client_name: &str) -> Result<NewAccount> {
     let signed = roster.sign(identity.id, &identity.sig)?;
     signed.verify_genesis(None)?;
     keyring.fpr = signed.digest();
-    let backup = seal_backup(&keyring)?;
+    let backup = seal_backup(&keyring, &roster)?;
     Ok(NewAccount { backup_id: keyring.backup_id.clone(), keyring, identity, roster, signed, backup, recovery_kit: Zeroizing::new(encode_kit(&rs)) })
 }
 
-/// Seals the keyring for the server-side backup (any client can re-seal after rotation).
-pub fn seal_backup(keyring: &Keyring) -> Result<Vec<u8>> {
-    Ok(aead::seal(&keyring.backup_key, b"keyring-backup", &Zeroizing::new(keyring.export()))?)
+const BACKUP_CONTEXT: &[u8] = b"keyring-backup";
+
+/// Seals the keyring for the server-side backup (any client can re-seal after
+/// rotation). It's wrapped to the recovery kit's KEM key from the roster, so
+/// only the kit can open it: a removed browser can't read the re-sealed
+/// keyring. Accounts from before recovery KEM keys fall back to their legacy
+/// symmetric key until a recovery upgrades them.
+pub fn seal_backup(keyring: &Keyring, roster: &Roster) -> Result<Vec<u8>> {
+    let plain = Zeroizing::new(keyring.export());
+    if let Some(pk) = roster.recovery_kem_key() {
+        return Ok(wrap::wrap(&pk, BACKUP_CONTEXT, &plain)?);
+    }
+    let key = keyring.backup_key.as_ref().ok_or_else(|| Error::Invalid("this account has no key for its recovery backup".into()))?;
+    Ok(aead::seal(key, BACKUP_CONTEXT, &plain)?)
+}
+
+/// A backup opened with the recovery kit.
+pub struct Recovered {
+    /// The account keyring.
+    pub keyring: Keyring,
+    /// Recovery signer id (may authorise a new browser in the roster).
+    pub id: Id,
+    /// Recovery signing key.
+    pub sig: sig::SigningKey,
+    /// The kit's backup KEM key, for upgrading accounts whose roster lacks it.
+    pub kem_pk: Vec<u8>,
 }
 
 /// Backup locator for a recovery kit.
@@ -113,12 +143,14 @@ pub fn backup_id_from_kit(kit: &str) -> Result<Vec<u8>> {
     Ok(recovery_keys(&*decode_kit(kit)?)?.backup_id)
 }
 
-/// Opens a backup with the recovery kit. Returns the keyring and the recovery
-/// signer (id + key) that may authorise a new browser in the roster.
-pub fn open_backup(kit: &str, sealed: &[u8]) -> Result<(Keyring, Id, sig::SigningKey)> {
+/// Opens a backup with the recovery kit (either format).
+pub fn open_backup(kit: &str, sealed: &[u8]) -> Result<Recovered> {
     let rk = recovery_keys(&*decode_kit(kit)?)?;
-    let plain = Zeroizing::new(aead::open(&aead::Key::from_bytes(rk.backup_key), b"keyring-backup", sealed)?);
-    Ok((Keyring::import(&plain)?, rk.id, rk.sig))
+    let plain = match wrap::unwrap(&rk.kem, BACKUP_CONTEXT, sealed) {
+        Ok(p) => p,
+        Err(_) => Zeroizing::new(aead::open(&aead::Key::from_bytes(*rk.backup_key), BACKUP_CONTEXT, sealed).map_err(|_| Error::Invalid("this recovery key doesn't open the backup".into()))?),
+    };
+    Ok(Recovered { keyring: Keyring::import(&plain)?, id: rk.id, sig: rk.sig, kem_pk: rk.kem_pk.as_bytes().to_vec() })
 }
 
 const B32: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -183,12 +215,29 @@ pub fn next_roster(signer_id: Id, signer: &sig::SigningKey, prev_signed: &Signed
     Ok((verified, s))
 }
 
+/// Checks a roster chain (already verified, oldest first) extends the newest
+/// roster this endpoint accepted before, `(version, digest)`: a server can't
+/// roll it back to an older version, or swap in a fork, after a restart.
+pub fn check_chain_extends(chain: &[SignedRoster], mark: Option<(u64, [u8; 32])>) -> Result<()> {
+    let Some((v, d)) = mark else { return Ok(()) };
+    // Versions count from 1, one per chain entry.
+    match usize::try_from(v).ok().and_then(|v| v.checked_sub(1)).and_then(|i| chain.get(i)) {
+        None => Err(Error::Invalid("the server offered an older roster than this browser has seen".into())),
+        Some(s) if s.digest() != d => Err(Error::Invalid("the server offered a roster that conflicts with one this browser has seen".into())),
+        Some(_) => Ok(()),
+    }
+}
+
 /// Removes a browser and rotates the account keys (ADR 0006). Returns the new
 /// roster and the rotated keyring; the caller publishes the roster, sends
 /// [`wrap_keyring_for`] output to each remaining browser and re-seals the backup.
 pub fn remove_client(me: &Identity, keyring: &Keyring, prev_signed: &SignedRoster, prev: &Roster, removed: &Id) -> Result<(Roster, SignedRoster, Keyring)> {
     let mut kr = Keyring::import(&Zeroizing::new(keyring.export()))?;
     let old_ask = kr.rotate()?;
+    if prev.recovery_kem_key().is_some() {
+        // The backup is sealed to the kit's KEM key: nothing needs the legacy key.
+        kr.backup_key = None;
+    }
     // Re-seal every name under the new storage key.
     let mut names = vec![];
     for e in &prev.entries {
@@ -209,6 +258,15 @@ pub fn remove_client(me: &Identity, keyring: &Keyring, prev_signed: &SignedRoste
         }
     })?;
     Ok((r, s, kr))
+}
+
+/// Upgrades an account from before recovery KEM keys: records the kit's KEM
+/// key in the roster's recovery entry (only valid in a roster the recovery key
+/// signs). A no-op when the entry already has one.
+pub fn set_recovery_kem(r: &mut Roster, kem_pk: &[u8]) {
+    if let Some(e) = r.entries.iter_mut().find(|e| e.role == Role::Recovery && !e.revoked && e.kem_pk.is_empty()) {
+        e.kem_pk = kem_pk.to_vec();
+    }
 }
 
 // ---- linking a new client ------------------------------------------------
@@ -279,8 +337,11 @@ mod tests {
         assert_eq!(open_name(&a.keyring.ask, &r.account, &a.identity.id, &r.entry(&a.identity.id).unwrap().name_ct).unwrap(), "Firefox on laptop");
 
         assert_eq!(backup_id_from_kit(&a.recovery_kit).unwrap(), a.backup_id);
-        let (k, rec_id, rec_key) = open_backup(&a.recovery_kit, &a.backup).unwrap();
+        let Recovered { keyring: k, id: rec_id, sig: rec_key, .. } = open_backup(&a.recovery_kit, &a.backup).unwrap();
         assert_eq!(k.ask.as_bytes(), a.keyring.ask.as_bytes());
+        // Browsers hold nothing that opens the backup.
+        assert!(k.backup_key.is_none());
+        assert!(r.recovery_kem_key().is_some());
         // The recovery key can add a new browser.
         let fresh = Identity::generate().unwrap();
         let e = entry_for(&k, Role::Client, fresh.id, fresh.sig_pk(), fresh.kem_pk_bytes(), "recovered").unwrap();
@@ -315,5 +376,72 @@ mod tests {
         assert_eq!(open_name(&rotated.ask, &r3.account, &second.id, &r3.entry(&second.id).unwrap().name_ct).unwrap(), "second");
         assert!(r3.entry(&a.identity.id).is_none());
         assert!(next_roster(a.identity.id, &a.identity.sig, &s3, &r3, |_| {}).is_err());
+
+        // Rollback protection: once v3 was seen, v1..v2 is refused, and so is a fork of v3.
+        let mark = Some((3, s3.digest()));
+        assert!(check_chain_extends(&[a.signed.clone(), s2.clone(), s3.clone()], mark).is_ok());
+        assert!(check_chain_extends(&[a.signed.clone(), s2.clone()], mark).is_err());
+        let (_, fork) = next_roster(second.id, &second.sig, &s2, &r2, |_| {}).unwrap();
+        assert!(check_chain_extends(&[a.signed.clone(), s2.clone(), fork], mark).is_err());
+        assert!(check_chain_extends(std::slice::from_ref(&a.signed), None).is_ok());
+        // And a keyring that rotated knows a roster naming its old key is stale.
+        assert!(rotated.is_old_akk(&r2.akk_pk));
+        assert!(!rotated.is_old_akk(&r3.akk_pk));
+    }
+
+    #[test]
+    fn removed_browser_cannot_open_the_resealed_backup() {
+        let a = create_account("first").unwrap();
+        let second = Identity::generate().unwrap();
+        let e = entry_for(&a.keyring, Role::Client, second.id, second.sig_pk(), second.kem_pk_bytes(), "second").unwrap();
+        let (r2, s2) = next_roster(a.identity.id, &a.identity.sig, &a.signed, &a.roster, |r| r.entries.push(e)).unwrap();
+        let (r3, _s3, rotated) = remove_client(&a.identity, &a.keyring, &s2, &r2, &second.id).unwrap();
+        let backup = seal_backup(&rotated, &r3).unwrap();
+        // Everything the removed browser held: the old keyring (no backup key in it).
+        assert!(a.keyring.backup_key.is_none());
+        assert!(aead::open(&aead::Key::from_bytes([0; 32]), BACKUP_CONTEXT, &backup).is_err());
+        for k in a.keyring.all_akks() {
+            assert!(wrap::unwrap(k, BACKUP_CONTEXT, &backup).is_err());
+        }
+        // The kit opens it and gets the new keys.
+        let rec = open_backup(&a.recovery_kit, &backup).unwrap();
+        assert_eq!(rec.keyring.akk_pk.as_bytes(), rotated.akk_pk.as_bytes());
+    }
+
+    #[test]
+    fn legacy_backups_open_and_recovery_upgrades_them() {
+        // An account from before recovery KEM keys: symmetric backup key in every keyring.
+        let rs = Zeroizing::new(rng::random_array::<32>().unwrap());
+        let rk = recovery_keys(&rs).unwrap();
+        let kit = encode_kit(&rs);
+        let mut keyring = Keyring::generate(crate::new_id().unwrap(), rk.backup_id.clone()).unwrap();
+        keyring.backup_key = Some(aead::Key::from_bytes(*rk.backup_key));
+        let admin = Identity::generate().unwrap();
+        let mut recovery = entry_for(&keyring, Role::Recovery, rk.id, rk.sig.verifying_key().as_bytes().to_vec(), vec![], "Recovery key").unwrap();
+        recovery.admin = false;
+        let roster = Roster {
+            account: keyring.account,
+            version: 1,
+            prev: [0; 32],
+            akk_pk: keyring.akk_pk.as_bytes().to_vec(),
+            entries: vec![entry_for(&keyring, Role::Client, admin.id, admin.sig_pk(), admin.kem_pk_bytes(), "old").unwrap(), recovery],
+        };
+        let signed = roster.sign(admin.id, &admin.sig).unwrap();
+        let legacy = seal_backup(&keyring, &roster).unwrap();
+        let rec = open_backup(&kit, &legacy).unwrap();
+        assert_eq!(rec.keyring.akk_pk.as_bytes(), keyring.akk_pk.as_bytes());
+
+        // Recovery adds a browser and, in the same roster, the kit's KEM key.
+        let fresh = Identity::generate().unwrap();
+        let e = entry_for(&rec.keyring, Role::Client, fresh.id, fresh.sig_pk(), fresh.kem_pk_bytes(), "recovered").unwrap();
+        let (r2, _) = next_roster(rec.id, &rec.sig, &signed, &roster, |r| {
+            r.entries.push(e);
+            set_recovery_kem(r, &rec.kem_pk);
+        })
+        .unwrap();
+        let upgraded = seal_backup(&rec.keyring, &r2).unwrap();
+        // The legacy key every old browser holds no longer opens it; the kit does.
+        assert!(aead::open(keyring.backup_key.as_ref().unwrap(), BACKUP_CONTEXT, &upgraded).is_err());
+        assert!(open_backup(&kit, &upgraded).is_ok());
     }
 }

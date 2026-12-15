@@ -89,8 +89,11 @@ pub struct KeyringSecrets {
     pub account: Id,
     #[serde(with = "serde_bytes")]
     akk_seed: Vec<u8>,
-    /// Key that seals the server-side backup (derived from the recovery secret).
-    #[serde(with = "serde_bytes")]
+    /// Legacy symmetric backup key (derived from the recovery secret) of
+    /// accounts whose roster has no recovery KEM key yet; empty otherwise.
+    /// Newer accounts seal the backup to the recovery kit's KEM key, so
+    /// browsers can update the backup but never read it.
+    #[serde(with = "serde_bytes", default)]
     backup_key: Vec<u8>,
     /// Locator of the backup on the server.
     #[serde(with = "serde_bytes")]
@@ -119,8 +122,9 @@ pub struct Keyring {
     pub old_akks: Vec<xwing::SecretKey>,
     /// Account storage key: encrypts names and notes stored on the server.
     pub ask: aead::Key,
-    /// Seals the server-side backup.
-    pub backup_key: aead::Key,
+    /// Legacy key sealing the server-side backup (accounts without a recovery
+    /// KEM key in the roster only). See [`KeyringSecrets`].
+    pub backup_key: Option<aead::Key>,
     /// Backup locator.
     pub backup_id: Vec<u8>,
     /// Account fingerprint: digest of the genesis roster.
@@ -128,12 +132,12 @@ pub struct Keyring {
 }
 
 impl Keyring {
-    /// Generates a keyring for a new account; the backup key comes from the recovery secret.
-    pub fn generate(account: Id, backup_key: [u8; 32], backup_id: Vec<u8>) -> Result<Self> {
+    /// Generates a keyring for a new account; the backup locator comes from the recovery secret.
+    pub fn generate(account: Id, backup_id: Vec<u8>) -> Result<Self> {
         Self::from_secrets(&KeyringSecrets {
             account,
             akk_seed: rng::random_array::<32>()?.to_vec(),
-            backup_key: backup_key.to_vec(),
+            backup_key: vec![],
             backup_id,
             ask: rng::random_array::<32>()?.to_vec(),
             old_akk_seeds: vec![],
@@ -154,7 +158,7 @@ impl Keyring {
             akk_pk,
             old_akks,
             ask: aead::Key::from_bytes(volery_crypto::encoding::array(&s.ask)?),
-            backup_key: aead::Key::from_bytes(volery_crypto::encoding::array(&s.backup_key)?),
+            backup_key: if s.backup_key.is_empty() { None } else { Some(aead::Key::from_bytes(volery_crypto::encoding::array(&s.backup_key)?)) },
             backup_id: s.backup_id.clone(),
             fpr: s.fpr,
         })
@@ -164,7 +168,7 @@ impl Keyring {
         KeyringSecrets {
             account: self.account,
             akk_seed: self.akk.as_bytes().to_vec(),
-            backup_key: self.backup_key.as_bytes().to_vec(),
+            backup_key: self.backup_key.as_ref().map(|k| k.as_bytes().to_vec()).unwrap_or_default(),
             backup_id: self.backup_id.clone(),
             ask: self.ask.as_bytes().to_vec(),
             old_akk_seeds: self.old_akks.iter().map(|k| k.as_bytes().to_vec()).collect(),
@@ -191,6 +195,12 @@ impl Keyring {
         self.old_akks.insert(0, old);
         self.akk_pk = new_pk;
         Ok(core::mem::replace(&mut self.ask, rng::random_key()?))
+    }
+
+    /// Does this keyring hold the secret for `akk_pk` as an *older* key? Then
+    /// a roster naming it is out of date (rolled back by the server).
+    pub fn is_old_akk(&self, akk_pk: &[u8]) -> bool {
+        self.akk_pk.as_bytes().as_slice() != akk_pk && self.old_akks.iter().any(|k| k.public_key().as_bytes().as_slice() == akk_pk)
     }
 
     /// Every AKK secret, current first (for unwrapping history).

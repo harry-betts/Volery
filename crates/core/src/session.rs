@@ -82,6 +82,11 @@ pub struct Session {
     epoch: u32,
     seen: HashSet<Id>,
     sent_since_rekey: u32,
+    /// Id of the session's `Open` once known: a second, different `Open` is refused.
+    open_id: Option<Id>,
+    /// Who may hand out epoch keys (`Rekey`): the opener and the session's
+    /// device(s), from the `Open`. `None` until the `Open` is known.
+    issuers: Option<Vec<Id>>,
 }
 
 fn now_header(account: Id, me: Id, to: Recipients, session: Option<Id>, epoch: u32, kind: Kind) -> Result<Header> {
@@ -95,13 +100,13 @@ impl Session {
     pub fn create(account: Id, id: Id, recipients: Recipients) -> Result<Self> {
         let mut keys = BTreeMap::new();
         keys.insert(0, rng::random_key()?);
-        Ok(Self { account, id, recipients, keys, epoch: 0, seen: HashSet::new(), sent_since_rekey: 0 })
+        Ok(Self { account, id, recipients, keys, epoch: 0, seen: HashSet::new(), sent_since_rekey: 0, open_id: None, issuers: None })
     }
 
     /// An empty session state that learns its keys from `Open`/`Rekey`
     /// envelopes ([`learn_keys`](Self::learn_keys)) before decrypting records.
     pub fn empty(account: Id, id: Id, recipients: Recipients) -> Self {
-        Self { account, id, recipients, keys: BTreeMap::new(), epoch: 0, seen: HashSet::new(), sent_since_rekey: 0 }
+        Self { account, id, recipients, keys: BTreeMap::new(), epoch: 0, seen: HashSet::new(), sent_since_rekey: 0, open_id: None, issuers: None }
     }
 
     /// Joins a session from its `Open` envelope. Returns the session and the opening payload.
@@ -121,16 +126,59 @@ impl Session {
     pub fn learn_keys(&mut self, envs: &[Envelope], unwrapper: &Unwrapper<'_>, roster: &Roster) {
         for env in envs {
             let h = &env.header;
-            if h.session != Some(self.id) || !matches!(h.kind, Kind::Open | Kind::Rekey) || self.keys.contains_key(&h.epoch) {
+            if h.account != self.account || h.session != Some(self.id) || !matches!(h.kind, Kind::Open | Kind::Rekey) || self.keys.contains_key(&h.epoch) {
                 continue;
             }
             let Ok(sender) = roster.historic_verifying_key(&h.from) else { continue };
             if envelope::verify(env, &sender).is_ok()
+                && self.check_key_envelope(env).is_ok()
                 && let Ok(k) = unwrapper.unwrap(env)
             {
+                self.note_open(env);
                 self.keys.insert(h.epoch, k);
                 self.epoch = self.epoch.max(h.epoch);
             }
+        }
+    }
+
+    /// Checks an `Open`/`Rekey` may hand out a key for this session: only one
+    /// `Open` (at epoch 0) per session, and `Rekey`s only from the opener or
+    /// the session's device. Without this any enrolled endpoint could push
+    /// its own key into someone else's session and read what is sealed next.
+    fn check_key_envelope(&self, env: &Envelope) -> Result<()> {
+        let h = &env.header;
+        match h.kind {
+            Kind::Open => {
+                if h.epoch != 0 {
+                    return Err(Error::Invalid("an opening must be at epoch 0".into()));
+                }
+                if self.open_id.is_some_and(|o| o != h.id) {
+                    return Err(Error::Invalid("a second opening for this session".into()));
+                }
+            }
+            Kind::Rekey => {
+                if h.epoch == 0 {
+                    return Err(Error::Invalid("a key rotation can't replace epoch 0".into()));
+                }
+                match &self.issuers {
+                    Some(ids) if ids.contains(&h.from) => {}
+                    Some(_) => return Err(Error::Invalid("key rotation from an endpoint that isn't part of this session".into())),
+                    None => return Err(Error::Invalid("key rotation before the session's opening".into())),
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Remembers the `Open` (its id, and who may rotate keys from now on).
+    fn note_open(&mut self, env: &Envelope) {
+        let h = &env.header;
+        if h.kind == Kind::Open && self.open_id.is_none() {
+            self.open_id = Some(h.id);
+            let mut ids = vec![h.from];
+            ids.extend(h.to.endpoints.iter().copied().filter(|e| *e != h.from));
+            self.issuers = Some(ids);
         }
     }
 
@@ -160,6 +208,7 @@ impl Session {
         let key = self.key()?;
         let wraps = wrap_to.iter().map(|t| make_wrap(&h, t.id, &t.pk, &key)).collect::<volery_protocol::Result<Vec<_>>>()?;
         let env = volery_protocol::seal(h, wraps, payload, &key, &me.sig)?;
+        self.note_open(&env);
         Ok(self.sealed(env))
     }
 
@@ -180,7 +229,10 @@ impl Session {
 
     /// Rotates to a new epoch key, wrapped to `wrap_to`.
     pub fn rekey(&mut self, me: &Identity, wrap_to: &[WrapTarget]) -> Result<Envelope> {
-        self.epoch = self.keys.keys().max().map_or(0, |e| e + 1);
+        self.epoch = match self.keys.keys().max() {
+            Some(e) => e.checked_add(1).ok_or_else(|| Error::Invalid("this session has run out of key epochs".into()))?,
+            None => 0,
+        };
         let key = rng::random_key()?;
         self.keys.insert(self.epoch, key.clone());
         let h = now_header(self.account, me.id, self.recipients.clone(), Some(self.id), self.epoch, Kind::Rekey)?;
@@ -206,9 +258,12 @@ impl Session {
         self.keys.iter().map(|(e, k)| (*e, *k.as_bytes())).collect()
     }
 
-    /// Restores persisted state.
+    /// Restores persisted device-side state. Only the device rotates the keys
+    /// of the sessions it runs, so a restored session takes no new keys from
+    /// anyone else.
     pub fn restore(account: Id, id: Id, recipients: Recipients, keys: &[(u32, [u8; 32])]) -> Self {
         let mut s = Self::empty(account, id, recipients);
+        s.issuers = Some(vec![]);
         for (e, k) in keys {
             s.keys.insert(*e, aead::Key::from_bytes(*k));
             s.epoch = s.epoch.max(*e);
@@ -230,12 +285,22 @@ impl Session {
         let sender = if h.kind.in_session_log() { roster.historic_verifying_key(&h.from)? } else { roster.verifying_key(&h.from)? };
         // Signature first: never touch unauthenticated wraps or ciphertext.
         envelope::verify(env, &sender)?;
+        self.check_key_envelope(env)?;
+        let mut learned = None;
         if matches!(h.kind, Kind::Open | Kind::Rekey) && !self.keys.contains_key(&h.epoch) {
-            let key = unwrapper.unwrap(env)?;
-            self.keys.insert(h.epoch, key);
+            learned = Some(unwrapper.unwrap(env)?);
         }
-        let key = self.keys.get(&h.epoch).ok_or_else(|| Error::Invalid(format!("no key for epoch {}", h.epoch)))?;
-        let payload = volery_protocol::open(env, key, &sender)?;
+        let key = match &learned {
+            Some(k) => k,
+            None => self.keys.get(&h.epoch).ok_or_else(|| Error::Invalid(format!("no key for epoch {}", h.epoch)))?,
+        };
+        // Already verified above: decrypt without checking the signature again.
+        let payload = volery_protocol::envelope::decrypt_verified(env, key)?;
+        // Keep a new key only once its envelope decrypted under it.
+        if let Some(k) = learned {
+            self.keys.insert(h.epoch, k);
+        }
+        self.note_open(env);
         if h.epoch > self.epoch {
             self.epoch = h.epoch;
             self.sent_since_rekey = 0;
@@ -270,7 +335,7 @@ pub fn open_direct(env: &Envelope, unwrapper: &Unwrapper<'_>, roster: &Roster) -
     let sender = roster.verifying_key(&env.header.from)?;
     envelope::verify(env, &sender)?;
     let key = unwrapper.unwrap(env)?;
-    Ok((env.header.from, volery_protocol::open(env, &key, &sender)?))
+    Ok((env.header.from, volery_protocol::envelope::decrypt_verified(env, &key)?))
 }
 
 #[cfg(test)]
@@ -376,5 +441,55 @@ mod tests {
         view.learn_keys(&[open], &acct, &removed);
         assert!(matches!(view.receive(&rec, &acct, &removed).unwrap(), Received::New(_)));
         assert!(view.receive(&live, &acct, &removed).is_err(), "live traffic from a removed endpoint");
+    }
+
+    #[test]
+    fn only_the_sessions_own_endpoints_can_hand_out_keys() {
+        let w = world();
+        // A second device, enrolled in the same account but not part of the session.
+        let x = Identity::generate().unwrap();
+        let e = entry_for(&w.a.keyring, Role::Device, x.id, x.sig_pk(), x.kem_pk_bytes(), "other").unwrap();
+        let signed = w.roster.sign(w.a.identity.id, &w.a.identity.sig).unwrap();
+        let (roster, _) = next_roster(w.a.identity.id, &w.a.identity.sig, &signed, &w.roster, |r| r.entries.push(e)).unwrap();
+
+        let sid = crate::new_id().unwrap();
+        let mut client = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
+        let open = client.seal_open(&w.a.identity, &Payload::Prompt { text: "x".into(), images: vec![] }, &targets(&roster, &[w.dev.id]).unwrap()).unwrap();
+        let dev_unwrap = Unwrapper::Endpoint(w.dev.id, &w.dev.kem);
+        let (mut device, _) = Session::join(&open, &dev_unwrap, &roster, Recipients::clients()).unwrap();
+        let acct = Unwrapper::Account(w.a.keyring.all_akks().collect());
+
+        // X forges a rotation into the session, wrapped to everyone.
+        let mut forged = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
+        let rk = forged.rekey(&x, &targets(&roster, &[w.dev.id]).unwrap()).unwrap();
+        assert!(device.receive(&rk, &dev_unwrap, &roster).is_err(), "device took a key from a stranger");
+        assert!(client.receive(&rk, &acct, &roster).is_err(), "browser took a key from a stranger");
+        assert_eq!(client.epoch(), 0);
+        let mut view = Session::empty(w.a.keyring.account, sid, Recipients::clients());
+        view.learn_keys(&[open.clone(), rk.clone()], &acct, &roster);
+        assert_eq!(view.epoch(), 0);
+
+        // A second Open for a known session is refused too.
+        let mut other = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
+        let fake_open = other.seal_open(&x, &Payload::Prompt { text: "y".into(), images: vec![] }, &targets(&roster, &[w.dev.id]).unwrap()).unwrap();
+        assert!(client.receive(&fake_open, &acct, &roster).is_err());
+
+        // The session's own device still rotates normally.
+        let real = device.rekey(&w.dev, &targets(&roster, &[]).unwrap()).unwrap();
+        assert!(matches!(client.receive(&real, &acct, &roster).unwrap(), Received::New(_)));
+        assert_eq!(client.epoch(), 1);
+
+        // A restored device session takes no keys from anyone else.
+        let mut restored = Session::restore(w.a.keyring.account, sid, Recipients::clients(), &device.export_keys());
+        assert!(restored.receive(&rk, &dev_unwrap, &roster).is_err());
+    }
+
+    #[test]
+    fn rekey_never_wraps_around() {
+        let sid = crate::new_id().unwrap();
+        let dev = Identity::generate().unwrap();
+        let mut s = Session::restore([1; 16], sid, Recipients::clients(), &[(u32::MAX, [7; 32])]);
+        assert!(s.rekey(&dev, &[]).is_err());
+        assert_eq!(s.epoch(), u32::MAX);
     }
 }

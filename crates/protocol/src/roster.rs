@@ -34,7 +34,9 @@ pub struct Entry {
     /// Composite signature public key.
     #[serde(with = "serde_bytes")]
     pub sig_pk: Vec<u8>,
-    /// X-Wing public key (empty for the recovery entry).
+    /// X-Wing public key. For the recovery entry it seals the server-side
+    /// backup so only the recovery kit can open it (empty in accounts created
+    /// before that; the recovery key itself sets it once).
     #[serde(with = "serde_bytes")]
     pub kem_pk: Vec<u8>,
     /// Display name, sealed under the account storage key (server can't read it).
@@ -126,6 +128,12 @@ impl Roster {
         Ok(xwing::PublicKey::from_bytes(&self.akk_pk)?)
     }
 
+    /// The recovery kit's KEM key, if this account has one: the server-side
+    /// backup is sealed to it, so browsers can update it but never read it.
+    pub fn recovery_kem_key(&self) -> Option<xwing::PublicKey> {
+        self.live(Role::Recovery).next().filter(|e| !e.kem_pk.is_empty()).and_then(|e| xwing::PublicKey::from_bytes(&e.kem_pk).ok())
+    }
+
     /// Live endpoints with the given role.
     pub fn live(&self, role: Role) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(move |e| e.role == role && !e.revoked)
@@ -154,6 +162,9 @@ impl Roster {
                 Role::Recovery => {
                     if e.admin || e.orchestrator_host {
                         return Err(Error::Invalid("recovery entry can't have other roles"));
+                    }
+                    if !e.kem_pk.is_empty() {
+                        xwing::PublicKey::from_bytes(&e.kem_pk)?;
                     }
                 }
                 Role::Client => {
@@ -247,12 +258,15 @@ impl SignedRoster {
                 _ => return Err(Error::Invalid("revoked endpoint reinstated or dropped")),
             }
         }
-        // Keys of existing endpoints never change.
+        // Keys of existing endpoints never change. One exception: an account
+        // from before recovery KEM keys may get one, set by the recovery key
+        // itself (an admin browser must not be able to plant its own key there).
         for old in &prev.entries {
-            if let Some(e) = r.entries.iter().find(|e| e.id == old.id)
-                && (e.sig_pk != old.sig_pk || e.kem_pk != old.kem_pk || e.role != old.role)
-            {
-                return Err(Error::Invalid("an endpoint's keys or role changed"));
+            if let Some(e) = r.entries.iter().find(|e| e.id == old.id) {
+                let kem_set_by_recovery = old.role == Role::Recovery && old.kem_pk.is_empty() && self.signer == old.id;
+                if e.sig_pk != old.sig_pk || (e.kem_pk != old.kem_pk && !kem_set_by_recovery) || e.role != old.role {
+                    return Err(Error::Invalid("an endpoint's keys or role changed"));
+                }
             }
         }
         if prev.entries.iter().any(|old| !r.entries.iter().any(|e| e.id == old.id)) {
@@ -376,6 +390,28 @@ mod tests {
         let c = key(5);
         let (_r4, s4) = next(&r3, &s3, &rec, |r| r.entries.push(entry(&c, Role::Client, true)));
         assert!(s4.verify_successor(&s3, &r3).is_ok());
+    }
+
+    #[test]
+    fn only_the_recovery_key_sets_its_kem_key_once() {
+        let (a, rec) = (key(1), key(9));
+        let (r1, s1) = genesis(&a, &rec);
+        assert!(r1.recovery_kem_key().is_none());
+        let (_, kem) = xwing::SecretKey::generate().unwrap();
+        let set = |r: &mut Roster| r.entries.iter_mut().find(|e| e.role == Role::Recovery).unwrap().kem_pk = kem.as_bytes().to_vec();
+        // An admin can't plant a key there (it would read every later backup).
+        let (_x, bad) = next(&r1, &s1, &a, set);
+        assert!(bad.verify_successor(&s1, &r1).is_err());
+        // The recovery key can, once.
+        let (r2, s2) = next(&r1, &s1, &rec, set);
+        let v2 = s2.verify_successor(&s1, &r1).unwrap();
+        assert_eq!(v2.recovery_kem_key().unwrap().as_bytes(), kem.as_bytes());
+        let (_, other) = xwing::SecretKey::generate().unwrap();
+        let (_x, bad) = next(&r2, &s2, &rec, |r| r.entries.iter_mut().find(|e| e.role == Role::Recovery).unwrap().kem_pk = other.as_bytes().to_vec());
+        assert!(bad.verify_successor(&s2, &r2).is_err());
+        // Garbage is refused.
+        let (_x, bad) = next(&r1, &s1, &rec, |r| r.entries.iter_mut().find(|e| e.role == Role::Recovery).unwrap().kem_pk = vec![1, 2, 3]);
+        assert!(bad.verify_successor(&s1, &r1).is_err());
     }
 
     #[test]

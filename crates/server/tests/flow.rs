@@ -234,7 +234,7 @@ async fn link_recover_and_rotate() {
     // ---- the second browser removes the first; keys rotate -------------------------
     let (r3, s3, rotated) = remove_client(&second, &k2, &s2, &r2, &acct.identity.id).unwrap();
     b.request(Request::PublishRoster { roster: s3.clone() }).await.unwrap();
-    b.request(Request::UpdateBackup { backup_id: rotated.backup_id.clone(), backup: account::seal_backup(&rotated).unwrap() }).await.unwrap();
+    b.request(Request::UpdateBackup { backup_id: rotated.backup_id.clone(), backup: account::seal_backup(&rotated, &r3).unwrap() }).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(a.request(Request::Presence).await.is_err(), "removed browser still connected");
     // The removed browser can't sign rosters any more, even unauthenticated.
@@ -250,7 +250,7 @@ async fn link_recover_and_rotate() {
         Response::Backup { backup, .. } => backup,
         r => panic!("{r:?}"),
     };
-    let (kr, rec_id, rec_key) = account::open_backup(&acct.recovery_kit, &backup).unwrap();
+    let account::Recovered { keyring: kr, id: rec_id, sig: rec_key, .. } = account::open_backup(&acct.recovery_kit, &backup).unwrap();
     assert_eq!(kr.akk_pk.as_bytes(), rotated.akk_pk.as_bytes(), "backup has the rotated keys");
     let chain = match anon.request(Request::GetRosterFor { account: account_id }).await.unwrap() {
         Response::Roster { chain } => chain,

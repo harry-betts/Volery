@@ -66,6 +66,23 @@ struct Stored {
     keyring: Vec<u8>,
     #[serde(with = "serde_bytes")]
     identity: Vec<u8>,
+    /// Newest roster version accepted so far and its digest: after a reload
+    /// the server can't roll the roster back (reinstating a removed browser,
+    /// or an account key the removed browser still holds).
+    #[serde(default)]
+    roster_version: u64,
+    #[serde(default, with = "serde_bytes")]
+    roster_digest: Vec<u8>,
+    /// Rotated keyring (removing a browser) whose roster may or may not have
+    /// reached the server; settled against the roster on the next connect.
+    #[serde(default, with = "serde_bytes")]
+    pending_keyring: Vec<u8>,
+    /// Roster version that carries `pending_keyring`'s key.
+    #[serde(default)]
+    pending_version: u64,
+    /// The other browsers and the recovery backup still need the current keyring.
+    #[serde(default)]
+    handoff: bool,
 }
 
 /// One browser profile's view of the account.
@@ -80,8 +97,17 @@ pub struct Client {
     pending: Option<(Roster, SignedRoster)>,
     /// Rotated keyring waiting for its roster (removing a browser) to be accepted.
     pending_keyring: Option<Keyring>,
+    /// Version of the roster that carries `pending_keyring`'s key.
+    pending_version: u64,
     /// Recovery signer, set by `recoverClient` until this browser is in the roster.
     recovery: Option<(Id, sig::SigningKey)>,
+    /// The recovery kit's backup KEM key, set by `recoverClient` (upgrades old accounts).
+    recovery_kem: Option<Vec<u8>>,
+    /// Newest accepted roster (version, digest), persisted: see [`Stored`].
+    roster_mark: Option<(u64, [u8; 32])>,
+    /// The keyring slot and the backup still have to be sent (after a rotation
+    /// or a recovery that upgraded the backup). Retried on every connect.
+    handoff: bool,
     /// Set right after account creation until the server confirms.
     genesis: Option<(Vec<u8>, Vec<u8>, SignedRoster)>,
     recovery_kit: Option<String>,
@@ -152,7 +178,11 @@ impl Client {
             join_codes: HashMap::new(),
             pending: None,
             pending_keyring: None,
+            pending_version: 0,
             recovery: None,
+            recovery_kem: None,
+            roster_mark: Some((a.roster.version, a.signed.digest())),
+            handoff: false,
         })
     }
 
@@ -160,6 +190,10 @@ impl Client {
     #[wasm_bindgen(js_name = load)]
     pub fn load(bytes: &[u8]) -> Result<Client, JsError> {
         let s: Stored = uncbor(bytes)?;
+        let roster_mark = match <[u8; 32]>::try_from(s.roster_digest.as_slice()) {
+            Ok(d) if s.roster_version > 0 => Some((s.roster_version, d)),
+            _ => None,
+        };
         Ok(Client {
             keyring: Keyring::import(&s.keyring).map_err(js)?,
             me: Identity::import(&s.identity).map_err(js)?,
@@ -168,8 +202,12 @@ impl Client {
             sessions: HashMap::new(),
             join_codes: HashMap::new(),
             pending: None,
-            pending_keyring: None,
+            pending_keyring: if s.pending_keyring.is_empty() { None } else { Some(Keyring::import(&s.pending_keyring).map_err(js)?) },
+            pending_version: s.pending_version,
             recovery: None,
+            recovery_kem: None,
+            roster_mark,
+            handoff: s.handoff,
             genesis: None,
             recovery_kit: None,
         })
@@ -177,7 +215,16 @@ impl Client {
 
     /// Secrets for local storage (the worker encrypts them at rest).
     pub fn export(&self) -> Vec<u8> {
-        cbor(&Stored { keyring: self.keyring.export(), identity: self.me.export() })
+        let (roster_version, roster_digest) = self.roster_mark.map_or((0, vec![]), |(v, d)| (v, d.to_vec()));
+        cbor(&Stored {
+            keyring: self.keyring.export(),
+            identity: self.me.export(),
+            roster_version,
+            roster_digest,
+            pending_keyring: self.pending_keyring.as_ref().map(|k| k.export()).unwrap_or_default(),
+            pending_version: self.pending_version,
+            handoff: self.handoff,
+        })
     }
 
     #[wasm_bindgen(js_name = accountId)]
@@ -280,7 +327,7 @@ impl Client {
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         let notes: Vec<volery_protocol::payload::NoteEntry> = serde_wasm_bindgen::from_value(notes)?;
         let p = Payload::DeviceNotes { notes };
-        let env = session::seal_slot(self.keyring.account, &self.me, Recipients::clients(), "notes", &session::targets(roster, &[]).map_err(js)?, &p).map_err(js)?;
+        let env = session::seal_slot(self.keyring.account, &self.me, Recipients::clients(), "notes", &self.targets(roster, &[])?, &p).map_err(js)?;
         Ok(env.to_cbor())
     }
 
@@ -314,9 +361,63 @@ impl Client {
         {
             return Err(JsError::new("server offered an older roster"));
         }
+        // The chain must extend the newest roster this browser ever accepted
+        // (persisted, so a reload doesn't reset it). Versions count from 1.
+        account::check_chain_extends(&chain, self.roster_mark).map_err(js)?;
+        self.adopt(r, chain)?;
+        self.roster_view()
+    }
+
+    /// Takes a verified roster (and its chain) that extends the current one.
+    fn adopt(&mut self, r: Roster, chain: Vec<SignedRoster>) -> Result<(), JsError> {
+        self.settle_pending_keyring(&r);
+        if self.keyring.is_old_akk(&r.akk_pk) {
+            // We hold a newer account key than this roster names: it predates
+            // a rotation we know about, so it's a rollback.
+            return Err(JsError::new("server offered a roster from before the last key rotation"));
+        }
+        let head = chain.last().ok_or_else(|| JsError::new("empty roster chain"))?;
+        self.roster_mark = Some((r.version, head.digest()));
+        if self.pending.as_ref().is_some_and(|(p, _)| p.version <= r.version) {
+            // Our proposal was accepted or overtaken: the server's chain decides.
+            self.pending = None;
+        }
         self.roster = Some(r);
         self.chain = chain;
-        self.roster_view()
+        Ok(())
+    }
+
+    /// A rotated keyring from a removal whose outcome we didn't see (the tab
+    /// closed, or the connection dropped while publishing): keep it if the
+    /// roster now names its key, drop it once the roster has moved on without it.
+    fn settle_pending_keyring(&mut self, r: &Roster) {
+        let Some(k) = &self.pending_keyring else { return };
+        if k.akk_pk.as_bytes().as_slice() == r.akk_pk.as_slice() {
+            self.keyring = self.pending_keyring.take().expect("checked");
+            self.handoff = true;
+        } else if r.version >= self.pending_version {
+            // That version went out with a different key: ours was never published.
+            self.pending_keyring = None;
+        }
+    }
+
+    /// Newest roster version this browser has accepted (0: none yet). It's
+    /// part of `export`: the worker saves when it changes.
+    #[wasm_bindgen(js_name = rosterMark)]
+    pub fn roster_mark(&self) -> f64 {
+        self.roster_mark.map_or(0.0, |(v, _)| v as f64)
+    }
+
+    /// The other browsers and the recovery backup still need this browser's
+    /// keyring: send `sealKeyringSlot` and `frameUpdateBackup`, then `handoffDone`.
+    #[wasm_bindgen(js_name = handoffPending)]
+    pub fn handoff_pending(&self) -> bool {
+        self.handoff
+    }
+
+    #[wasm_bindgen(js_name = handoffDone)]
+    pub fn handoff_done(&mut self) {
+        self.handoff = false;
     }
 
     /// Adopts a single pushed roster update.
@@ -328,8 +429,9 @@ impl Client {
             return self.roster_view();
         }
         let r = s.verify_successor(prev_s, prev).map_err(js)?;
-        self.roster = Some(r);
-        self.chain.push(s);
+        let mut chain = self.chain.clone();
+        chain.push(s);
+        self.adopt(r, chain)?;
         self.roster_view()
     }
 
@@ -379,11 +481,13 @@ impl Client {
     #[wasm_bindgen(js_name = commitRoster)]
     pub fn commit_roster(&mut self) -> Result<JsValue, JsError> {
         if let Some((r, s)) = self.pending.take() {
+            self.roster_mark = Some((r.version, s.digest()));
             self.roster = Some(r);
             self.chain.push(s);
         }
         if let Some(k) = self.pending_keyring.take() {
             self.keyring = k;
+            self.handoff = true;
         }
         self.roster_view()
     }
@@ -405,21 +509,46 @@ impl Client {
         })
     }
 
+    /// Removing a browser, step 1: rotates the account keys (ADR 0006) into a
+    /// pending roster and keyring, without sending anything. The worker saves
+    /// (`export` includes the pending keyring, so it survives a closed tab),
+    /// then publishes with `framePendingRoster`, then `commitRoster`; the
+    /// handoff (`handoffPending`) delivers the new keys afterwards.
+    #[wasm_bindgen(js_name = prepareRemoveBrowser)]
+    pub fn prepare_remove_browser(&mut self, endpoint: &str) -> Result<(), JsError> {
+        let eid = id(endpoint)?;
+        if eid == self.me.id {
+            return Err(JsError::new("you can't remove the browser you're using"));
+        }
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        if prev.entry(&eid).map(|e| e.role) != Some(Role::Client) {
+            return Err(JsError::new("that isn't a browser in this account"));
+        }
+        let (r, s, kr) = account::remove_client(&self.me, &self.keyring, prev_s, prev, &eid).map_err(js)?;
+        self.pending_version = r.version;
+        self.pending = Some((r, s));
+        self.pending_keyring = Some(kr);
+        Ok(())
+    }
+
+    /// Publishes the roster prepared by `prepareRemoveBrowser`.
+    #[wasm_bindgen(js_name = framePendingRoster)]
+    pub fn frame_pending_roster(&self, rid: u32) -> Result<Vec<u8>, JsError> {
+        let (_, s) = self.pending.as_ref().ok_or_else(|| JsError::new("nothing to publish"))?;
+        Ok(frame(rid, Request::PublishRoster { roster: s.clone() }))
+    }
+
     #[wasm_bindgen(js_name = frameRevoke)]
     pub fn frame_revoke(&mut self, rid: u32, endpoint: &str) -> Result<Vec<u8>, JsError> {
         let eid = id(endpoint)?;
         if eid == self.me.id {
             return Err(JsError::new("you can't remove the browser you're using"));
         }
-        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?, self.chain.last().ok_or_else(|| JsError::new("no roster"))?);
+        let prev = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         if prev.entry(&eid).map(|e| e.role) == Some(Role::Client) {
-            // Removing a browser rotates the account keys (ADR 0006): it keeps
-            // nothing that can read new history. Then call `frameUpdateBackup`
-            // and send `sealKeyringSlot` so the other browsers get the new keys.
-            let (r, s, kr) = account::remove_client(&self.me, &self.keyring, prev_s, prev, &eid).map_err(js)?;
-            self.pending = Some((r, s.clone()));
-            self.pending_keyring = Some(kr);
-            return Ok(frame(rid, Request::PublishRoster { roster: s }));
+            // Browsers rotate the account keys: see `prepareRemoveBrowser`.
+            self.prepare_remove_browser(endpoint)?;
+            return self.frame_pending_roster(rid);
         }
         self.propose(rid, |r| {
             if let Some(e) = r.entries.iter_mut().find(|e| e.id == eid) {
@@ -509,7 +638,7 @@ impl Client {
         let sid = volery_core::new_id().map_err(js)?;
         let mut s = Session::create(self.keyring.account, sid, Recipients::endpoint_and_clients(dev)).map_err(js)?;
         let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task, workspace, start };
-        let env = s.seal_open(&self.me, &p, &session::targets(roster, &[dev]).map_err(js)?).map_err(js)?;
+        let env = s.seal_open(&self.me, &p, &self.targets(roster, &[dev])?).map_err(js)?;
         self.sessions.insert(sid, s);
         #[derive(Serialize)]
         struct R {
@@ -541,7 +670,7 @@ impl Client {
         let dev = id(device)?;
         let p = Payload::PolicyUpdate { policy: serde_wasm_bindgen::from_value(policy)? };
         let name = format!("policy:{}", hex(&dev));
-        let env = session::seal_slot(self.keyring.account, &self.me, Recipients::endpoint_and_clients(dev), &name, &session::targets(roster, &[dev]).map_err(js)?, &p).map_err(js)?;
+        let env = session::seal_slot(self.keyring.account, &self.me, Recipients::endpoint_and_clients(dev), &name, &self.targets(roster, &[dev])?, &p).map_err(js)?;
         Ok(env.to_cbor())
     }
 
@@ -557,10 +686,12 @@ impl Client {
         Ok(env.to_cbor())
     }
 
-    /// After a key rotation: the re-sealed backup for the recovery kit.
+    /// After a key rotation: the re-sealed backup for the recovery kit (sealed
+    /// to the kit's KEM key, so no browser can read it back).
     #[wasm_bindgen(js_name = frameUpdateBackup)]
     pub fn frame_update_backup(&self, rid: u32) -> Result<Vec<u8>, JsError> {
-        Ok(frame(rid, Request::UpdateBackup { backup_id: self.keyring.backup_id.clone(), backup: account::seal_backup(&self.keyring).map_err(js)? }))
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        Ok(frame(rid, Request::UpdateBackup { backup_id: self.keyring.backup_id.clone(), backup: account::seal_backup(&self.keyring, roster).map_err(js)? }))
     }
 
     /// After a key rotation: the new keyring for the other (remaining) browsers,
@@ -573,6 +704,16 @@ impl Client {
         let to = Recipients { endpoints: others.clone(), clients: false };
         let env = session::seal_slot(self.keyring.account, &self.me, to, "keyring", &session::endpoint_targets(roster, &others).map_err(js)?, &p).map_err(js)?;
         Ok(env.to_cbor())
+    }
+
+    /// Wrap targets for the account's browsers plus `endpoints`. Refuses a
+    /// roster whose account key is one we already rotated away from: the
+    /// removed browser still holds it.
+    fn targets(&self, roster: &Roster, endpoints: &[Id]) -> Result<Vec<session::WrapTarget>, JsError> {
+        if self.keyring.is_old_akk(&roster.akk_pk) {
+            return Err(JsError::new("the list of browsers and devices is out of date; reconnect and try again"));
+        }
+        session::targets(roster, endpoints).map_err(js)
     }
 
     /// Prepares to page a session's history: learns its keys from the `Open`
@@ -776,7 +917,11 @@ impl LinkRequest {
             join_codes: HashMap::new(),
             pending: None,
             pending_keyring: None,
+            pending_version: 0,
             recovery: None,
+            recovery_kem: None,
+            roster_mark: None,
+            handoff: false,
             genesis: None,
             recovery_kit: None,
         })
@@ -793,9 +938,9 @@ pub fn frame_fetch_backup(rid: u32, kit: &str) -> Result<Vec<u8>, JsError> {
 /// Then: `frameGetRosterFor` → `applyChain` → `frameAddSelf` → `commitRoster`.
 #[wasm_bindgen(js_name = recoverClient)]
 pub fn recover_client(kit: &str, backup: &[u8]) -> Result<Client, JsError> {
-    let (keyring, rec_id, rec_key) = account::open_backup(kit, backup).map_err(js)?;
+    let rec = account::open_backup(kit, backup).map_err(js)?;
     Ok(Client {
-        keyring,
+        keyring: rec.keyring,
         me: Identity::generate().map_err(js)?,
         chain: vec![],
         roster: None,
@@ -803,7 +948,11 @@ pub fn recover_client(kit: &str, backup: &[u8]) -> Result<Client, JsError> {
         join_codes: HashMap::new(),
         pending: None,
         pending_keyring: None,
-        recovery: Some((rec_id, rec_key)),
+        pending_version: 0,
+        recovery: Some((rec.id, rec.sig)),
+        recovery_kem: Some(rec.kem_pk),
+        roster_mark: None,
+        handoff: false,
         genesis: None,
         recovery_kit: None,
     })
@@ -820,9 +969,24 @@ impl Client {
     #[wasm_bindgen(js_name = frameAddSelf)]
     pub fn frame_add_self(&mut self, rid: u32, name: &str) -> Result<Vec<u8>, JsError> {
         let entry = account::entry_for(&self.keyring, Role::Client, self.me.id, self.me.sig_pk(), self.me.kem_pk_bytes(), name).map_err(js)?;
+        // An account from before recovery KEM keys gets one now (only the
+        // recovery key may set it), so the backup can be re-sealed to the kit.
+        let kem = self.recovery_kem.take();
+        let upgrade = self.roster.as_ref().is_some_and(|r| r.recovery_kem_key().is_none()) && kem.is_some();
         // Signed by the recovery key from the kit; afterwards this browser is an admin.
-        self.propose(rid, |r| r.entries.push(entry))?;
+        self.propose(rid, |r| {
+            r.entries.push(entry);
+            if let Some(k) = &kem {
+                account::set_recovery_kem(r, k);
+            }
+        })?;
         self.recovery = None;
+        if upgrade {
+            // Re-seal the backup under the kit's KEM key once connected (and
+            // hand the keyring, now without the legacy backup key, to the others).
+            self.keyring.backup_key = None;
+            self.handoff = true;
+        }
         let Some((_, s)) = &self.pending else { return Err(JsError::new("no roster")) };
         Ok(frame(rid, Request::PublishRosterFor { account: self.keyring.account, roster: s.clone() }))
     }
