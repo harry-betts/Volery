@@ -5,10 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="dark light" />
     <title>Volery</title>
-    <script>
-      // Apply the saved theme before first paint (no flash).
-      document.documentElement.dataset.theme = localStorage.getItem("volery-theme") ?? "dark";
-    </script>
+    <!-- Applies the saved theme before first paint; a file so the CSP needs no inline scripts. -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>

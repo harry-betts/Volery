@@ -4,3 +4,6 @@ node_modules
 /dist
 ui/src/core/pkg
 ui/tsconfig.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm

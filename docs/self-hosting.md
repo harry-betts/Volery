@@ -2,30 +2,75 @@
 
 You run one small server. Every device runs `voleryd`, which dials out to it, so devices need no open ports. The server only ever stores ciphertext and signed public keys.
 
+There are two ways to run the server: **Docker** (server, web app and device downloads in one image, with Caddy for HTTPS) or **from a build** (`scripts/build-release.sh`, run with systemd). Either way, the browser must reach the server over **HTTPS** (see [TLS](#3-tls)).
+
 ## 1. Build
+
+### With Docker (simplest)
+
+```bash
+# 1. Point your domain's DNS at this machine (ports 80 and 443 open).
+# 2. Start the server and Caddy (automatic HTTPS):
+VOLERY_DOMAIN=volery.example.com docker compose -f deploy/docker-compose.yml up -d
+# 3. Open https://volery.example.com and create your account right away.
+```
+
+Put `VOLERY_DOMAIN=…` in `deploy/.env` so later `docker compose` commands don't need it. Only the first account may sign up (`VOLERY_SIGNUP=first`), so create yours before sharing the address. To build just the image: `docker build -f deploy/Dockerfile -t volery .`.
+
+The image serves `voleryd` for Linux devices of the server's own CPU architecture. It's a static (musl) build, so it runs on any Linux distribution, old or new, and comes with `SHA256SUMS` for the installer to check. For devices of another platform, see [Devices on other platforms](#devices-on-other-platforms).
+
+### From source
 
 ```bash
 scripts/build-release.sh
 ```
 
-That produces `dist/` with the server binary, the web app, `install.sh` and a `voleryd` binary for the build machine's platform. For other device platforms, set `TARGETS` (for example `TARGETS="aarch64-unknown-linux-gnu"` for Raspberry Pi) and install the matching Rust targets and linkers.
+That produces `dist/` with the server binary, the web app, `install.sh`, a `voleryd` binary for the build machine's platform and `SHA256SUMS`.
 
 Requirements: Rust ≥ 1.90 with `wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.130 (must match the crate), Node ≥ 22, cmake and a C compiler (for the TLS library).
 
-Alternatively, build the Docker image: `docker build -f deploy/Dockerfile -t volery .` (x86_64 devices only, as written).
+**Linux devices and glibc.** A normal Rust build needs at least the C library (glibc) version of the machine that built it. Built on a rolling distribution (Arch, CachyOS, Fedora), `voleryd` won't start on Debian 12, Ubuntu 22.04 or older (`GLIBC_2.xx not found`). The build script prints which glibc its Linux binaries need. To build ones that run everywhere:
+
+- install [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) (`cargo install cargo-zigbuild`, plus zig): the script then builds `voleryd` against glibc 2.28 (Debian 10, Ubuntu 18.10, RHEL 8 and newer) automatically, or
+- use the Docker image's static musl build (copy `/srv/downloads` out of the image: `docker create --name v volery && docker cp v:/srv/downloads ./downloads && docker rm v`).
+
+The installer also checks that the downloaded `voleryd` runs before it replaces anything, and says so if it doesn't.
+
+### Devices on other platforms
+
+Set `TARGETS` when building, for example:
+
+| Devices | `TARGETS` | Needs |
+|---|---|---|
+| Linux x86_64 and Raspberry Pi / arm64 | `x86_64-unknown-linux-gnu.2.28 aarch64-unknown-linux-gnu.2.28` | cargo-zigbuild |
+| Linux, static | `x86_64-unknown-linux-musl` | `rustup target add …` and musl-gcc (`musl-tools`) |
+| macOS | `aarch64-apple-darwin x86_64-apple-darwin` | building on a Mac |
+
+macOS binaries can only be built on a Mac: build there and copy `dist/downloads/voleryd-darwin-*` into the server's downloads directory, then rebuild `SHA256SUMS` there (`sha256sum voleryd-* install.sh > SHA256SUMS`, or `shasum -a 256` on a Mac). With Docker, mount such a directory over the image's: `-v ./downloads:/srv/downloads:ro` (or a `volumes:` entry in the compose file). A device whose platform the server lacks gets a plain message saying so from the installer.
 
 ## 2. Run
 
+Without Docker, use the systemd unit in `deploy/volery-server.service`. It runs the server as a throwaway user with its database in `/var/lib/volery` (systemd creates the directory), listening on `127.0.0.1:7878` for a TLS proxy in front:
+
 ```bash
-VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/downloads VOLERY_DB=/var/lib/volery/volery.db dist/volery-server
+sudo mkdir -p /opt/volery && sudo cp -r dist/volery-server dist/ui dist/downloads /opt/volery/
+sudo cp deploy/volery-server.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now volery-server
+journalctl -u volery-server -f
+```
+
+Settings go in `/etc/volery/server.env` (one `VAR=value` per line), then `sudo systemctl restart volery-server`. To try it in the foreground instead:
+
+```bash
+mkdir -p /tmp/volery && VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/downloads VOLERY_DB=/tmp/volery/volery.db dist/volery-server
 ```
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `VOLERY_LISTEN` | `127.0.0.1:7878` | Listen address. Keep it on localhost behind a TLS proxy. |
-| `VOLERY_DB` | `volery.db` | SQLite database (back it up; it's all ciphertext). |
+| `VOLERY_DB` | `volery.db` | SQLite database (back it up; it's all ciphertext). Its directory must exist. |
 | `VOLERY_UI_DIR` | — | Built web app to serve. |
-| `VOLERY_DOWNLOADS_DIR` | — | Serves `install.sh` and `voleryd-<os>-<arch>` at `/download/`. |
+| `VOLERY_DOWNLOADS_DIR` | — | Serves `install.sh`, `SHA256SUMS` and `voleryd-<os>-<arch>` at `/download/`. |
 | `VOLERY_SIGNUP` | `first` | `first`: only the first account can sign up. `open`: anyone. `token:<secret>`: needs the code. |
 | `VOLERY_NAME` | `Volery` | Name shown on the sign-in screen. |
 | `VOLERY_QUOTA_MB` | `0` | Stored megabytes per account; `0` means unlimited. Live streaming doesn't count. |
@@ -36,11 +81,17 @@ VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/downloads VOLERY_DB=/var/lib/vol
 
 ## 3. TLS
 
-Browsers need HTTPS for the web app's crypto and service features, and devices verify the server's certificate. Use `deploy/Caddyfile` (automatic certificates) or any reverse proxy that forwards WebSocket upgrades on `/v1/ws`. The Caddyfile also sets a strict Content-Security-Policy.
+The web app needs **HTTPS**: browsers only offer the WebCrypto API it uses to protect your keys (and service workers, for notifications) on secure pages. Over plain `http://` to anything but `localhost`, the app can't create or unlock an account. Devices verify the server's certificate too.
 
-A private network works too: run the server on a Tailscale/Headscale address and use `http://` there. Devices then connect with plain `ws://`; everything inside is still end-to-end encrypted, but you lose transport-level protection of metadata.
+- **A public domain**: use `deploy/Caddyfile` (automatic certificates; the compose file sets it up) or any reverse proxy that forwards WebSocket upgrades on `/v1/ws`. The Caddyfile also sets a strict Content-Security-Policy.
+- **A private network (Tailscale)**: keep the server on `127.0.0.1:7878` and let Tailscale serve it with a certificate for the machine's MagicDNS name (turn on HTTPS certificates in the Tailscale admin console first):
 
-`docker compose -f deploy/docker-compose.yml up -d` runs the server plus Caddy.
+  ```bash
+  sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
+  ```
+
+  Then open `https://<machine>.<tailnet>.ts.net` from any device on your tailnet, and add devices from there (the install command uses that address). Nothing is exposed to the internet.
+- **Headscale or another private network without certificates**: run Caddy with `tls internal` (its own certificate authority) and trust Caddy's root certificate on your browsers' machines and devices.
 
 ## 4. First use
 
@@ -48,26 +99,50 @@ A private network works too: run the server on a Tailscale/Headscale address and
 2. Fleet → Add device. Run the command it shows on the machine. Compare the safety code in the terminal with the browser and approve.
 3. Pick an always-on device and make it the orchestrator host (device settings) to use multi-device tasks.
 
+The installer sets up a user service (systemd on Linux, launchd on macOS) that starts at boot. Useful options, set before `sh` in the install command: `VOLERY_PREFIX` (where the binary goes, default `~/.local/bin`), `VOLERY_HOME` (where the device keeps its keys, default `~/.config/volery`; the service uses the same directory), `VOLERY_NO_SERVICE=1` (no service; run `voleryd run` yourself).
+
+To keep agents away from your own files, install voleryd for a dedicated user (see [security.md](security.md)):
+
+```bash
+sudo useradd --create-home volery-agent
+sudo loginctl enable-linger volery-agent
+sudo -iu volery-agent sh -c 'curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- <join-code>'
+```
+
+If the installer can't reach that user's systemd session (common under `sudo -u` or `su`), it still finishes joining and prints the two commands that start the service.
+
 ## Agents on devices
 
-`voleryd` finds agents on the device's `PATH` (Claude Code via its ACP adapter, Codex, Hermes, OpenCode, Goose, Gemini CLI, OpenClaw). Each agent uses the login already configured on that device. See [agents.md](agents.md) to add others.
+`voleryd` finds agents on the device's `PATH` (Claude Code via its ACP adapter, Codex, Hermes, OpenCode, Goose, Gemini CLI, OpenClaw). Each agent uses the login already configured on that device, or you sign it in from the web app. See [agents.md](agents.md) to add others.
 
 ## Upgrading
 
-Replace the binaries and restart. Devices: re-run the install command's download part, or replace `~/.local/bin/voleryd` and `systemctl --user restart voleryd`.
+**Server (Docker)**: `git pull`, then `docker compose -f deploy/docker-compose.yml up -d --build`. **Server (systemd)**: rebuild, copy `dist/` to `/opt/volery/` again, `sudo systemctl restart volery-server`.
+
+**Devices**: run the installer again with `--upgrade` instead of the join code. It downloads the new `voleryd` from your server, checks it, and restarts the service; the device keeps its keys and account (running agents keep going):
+
+```bash
+curl -fsSL https://YOUR-SERVER/download/install.sh | VOLERY_SERVER=https://YOUR-SERVER sh -s -- --upgrade
+```
+
+Pasting the original install command again does the same on a device that's already joined. With signed releases (`VOLERY_RELEASE_PUBKEY` and a signed `SHA256SUMS.sig` in the downloads), `voleryd update` also works and checks the signature. The Docker image's checksums aren't signed (the release key stays offline): to use `voleryd update` with Docker, sign `SHA256SUMS` with `volery-release` and mount that downloads directory over `/srv/downloads`.
 
 ## Backups
 
-Back up `VOLERY_DB` with `VOLERY_DB=… volery-server backup /backups/volery-$(date +%F).db`: it makes a consistent copy while the server runs. `/healthz` answers `ok` while the database does (for load balancers and uptime checks). It's useless without your keys: everything sensitive in it is encrypted on your devices.
+Back up `VOLERY_DB` with `VOLERY_DB=… volery-server backup /backups/volery-$(date +%F).db`: it makes a consistent copy while the server runs (with the systemd unit, as root: `sudo VOLERY_DB=/var/lib/volery/volery.db /opt/volery/volery-server backup …`; with Docker: `docker compose -f deploy/docker-compose.yml exec volery volery-server backup /data/backup.db`, then copy it out of the volume). `/healthz` answers `ok` while the database does (for load balancers and uptime checks). It's useless without your keys: everything sensitive in it is encrypted on your devices.
 
 ## A cloud device (always-on agents in a container)
 
-`deploy/Dockerfile.device` packages `voleryd` with git, the GitHub CLI and Node (for the npx-based agent adapters) as a device that's always on: handy as a task host for the orchestrator, or to give agents a clean, disposable machine. This is the image the hosted service runs per customer.
+`deploy/Dockerfile.device` packages `voleryd` as a device that's always on: handy as a task host for the orchestrator, or to give agents a clean, disposable machine. It includes git, the GitHub CLI, Node, Python, ripgrep and the mainstream agents (Claude Code, Codex, Gemini CLI, OpenCode) with their ACP adapters. This is the image the hosted service runs per customer.
 
 ```bash
 docker build -f deploy/Dockerfile.device -t volery-device .
-docker run -d --init --name volery-device -e VOLERY_JOIN_CODE='v1.…' -v volery-device:/home/volery volery-device
+docker run -d --restart unless-stopped --name volery-device -e VOLERY_JOIN_CODE='v1.…' -v volery-device:/home/volery volery-device
 docker logs -f volery-device   # compare the safety code, then approve in the browser
 ```
 
-The join code is only needed on first start; the device's keys, workspaces and agent logins live in the volume. Sign agents in inside the container once (e.g. `docker exec -it volery-device claude` for Claude Code), or use the built-in orchestrator with your own key.
+The join code is only needed on first start; the device's keys, workspaces and agent logins live in the volume. Sign agents in from the web app (device settings), or inside the container (e.g. `docker exec -it volery-device claude`), or use the built-in orchestrator with your own key.
+
+More agents install into the volume, so they survive image upgrades: `docker exec -it volery-device npm install -g <package>` (npm installs go to `~/.npm-global`, which comes first on `PATH`), or an agent's own installer into `~/.local/bin`. Then `docker restart volery-device` so it finds them. To choose the agents baked into the image: `docker build --build-arg AGENT_PACKAGES="@anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp@0.117.1" …` (an empty value installs none).
+
+To upgrade the device, rebuild the image and recreate the container with the same volume (`docker rm -f volery-device`, then the `docker run` above without `VOLERY_JOIN_CODE`).

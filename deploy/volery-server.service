@@ -1,0 +1,51 @@
+# systemd unit for running volery-server without Docker.
+#
+#   sudo mkdir -p /opt/volery && sudo cp -r dist/volery-server dist/ui dist/downloads /opt/volery/
+#   sudo cp deploy/volery-server.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now volery-server
+#
+# Settings (VOLERY_SIGNUP, VOLERY_RELEASE_PUBKEY, …; see docs/self-hosting.md)
+# go in /etc/volery/server.env, one VAR=value per line. The database lives in
+# /var/lib/volery (created by systemd, owned by a throwaway service user).
+# Put TLS in front: deploy/Caddyfile, or `tailscale serve` on a tailnet.
+
+[Unit]
+Description=Volery server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/volery/volery-server
+Environment=VOLERY_LISTEN=127.0.0.1:7878
+Environment=VOLERY_DB=/var/lib/volery/volery.db
+Environment=VOLERY_UI_DIR=/opt/volery/ui
+Environment=VOLERY_DOWNLOADS_DIR=/opt/volery/downloads
+EnvironmentFile=-/etc/volery/server.env
+Restart=on-failure
+RestartSec=5
+
+DynamicUser=yes
+StateDirectory=volery
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

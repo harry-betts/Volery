@@ -1,7 +1,13 @@
 # Volery server image: server binary + web app + device downloads.
 #   docker build -f deploy/Dockerfile -t volery .
-#   docker run -p 7878:7878 -v volery-data:/data volery
-# Put TLS in front (see deploy/Caddyfile).
+#   docker run -d --restart unless-stopped -p 127.0.0.1:7878:7878 -v volery-data:/data volery
+# Put TLS in front (see deploy/Caddyfile and deploy/docker-compose.yml).
+#
+# The image serves voleryd for Linux devices of its own CPU architecture
+# (build it with `docker buildx build --platform linux/arm64 …` for an arm64
+# server). That voleryd is statically linked (musl), so it runs on any Linux
+# distribution, old or new. For devices of other platforms see
+# docs/self-hosting.md, "Devices on other platforms".
 
 FROM rust:1-bookworm AS rust
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
@@ -9,9 +15,26 @@ RUN rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli -
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release -p volery-server -p voleryd \
- && cargo build --release -p volery-core-wasm --target wasm32-unknown-unknown \
+RUN cargo build --release --locked -p volery-server \
+ && cargo build --release --locked -p volery-core-wasm --target wasm32-unknown-unknown \
  && wasm-bindgen --target web --out-dir /out/pkg target/wasm32-unknown-unknown/release/volery_core_wasm.wasm
+
+# voleryd for devices: a static musl build, named the way install.sh asks for
+# it (voleryd-linux-x86_64 / voleryd-linux-aarch64), with its checksums.
+FROM rust:1-alpine AS device
+RUN apk add --no-cache musl-dev cmake clang perl make linux-headers
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+COPY deploy/install.sh /out/install.sh
+RUN cargo build --release --locked -p voleryd \
+ && case "$(uname -m)" in \
+      x86_64|amd64) arch=x86_64 ;; \
+      aarch64|arm64) arch=aarch64 ;; \
+      *) echo "unsupported build architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac \
+ && cp target/release/voleryd "/out/voleryd-linux-$arch" \
+ && cd /out && sha256sum voleryd-* install.sh > SHA256SUMS
 
 FROM node:22-bookworm AS ui
 WORKDIR /src/ui
@@ -26,8 +49,7 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /data volery && mkdir -p /data /srv/downloads && chown volery /data
 COPY --from=rust /src/target/release/volery-server /usr/local/bin/
-COPY --from=rust /src/target/release/voleryd /srv/downloads/voleryd-linux-x86_64
-COPY deploy/install.sh /srv/downloads/install.sh
+COPY --from=device /out/ /srv/downloads/
 COPY --from=ui /src/ui/dist /srv/ui
 ENV VOLERY_LISTEN=0.0.0.0:7878 VOLERY_DB=/data/volery.db VOLERY_UI_DIR=/srv/ui VOLERY_DOWNLOADS_DIR=/srv/downloads
 USER volery
