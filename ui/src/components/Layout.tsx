@@ -1,6 +1,6 @@
 import clsx from "clsx";
 import { Bird, FolderGit2, Inbox, LayoutGrid, ListTodo, Menu, Moon, Plus, Search, Settings, Sun, WifiOff, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { isUnread, liveDevices, pendingApprovals, useStore } from "../lib/store";
 import { useTheme } from "../lib/theme";
@@ -58,6 +58,9 @@ export function Layout() {
   const working = new Set(workingKey.split(","));
   const tasks = useStore((s) => Object.values(s.sessions).filter((x) => x.task).length);
   const [adding, setAdding] = useState(false);
+  // Approving a new device is a roster change only an admin browser can sign.
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const openAdd = useCallback(() => setAdding(true), []);
   // Narrow screens: the sidebar is a drawer behind the menu button.
   const [drawer, setDrawer] = useState(false);
   const location = useLocation();
@@ -140,14 +143,16 @@ export function Layout() {
 
         <div className="mt-3 flex items-center px-5 pb-1.5">
           <span className="flex-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Devices</span>
-          <button
-            onClick={() => setAdding(true)}
-            className="grid size-6 place-items-center rounded-md text-muted hover:bg-surface-2 hover:text-fg"
-            aria-label="Add device"
-            title="Add device"
-          >
-            <Plus className="size-4" />
-          </button>
+          {admin && (
+            <button
+              onClick={() => setAdding(true)}
+              className="grid size-6 place-items-center rounded-md text-muted hover:bg-surface-2 hover:text-fg"
+              aria-label="Add device"
+              title="Add device"
+            >
+              <Plus className="size-4" />
+            </button>
+          )}
         </div>
         <nav className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3">
           {devices.length === 0 && <p className="px-2.5 py-1 text-[13px] text-muted">No devices yet.</p>}
@@ -199,8 +204,8 @@ export function Layout() {
           <Outlet />
         </main>
       </div>
-      {adding && <AddDevice onClose={() => setAdding(false)} />}
-      <CommandPalette onAddDevice={() => setAdding(true)} onToggleTheme={toggleTheme} />
+      {adding && admin && <AddDevice onClose={() => setAdding(false)} />}
+      <CommandPalette onAddDevice={admin ? openAdd : undefined} onToggleTheme={toggleTheme} />
     </div>
   );
 }

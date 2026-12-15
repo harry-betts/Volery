@@ -3,12 +3,15 @@
 // link it prints, sign in, and paste the code back. The credentials stay on
 // the device, with the agent's CLI.
 
-import { CheckCircle2, ClipboardPaste, ExternalLink } from "lucide-react";
-import { useMemo, useState } from "react";
+import { CheckCircle2, ClipboardPaste, ExternalLink, RotateCcw } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { core } from "../core";
 import { toast, useStore } from "../lib/store";
 import { TerminalView } from "./TerminalView";
-import { Button, Modal, inputClass } from "./ui";
+import { Button, Modal, Spinner, inputClass } from "./ui";
+
+/** How long to wait for the device to report the agent signed in after the sign-in ends. */
+const CHECK_WAIT_MS = 10_000;
 
 const URL_RE = /https:\/\/[^\s"'<>\x1b]+/g;
 // Terminal escapes (colours, cursor moves, OSC 8 hyperlinks) between the words.
@@ -49,8 +52,35 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
   const [text, setText] = useState("");
   const [sid, setSid] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
+  const [endError, setEndError] = useState<string | null>(null);
   const [code, setCode] = useState("");
+  // Each attempt runs a fresh sign-in terminal.
+  const [attempt, setAttempt] = useState(0);
+  // After the sign-in ends: waiting for the device's word, or it still isn't signed in.
+  const [check, setCheck] = useState<{ state: "checking" | "failed"; error?: string; n: number }>({ state: "checking", n: 0 });
   const signedIn = info?.signed_in === true;
+
+  // The device checks on its own when a sign-in ends (and on "Check again"); its
+  // answer comes as updated device info. No answer in a while: it didn't work.
+  useEffect(() => {
+    if (!ended || endError || check.state !== "checking") return;
+    const t = window.setTimeout(() => setCheck((c) => (c.state === "checking" ? { ...c, state: "failed" } : c)), CHECK_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [ended, endError, check.state, check.n]);
+
+  const checkAgain = () => {
+    setCheck((c) => ({ state: "checking", n: c.n + 1 }));
+    core.rpc(device, "agents.refresh").catch((e) => setCheck((c) => ({ ...c, state: "failed", error: e instanceof Error ? e.message : String(e) })));
+  };
+  const restart = () => {
+    setAttempt((n) => n + 1);
+    setSid(null);
+    setEnded(false);
+    setEndError(null);
+    setText("");
+    setCode("");
+    setCheck((c) => ({ state: "checking", n: c.n + 1 }));
+  };
 
   // Links may arrive split across chunks: look at everything so far.
   const links = useMemo(() => signInLinks(text), [text]);
@@ -128,23 +158,45 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
           </form>
           <div className="flex h-72 overflow-hidden rounded-lg border border-border">
             <TerminalView
+              key={attempt}
               device={device}
               cwd=""
               login={agent}
               onOutput={(t) => setText((x) => (x + t).slice(-20000))}
-              onSession={(s, e) => {
+              onSession={(s, e, err) => {
                 setSid(s);
                 setEnded(e);
+                setEndError(err);
               }}
             />
           </div>
           <p className="text-[12.5px] leading-relaxed text-muted">
-            This runs {info?.name}'s own sign-in on {deviceName}; the credentials stay there, with the agent. You can also type in the terminal directly.
-            {ended && " Checking whether it worked…"}
+            This runs {info?.name}'s own sign-in on {deviceName}; the credentials stay there, with the agent. You can also type in the terminal directly (Esc or Tab moves out of
+            it).
           </p>
           {ended && (
-            <div>
-              <Button onClick={() => void core.rpc(device, "agents.refresh").catch(() => {})}>Check again</Button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface-2 px-3.5 py-2.5 text-[13.5px]" role="status">
+              {endError ? (
+                <span className="min-w-0 flex-1 text-danger">The sign-in couldn't run: {endError.replace(/\.$/, "")}.</span>
+              ) : check.state === "checking" ? (
+                <span className="flex min-w-0 flex-1 items-center gap-2 text-fg-soft">
+                  <Spinner className="text-muted" /> Checking whether {info?.name ?? agent} is signed in…
+                </span>
+              ) : (
+                <span className="min-w-0 flex-1 text-fg-soft">
+                  {check.error ? `Couldn't check: ${check.error}` : `${info?.name ?? agent} still isn't signed in on ${deviceName}.`}
+                </span>
+              )}
+              {!endError && check.state === "failed" && (
+                <Button size="sm" variant="ghost" onClick={checkAgain}>
+                  Check again
+                </Button>
+              )}
+              {!(endError && /admin/i.test(endError)) && (check.state === "failed" || endError) && (
+                <Button size="sm" onClick={restart}>
+                  <RotateCcw className="size-4" /> Start sign-in again
+                </Button>
+              )}
             </div>
           )}
         </div>

@@ -1,7 +1,7 @@
 import clsx from "clsx";
 import { Sparkles, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Composer } from "../components/Chat";
 import { NumberInput } from "../components/NumberInput";
 import { Badge, Button, Empty, Field, Modal, PageHeader, StatusDot, inputClass } from "../components/ui";
@@ -108,7 +108,14 @@ function ChooseHost() {
   );
 }
 
+/** What a new task can start from (from an ended task: its devices, host and last message). */
+export type NewTaskSeed = { text?: string; devices?: string[]; host?: string };
+
 export function NewTask() {
+  const location = useLocation();
+  // Read once, then dropped from the history entry (Back or a reload mustn't refill a sent message).
+  const [seed] = useState(() => (location.state as NewTaskSeed | null) ?? {});
+  const [fill] = useState(() => (seed.text ? { text: seed.text, n: 0 } : null));
   const devices = useStore(liveDevices);
   // Devices that may host tasks; default to an online one that's least busy.
   const hosts = useStore((s) =>
@@ -117,16 +124,20 @@ export function NewTask() {
       .map((e) => ({ id: e.id, name: e.name, online: s.online.has(e.id), busy: Object.values(s.deviceLive[e.id] ?? {}).length }))
       .sort((a, b) => Number(b.online) - Number(a.online) || a.busy - b.busy),
   );
-  const [hostId, setHostId] = useState("");
+  const [hostId, setHostId] = useState(seed.host ?? "");
   const host = hosts.find((h) => h.id === hostId) ?? hosts[0];
   const hostInfo = useStore((s) => (host ? s.info[host.id] : undefined));
   const info = useStore((s) => s.info);
   const notes = useStore((s) => s.notes);
-  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(seed.devices ?? []));
   const [agent, setAgent] = useState("");
   const [maxSessions, setMaxSessions] = useState(6);
   const [maxMinutes, setMaxMinutes] = useState(60);
   const navigate = useNavigate();
+  useEffect(() => {
+    if (location.state) navigate(location.pathname, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const candidates = devices.filter((d) => d.id !== host?.id);
   const hostAgents = hostInfo?.agents ?? [];
@@ -134,6 +145,8 @@ export function NewTask() {
   const chosenAgent = (hostAgents.some((a) => a.id === agent) ? agent : "") || hostAgents.find((a) => a.id === "volery-orchestrator")?.id || hostAgents[0]?.id || "";
 
   if (!host) return <ChooseHost />;
+  // Ticked devices that can still be used (one carried over from an earlier task may be gone).
+  const using = [...picked].filter((id) => candidates.some((d) => d.id === id));
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -207,25 +220,24 @@ export function NewTask() {
         </Field>
       </div>
       <Composer
-        disabled={![...picked].some((id) => id !== host.id) || !chosenAgent}
+        fill={fill}
+        disabled={using.length === 0 || !chosenAgent}
         placeholder={
           !chosenAgent
             ? `${host.name} hasn't reported its agents yet${host.online ? "" : " (it's offline)"}`
-            : picked.size === 0
+            : using.length === 0
               ? "Pick at least one device first"
               : "Describe the task…"
         }
         onSend={async (text) => {
           const task: TaskSpec = {
             task_id: crypto.randomUUID(),
-            devices: [...picked]
-              .filter((id) => id !== host.id)
-              .map((id) => ({
-                id,
-                name: devices.find((d) => d.id === id)?.name ?? id,
-                notes: notes[id] ?? "",
-                agents: (info[id]?.agents ?? []).map((a) => a.id),
-              })),
+            devices: using.map((id) => ({
+              id,
+              name: devices.find((d) => d.id === id)?.name ?? id,
+              notes: notes[id] ?? "",
+              agents: (info[id]?.agents ?? []).map((a) => a.id),
+            })),
             max_sessions: maxSessions,
             max_minutes: maxMinutes,
             grant: null, // signed by the core when the task is sent

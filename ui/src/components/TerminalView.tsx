@@ -22,6 +22,8 @@ function fromB64(s: string) {
   return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 }
 
+const capitalise = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
 const key = (device: string, cwd: string) => `volery-term:${device}:${cwd}`;
 
 // Colours readable on each theme's surface (xterm's defaults assume a dark
@@ -122,11 +124,14 @@ export function TerminalView({
   cwd: string;
   login?: string;
   onOutput?: (text: string) => void;
-  onSession?: (sid: string, ended: boolean) => void;
+  /** The session, whether it ended, and why if the device refused or failed it. */
+  onSession?: (sid: string, ended: boolean, error: string | null) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [sid, setSid] = useState<string | null>(() => (login ? null : localStorage.getItem(key(device, cwd))));
   const [ended, setEnded] = useState(false);
+  // Why the device ended it, when it says (e.g. only admin browsers may open one).
+  const [endError, setEndError] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const output = useRef(onOutput);
@@ -140,9 +145,9 @@ export function TerminalView({
   }, [gone]);
 
   useEffect(() => {
-    if (sid) onSession?.(sid, ended);
+    if (sid) onSession?.(sid, ended, endError);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sid, ended]);
+  }, [sid, ended, endError]);
 
   // Start a shell or sign-in (reattaching to a remembered shell is the effect below).
   useEffect(() => {
@@ -160,6 +165,7 @@ export function TerminalView({
         if (cancelled) return;
         setSid(session);
         setEnded(false);
+        setEndError(null);
       },
       (e) => {
         if (cancelled) return;
@@ -196,6 +202,11 @@ export function TerminalView({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
+    if (login) {
+      // A sign-in sits in a dialog: Tab and Escape leave the terminal (the CLI
+      // doesn't need them), so the rest of the dialog stays reachable by keyboard.
+      term.attachCustomKeyEventHandler((e) => !(e.key === "Tab" || e.key === "Escape"));
+    }
     fit.fit();
     // Follow light/dark changes.
     const mo = new MutationObserver(() => (term.options.theme = themeNow()));
@@ -251,11 +262,14 @@ export function TerminalView({
             term.write(bytes);
             output.current?.(dec.decode(bytes, { stream: true }));
           }
+      } else if (p.type === "error") {
+        setEndError(p.message);
       } else if (p.type === "session_end") {
         setEnded(true);
       }
     });
-    term.focus();
+    // A sign-in starts at its link and code field instead (see above).
+    if (!login) term.focus();
     return () => {
       disposed = true;
       off();
@@ -282,7 +296,7 @@ export function TerminalView({
       )}
       {ended && (
         <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-border bg-surface px-4 py-2 text-[13.5px] text-muted">
-          <span className="flex-1">{login ? "Sign-in finished." : "The shell exited."}</span>
+          <span className="min-w-0 flex-1">{login ? (endError ? "Sign-in stopped." : "Sign-in finished.") : endError ? capitalise(endError) : "The shell exited."}</span>
           {!login && (
             <Button size="sm" onClick={() => setSid(null)}>
               <RotateCcw className="size-4" /> New terminal

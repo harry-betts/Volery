@@ -10,6 +10,7 @@ import {
   ListChecks,
   LoaderCircle,
   Lock,
+  Minus,
   MoreHorizontal,
   RotateCcw,
   ShieldAlert,
@@ -24,8 +25,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment } from "../generated/Attachment";
 import { lineDiff } from "../lib/diff";
 import { core } from "../core";
-import { type Item, type SessionState, toast, useStore } from "../lib/store";
+import type { Payload } from "../generated/Payload";
+import { type Item, type SessionState, discardFailed, getState, retrySend, toast, useStore } from "../lib/store";
 import { Markdown } from "./Markdown";
+import { withdrawnReason } from "./uiLogic";
 import { Button } from "./ui";
 
 function Avatar({ who, label }: { who: "user" | "agent" | "orchestrator"; label: string }) {
@@ -91,20 +94,35 @@ function attachments(it: Extract<Item, { kind: "user" }>): Attachment[] {
   return (it.images ?? []).map((im) => ({ mime_type: im.mime_type, data: im.data, name: null }));
 }
 
-/** Set by the store on own messages that couldn't be delivered (when it tracks that). */
-function sendFailed(it: Item) {
-  const x = it as { failed?: unknown; sendState?: unknown };
-  return x.failed === true || x.sendState === "failed";
+/** Sends a prompt into a chat. When it doesn't get to the server, the message
+ * stays in the chat marked "Not sent" with Retry and Discard, so this resolves
+ * `false` (the caller shouldn't keep a second copy, e.g. a draft to send again).
+ * Rejects only when the message never showed up in the chat at all. */
+export async function sendPrompt(session: string, payload: Extract<Payload, { type: "prompt" }>): Promise<boolean> {
+  const own = (st: ReturnType<typeof getState>) => new Set((st.sessions[session]?.items ?? []).flatMap((i) => (i.kind === "user" && i.localId ? [i.localId] : [])));
+  const before = own(getState());
+  try {
+    await core.sendInSession(session, payload);
+    return true;
+  } catch (e) {
+    // The core reports the failure (marking the message) before it rejects.
+    const shown = (getState().sessions[session]?.items ?? []).some((i) => i.kind === "user" && i.send === "failed" && !!i.localId && !before.has(i.localId));
+    if (shown) return false;
+    throw e;
+  }
 }
 
-function UserMessage({ it, onResend }: { it: Extract<Item, { kind: "user" }>; onResend?: Resend }) {
+function UserMessage({ it, session, ended }: { it: Extract<Item, { kind: "user" }>; session: string; ended: boolean }) {
   const orch = it.author === "Orchestrator";
+  const [busy, setBusy] = useState(false);
   // A first message with images opens the chat with an empty prompt; the images follow.
   if (!it.text && !it.images?.length) return null;
+  const failed = it.mine && it.send === "failed" && !!it.localId;
+  const pending = it.mine && it.send === "pending";
   return (
     <div className="flex gap-3.5">
       <Avatar who={orch ? "orchestrator" : "user"} label={orch ? "◆" : it.author.slice(0, 1).toUpperCase()} />
-      <div className="min-w-0 flex-1">
+      <div className={clsx("min-w-0 flex-1", pending && "opacity-60")}>
         <Meta name={it.author} at={it.at} />
         {it.text && <div className="prose-chat whitespace-pre-wrap">{it.text}</div>}
         {it.images && (
@@ -114,17 +132,30 @@ function UserMessage({ it, onResend }: { it: Extract<Item, { kind: "user" }>; on
             ))}
           </div>
         )}
-        {it.mine && sendFailed(it) && (
+        {pending && <p className="mt-1.5 text-[12.5px] text-muted">Sending…</p>}
+        {failed && (
           <p className="mt-1.5 text-[13px] text-danger">
-            Not sent
-            {onResend && (
+            Not sent{it.error ? `: ${it.error}` : "."}
+            {!ended && (
               <>
-                {" · "}
-                <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => onResend(it.text, attachments(it))}>
+                {" "}
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="font-medium underline-offset-2 hover:underline disabled:opacity-60"
+                  onClick={() => {
+                    setBusy(true);
+                    void retrySend(session, it.localId!).finally(() => setBusy(false));
+                  }}
+                >
                   Retry
                 </button>
               </>
             )}
+            {" · "}
+            <button type="button" className="font-medium text-muted underline-offset-2 hover:text-fg hover:underline" onClick={() => discardFailed(session, it.localId!)}>
+              Discard
+            </button>
           </p>
         )}
       </div>
@@ -345,6 +376,8 @@ function permissionWording(kind: string | undefined, summary: string) {
   }
 }
 
+const capitalise = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
 export function PermissionCard({
   it,
   session,
@@ -362,11 +395,12 @@ export function PermissionCard({
 
   if (it.state !== "pending") {
     const allowed = it.state === "allowed";
+    const why = withdrawnReason(it.reason);
     return (
       <div className={clsx("flex max-w-[80ch] items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
-        {allowed ? <Check className="size-4 shrink-0 text-ok" /> : <X className="size-4 shrink-0 text-danger" />}
+        {allowed ? <Check className="size-4 shrink-0 text-ok" /> : why !== null ? <Minus className="size-4 shrink-0 text-muted" /> : <X className="size-4 shrink-0 text-danger" />}
         <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{it.summary}</code>
-        <span className="shrink-0 text-muted">{it.reason ?? (allowed ? "Allowed" : "Denied")}</span>
+        <span className="shrink-0 text-muted">{why !== null ? `Not needed any more${why ? ` (${why})` : ""}` : capitalise(it.reason ?? (allowed ? "Allowed" : "Denied"))}</span>
       </div>
     );
   }
@@ -484,7 +518,7 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
       {retry && (
         <div className="ml-[42px]">
           <Button size="sm" onClick={() => onResend!(retry.text, attachments(retry))} title="Puts your last message back in the message box">
-            <RotateCcw className="size-4" /> {session.status === "ended" ? "Send it in a new chat" : "Try again"}
+            <RotateCcw className="size-4" /> {session.status === "ended" ? (session.task ? "Send it in a new task" : "Send it in a new chat") : "Try again"}
           </Button>
         </div>
       )}
@@ -495,7 +529,7 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
   function renderItem(it: Item) {
     switch (it.kind) {
       case "user":
-        return <UserMessage key={it.id} it={it} onResend={onResend} />;
+        return <UserMessage key={it.id} it={it} session={session.id} ended={session.status === "ended"} />;
       case "agent":
         return <AgentMessage key={it.id} it={it} agentName={agentName} />;
       case "thought":

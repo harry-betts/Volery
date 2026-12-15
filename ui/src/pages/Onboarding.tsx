@@ -1,7 +1,7 @@
 import { Bird, Download, KeyRound, Link2, ShieldCheck, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
-import { core } from "../core";
+import { core, onCoreEvent } from "../core";
 import { setState, useStore } from "../lib/store";
 
 function defaultBrowserName() {
@@ -43,13 +43,36 @@ export function Onboarding() {
   const [linkExpired, setLinkExpired] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // A link code works for 15 minutes (the core stops waiting then too).
+  // The core says when a link code stops working (after 15 minutes, or the server forgot it).
   useEffect(() => {
     if (!linkCode) return;
     setLinkExpired(false);
-    const t = setTimeout(() => setLinkExpired(true), 15 * 60_000);
-    return () => clearTimeout(t);
+    return onCoreEvent((e) => {
+      if (e.type === "link-expired") setLinkExpired(true);
+    });
   }, [linkCode]);
+  // Leaving the page stops waiting for approval (Back does too).
+  useEffect(
+    () => () => {
+      void core.linkCancel().catch(() => {});
+    },
+    [],
+  );
+  // Bumped by Back: a code that arrives after it is dropped (and its wait stopped).
+  const linkGen = useRef(0);
+  const startLink = () =>
+    void run(async () => {
+      const gen = linkGen.current;
+      const c = await core.linkStart();
+      if (gen === linkGen.current) setLinkCode(c);
+      else void core.linkCancel().catch(() => {});
+    });
+  const cancelLink = () => {
+    linkGen.current++;
+    void core.linkCancel().catch(() => {});
+    setLinkCode(null);
+    setStep("choose");
+  };
 
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -221,8 +244,8 @@ export function Onboarding() {
             <p className="mt-2 text-[15px] leading-relaxed text-muted">You'll get a code to enter in a browser that's already signed in.</p>
             {error && <p className="mt-4 text-[14px] text-danger">{error}</p>}
             <div className="mt-6 flex gap-2">
-              <Button onClick={() => setStep("choose")}>Back</Button>
-              <Button variant="primary" className="flex-1" disabled={busy} onClick={() => void run(async () => setLinkCode(await core.linkStart()))}>
+              <Button onClick={cancelLink}>Back</Button>
+              <Button variant="primary" className="flex-1" disabled={busy} onClick={startLink}>
                 {busy ? <Spinner /> : "Get a link code"}
               </Button>
             </div>
@@ -234,7 +257,7 @@ export function Onboarding() {
               <li>Paste this code there:</li>
             </ol>
             {linkExpired ? (
-              <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired. Get a new one.</p>
+              <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired or is no longer valid. Get a new one.</p>
             ) : (
               <>
                 <div className="mt-4">
@@ -250,16 +273,9 @@ export function Onboarding() {
               </>
             )}
             <div className="mt-6 flex gap-2">
-              <Button
-                onClick={() => {
-                  setLinkCode(null);
-                  setStep("choose");
-                }}
-              >
-                Back
-              </Button>
+              <Button onClick={cancelLink}>Back</Button>
               {linkExpired && (
-                <Button variant="primary" className="flex-1" disabled={busy} onClick={() => void run(async () => setLinkCode(await core.linkStart()))}>
+                <Button variant="primary" className="flex-1" disabled={busy} onClick={startLink}>
                   {busy ? <Spinner /> : "Get a new link code"}
                 </Button>
               )}

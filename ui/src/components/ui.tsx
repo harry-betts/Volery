@@ -112,9 +112,12 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
     const onKey = (e: KeyboardEvent) => {
       if (modals[modals.length - 1] !== id) return;
       if (e.key === "Escape") {
-        // A terminal inside gets its own Escape (e.g. to leave a prompt).
-        if (e.target instanceof Element && e.target.closest(".xterm")) return;
         e.preventDefault();
+        // A terminal that lets Escape through (a sign-in): leave the terminal first.
+        if (e.target instanceof Element && e.target.closest(".xterm")) {
+          el.focus({ preventScroll: true });
+          return;
+        }
         e.stopPropagation();
         close.current();
       } else if (e.key === "Tab") {

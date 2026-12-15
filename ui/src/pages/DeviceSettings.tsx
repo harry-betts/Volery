@@ -5,6 +5,7 @@ import { FolderPicker } from "../components/DeviceTools";
 import { NumberInput } from "../components/NumberInput";
 import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "../components/ui";
 import { SignIn } from "../components/SignIn";
+import { POLICY_GRACE_MS, type SentPolicy, listNames, newAgents, policyStatus, samePolicy } from "../components/uiLogic";
 import { core } from "../core";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { PermissionDefault } from "../generated/PermissionDefault";
@@ -239,7 +240,7 @@ function CatalogRow({ a }: { a: CatalogAgent }) {
 }
 
 /** Agents Volery knows how to run that aren't on this device yet. */
-function AgentCatalog({ id, online, installed }: { id: string; online: boolean; installed: string[] }) {
+function AgentCatalog({ id, name, online, installed }: { id: string; name: string; online: boolean; installed: string[] }) {
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -251,8 +252,10 @@ function AgentCatalog({ id, online, installed }: { id: string; online: boolean; 
   const check = async () => {
     setChecking(true);
     try {
-      await core.rpc(id, "agents.refresh");
-      toast("Checked. Newly installed agents show up in a moment.");
+      // The device looks for agents before it answers, so the reply is up to date.
+      const r = (await core.rpc(id, "agents.refresh")) as { agents?: { id: string; name: string }[] } | null;
+      const found = newAgents(installed, r?.agents ?? []);
+      toast(found.length ? `Found ${listNames(found)}.` : `No new agents found on ${name}. Make sure the agent's command is on the PATH of the voleryd service there.`);
     } catch (e) {
       toast(errText(e), "error");
     } finally {
@@ -292,6 +295,7 @@ function AgentCatalog({ id, online, installed }: { id: string; online: boolean; 
 function AgentsList({ id, online, admin }: { id: string; online: boolean; admin: boolean }) {
   const agents = useStore((s) => s.info[id]?.agents ?? []);
   const reported = useStore((s) => !!s.info[id]);
+  const name = useStore((s) => s.roster?.endpoints.find((e) => e.id === id)?.name ?? "the device");
   const [signing, setSigning] = useState<string | null>(null);
   return (
     <div>
@@ -336,7 +340,7 @@ function AgentsList({ id, online, admin }: { id: string; online: boolean; admin:
           ))}
         </div>
       )}
-      {reported && <AgentCatalog id={id} online={online} installed={agents.map((a) => a.id)} />}
+      {reported && <AgentCatalog id={id} name={name} online={online} installed={agents.map((a) => a.id)} />}
       {signing && <SignIn device={id} agent={signing} onClose={() => setSigning(null)} />}
     </div>
   );
@@ -352,13 +356,6 @@ function PermissionSelect({ value, onChange }: { value: PermissionDefault; onCha
       ))}
     </select>
   );
-}
-
-/** Order-insensitive comparison of two policies. */
-function samePolicy(a: DevicePolicy, b: DevicePolicy) {
-  const norm = (p: DevicePolicy) =>
-    JSON.stringify({ ...p, allowed_agents: [...p.allowed_agents].sort(), allowed_cwds: [...p.allowed_cwds].sort(), auto_allow_kinds: [...p.auto_allow_kinds].sort() });
-  return norm(a) === norm(b);
 }
 
 /** Folders agents may work in: a list, not comma syntax. */
@@ -458,21 +455,34 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
   // The policy the form started from, and the edits on top of it.
   const [base, setBase] = useState<DevicePolicy | null>(current ?? null);
   const [p, setP] = useState<DevicePolicy | null>(current ?? null);
-  // What was last saved, and what the device reported at that moment.
-  const [sent, setSent] = useState<{ policy: DevicePolicy; before: DevicePolicy | null } | null>(null);
+  // What was last saved, what the device reported at that moment, and its reports since.
+  const [sent, setSent] = useState<SentPolicy | null>(null);
   const [busy, setBusy] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const dirty = !!(p && base && !samePolicy(p, base));
+  // Applied: the device reports it. Different: a file on the device keeps some of it stricter.
+  const status = policyStatus(sent, current, now);
 
-  // Show what the device reports, unless you're in the middle of editing.
+  // Each report from the device after saving counts towards its answer.
   useEffect(() => {
-    if (!current) return;
-    // Saved but not applied yet: keep showing what was saved.
-    if (sent && !samePolicy(sent.policy, current) && !(sent.before && !samePolicy(sent.before, current))) return;
+    setSent((x) => (x ? { ...x, reports: x.reports + 1 } : x));
+  }, [current]);
+  // Look again once the grace after saving is over.
+  useEffect(() => {
+    if (!sent) return;
+    const t = window.setTimeout(() => setNow(Date.now()), Math.max(0, sent.at + POLICY_GRACE_MS - Date.now()) + 50);
+    return () => clearTimeout(t);
+  }, [sent?.at, sent?.reports]);
+
+  // Show what the device reports, unless you're in the middle of editing or it's
+  // still applying what was saved (then keep showing that).
+  useEffect(() => {
+    if (!current || status === "waiting") return;
     if (!p || !base || !dirty) {
       setBase(current);
       setP(current);
     }
-  }, [current]);
+  }, [current, status]);
 
   if (!p) return <p className="text-[14px] text-muted">The device hasn't reported its policy yet (it needs to be online once).</p>;
   if (!admin) {
@@ -484,13 +494,13 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
     );
   }
 
-  // Applied: the device reports it. Changed but different: a file on the device keeps some of it stricter.
-  const status = !sent || !current ? null : samePolicy(sent.policy, current) ? "applied" : sent.before && !samePolicy(sent.before, current) ? "stricter" : "waiting";
   const save = async () => {
     setBusy(true);
     try {
       await core.sendPolicy(id, p);
-      setSent({ policy: p, before: current ?? null });
+      const at = Date.now();
+      setNow(at);
+      setSent({ policy: p, before: current ?? null, at, reports: 0 });
       setBase(p);
     } catch (e) {
       toast(errText(e), "error");

@@ -44,7 +44,8 @@ function findInMessages(x: SessionState, words: string[]): string | null {
   return null;
 }
 
-export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: () => void; onToggleTheme: () => void }) {
+/** `onAddDevice`: only for admin browsers (approving a device is a roster change only they can sign). */
+export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: () => void; onToggleTheme: () => void }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -91,7 +92,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
       { id: "tasks", label: "Tasks", icon: ListTodo, run: go("/tasks") },
       { id: "new-task", label: "New task across devices", icon: Sparkles, run: go("/tasks/new"), keywords: "orchestrate" },
       { id: "settings", label: "Settings", icon: Settings, run: go("/settings"), keywords: "browsers recovery retention" },
-      { id: "add-device", label: "Add a device", icon: Plus, run: onAddDevice, keywords: "enrol join install" },
+      ...(onAddDevice ? [{ id: "add-device", label: "Add a device", icon: Plus, run: onAddDevice, keywords: "enrol join install" }] : []),
       { id: "theme", label: "Toggle light / dark theme", icon: SunMoon, run: onToggleTheme },
     ];
     if (!followsSystem) base.push({ id: "theme-system", label: "Match the system's light or dark setting", icon: SunMoon, run: () => setTheme(null), keywords: "theme auto" });
@@ -110,7 +111,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
     }
     return base;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devices, sessions, names, followsSystem]);
+  }, [devices, sessions, names, followsSystem, onAddDevice]);
 
   const results = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
