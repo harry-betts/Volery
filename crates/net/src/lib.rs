@@ -22,12 +22,19 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, protocol::WebSocketConfig};
 use volery_core::keys::Identity;
 use volery_protocol::{
     Id,
-    wire::{ClientFrame, Push, Request, Response, ServerFrame, WireError, auth_message},
+    wire::{ClientFrame, MAX_MESSAGE, Push, Request, Response, ServerFrame, WireError, auth_message},
 };
+
+/// How long connecting (TCP, TLS, WebSocket upgrade) may take.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often we ping the server.
+const PING_EVERY: Duration = Duration::from_secs(20);
+/// A connection that hears nothing (not even a pong) for this long is dead.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Errors talking to the server.
 #[derive(Debug, thiserror::Error)]
@@ -83,14 +90,20 @@ impl Connection {
         // Installed once per process ("already installed" is fine).
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let url = ws_url(server);
-        let (ws, _) = tokio_tungstenite::connect_async(&url).await.map_err(|e| Error::Transport(format!("{url}: {e}")))?;
+        let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+        let (ws, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(&url, Some(config), true))
+            .await
+            .map_err(|_| Error::Transport(format!("{url}: no answer within {}s", CONNECT_TIMEOUT.as_secs())))?
+            .map_err(|e| Error::Transport(format!("{url}: {e}")))?;
         let (mut sink, mut stream) = ws.split();
         let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let (push_tx, push_rx) = mpsc::unbounded_channel::<Push>();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
 
+        // Closing this stops the writer (and so the socket) when the reader gives up.
+        let (dead_tx, mut dead_rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
-            let mut ping = tokio::time::interval(Duration::from_secs(20));
+            let mut ping = tokio::time::interval(PING_EVERY);
             loop {
                 tokio::select! {
                     m = out_rx.recv() => match m {
@@ -98,6 +111,7 @@ impl Connection {
                         None => break,
                     },
                     _ = ping.tick() => if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break },
+                    _ = &mut dead_rx => break,
                 }
             }
             let _ = sink.close().await;
@@ -107,7 +121,17 @@ impl Connection {
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let closed2 = closed.clone();
         tokio::spawn(async move {
-            while let Some(Ok(msg)) = stream.next().await {
+            loop {
+                // Anything from the server (pongs included) proves the connection alive;
+                // silence means a half-open connection TCP hasn't noticed yet.
+                let msg = match tokio::time::timeout(IDLE_TIMEOUT, stream.next()).await {
+                    Ok(Some(Ok(m))) => m,
+                    Ok(_) => break,
+                    Err(_) => {
+                        tracing::warn!("no answer from the server for {}s, reconnecting", IDLE_TIMEOUT.as_secs());
+                        break;
+                    }
+                };
                 let Message::Binary(b) = msg else { continue };
                 match ServerFrame::decode(&b) {
                     Ok(ServerFrame::Reply { rid, result }) => {
@@ -126,6 +150,7 @@ impl Connection {
             // Fail everything still waiting, and refuse new requests.
             closed2.store(true, Ordering::Relaxed);
             p.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            drop(dead_tx);
         });
 
         Ok((Connection { out: out_tx, pending, next: Arc::new(AtomicU32::new(1)), closed }, push_rx))
@@ -155,7 +180,7 @@ impl Connection {
         !self.out.is_closed() && !self.closed.load(Ordering::Relaxed)
     }
 
-    /// Logs in as `identity` in `account`.
+    /// Logs in as `identity` in `account` (each step within the request timeout).
     pub async fn authenticate(&self, account: Id, identity: &Identity) -> Result<()> {
         let (nonce, server_id) = match self.request(Request::Hello { account, endpoint: identity.id }).await? {
             Response::Challenge { nonce, server_id } => (nonce, server_id),

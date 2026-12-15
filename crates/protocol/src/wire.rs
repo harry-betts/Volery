@@ -9,6 +9,16 @@ use volery_crypto::encoding::lp_concat;
 
 use crate::{Envelope, Error, Id, Result, roster::SignedRoster};
 
+/// Largest envelope the server accepts, in bytes of CBOR (16 MiB). Prompts with
+/// images must fit: images travel base64-encoded inside the encrypted payload,
+/// so keep their total well under this (about 12 MB of base64).
+pub const MAX_ENVELOPE: usize = 16 * 1024 * 1024;
+
+/// Largest WebSocket message either side reads. Frames between
+/// [`MAX_ENVELOPE`] and this get a `too_large` error reply instead of a dropped
+/// connection; replies (history pages) stay below it too.
+pub const MAX_MESSAGE: usize = MAX_ENVELOPE + 16 * 1024 * 1024;
+
 /// Endpoint → server.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClientFrame {

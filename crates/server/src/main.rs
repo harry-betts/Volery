@@ -18,7 +18,7 @@
 
 use std::{net::SocketAddr, path::PathBuf};
 
-use axum::Router;
+use axum::{Router, http::StatusCode, routing::get};
 use tower_http::services::{ServeDir, ServeFile};
 
 use volery_server::{
@@ -40,15 +40,46 @@ fn signup_from_env() -> Signup {
 
 fn app(st: Shared) -> Router {
     let mut r = volery_server::api(st);
-    if let Ok(dir) = std::env::var("VOLERY_DOWNLOADS_DIR") {
-        r = r.nest_service("/download", ServeDir::new(dir));
-    }
+    // Always routed, so a missing download is a 404 (and `curl -f … | sh` fails
+    // clearly) rather than the web app's index.html.
+    r = match std::env::var("VOLERY_DOWNLOADS_DIR") {
+        Ok(dir) => r.nest_service("/download", ServeDir::new(dir)),
+        Err(_) => r.nest_service("/download", get(no_downloads)),
+    };
     if let Ok(dir) = std::env::var("VOLERY_UI_DIR") {
         let dir = PathBuf::from(dir);
         // SPA: unknown paths fall back to index.html.
         r = r.fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))));
     }
     r
+}
+
+/// `/download/*` on a server without `VOLERY_DOWNLOADS_DIR`. The body is a shell
+/// script too, so `curl … | sh` without `-f` still says what's wrong.
+async fn no_downloads() -> (StatusCode, &'static str) {
+    (StatusCode::NOT_FOUND, "echo 'error: this Volery server does not host voleryd downloads (VOLERY_DOWNLOADS_DIR is not set); install voleryd another way' >&2; exit 1\n")
+}
+
+/// Ctrl-C, or SIGTERM from systemd, Docker or Kubernetes.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("can't listen for SIGTERM: {e}");
+                let _ = tokio::signal::ctrl_c().await;
+                return;
+            }
+        };
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("shutting down");
 }
 
 #[tokio::main]
@@ -90,10 +121,14 @@ async fn main() -> state::anyhow_like::Result<()> {
     });
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("listening on http://{listen}");
+    let closing = st.clone();
     axum::serve(listener, app(st))
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            // Clients get a close frame and reconnect to the next instance.
+            closing.kick_all();
         })
         .await?;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     Ok(())
 }

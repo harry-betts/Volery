@@ -105,6 +105,8 @@ pub struct AppState {
     pub vapid: Option<volery_push::Vapid>,
     /// Pushes per device in the current minute.
     push_rate: Mutex<HashMap<Id, (u64, u32)>>,
+    /// Token bucket for failed sign-ups: (tokens, last update).
+    signup_failures: Mutex<(f64, std::time::Instant)>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -120,7 +122,7 @@ impl AppState {
             .secret("vapid", || volery_push::Vapid::generate().unwrap_or_default())
             .ok()
             .and_then(|k| volery_push::Vapid::from_pkcs8(&k).map_err(|e| tracing::error!("VAPID key unusable, push disabled: {e}")).ok());
-        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default(), vapid, push_rate: Mutex::default() });
+        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default(), vapid, push_rate: Mutex::default(), signup_failures: Mutex::new((20.0, std::time::Instant::now())) });
         // Re-verify every stored chain at startup: a tampered database is refused, not trusted.
         for account in s.db.accounts()? {
             let chain = s.db.rosters(&account)?;
@@ -162,6 +164,37 @@ impl AppState {
         }
         u.insert(*account, used + bytes);
         true
+    }
+
+    /// Gives back `bytes` reserved with [`reserve`](Self::reserve) (a store that
+    /// failed, or the old copy of a replaced slot).
+    pub fn release(&self, account: &Id, bytes: u64) {
+        if self.config.quota_bytes == 0 {
+            return;
+        }
+        if let Some(v) = lock(&self.usage).get_mut(account) {
+            *v = v.saturating_sub(bytes);
+        }
+    }
+
+    /// Failed sign-up attempts are limited server-wide (1 per second, burst 20),
+    /// so sign-up tokens can't be guessed by opening many connections. True if
+    /// another attempt may be checked now.
+    pub fn signup_attempt_allowed(&self) -> bool {
+        self.signup_bucket(false)
+    }
+
+    /// Records a failed sign-up attempt.
+    pub fn signup_failed(&self) {
+        self.signup_bucket(true);
+    }
+
+    fn signup_bucket(&self, take: bool) -> bool {
+        let mut b = lock(&self.signup_failures);
+        let now = std::time::Instant::now();
+        let tokens = (b.0 + now.duration_since(b.1).as_secs_f64()).min(20.0);
+        *b = (if take { (tokens - 1.0).max(0.0) } else { tokens }, now);
+        tokens >= 1.0
     }
 
     /// Allows a device another push this minute (30 per minute).
@@ -254,6 +287,13 @@ impl AppState {
             for o in v {
                 o.kill.notify_one();
             }
+        }
+    }
+
+    /// Closes every authenticated connection (server shutdown).
+    pub fn kick_all(&self) {
+        for o in lock(&self.online).by_endpoint.values().flatten() {
+            o.kill.notify_one();
         }
     }
 
