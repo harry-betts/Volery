@@ -215,9 +215,12 @@ impl Browser {
     }
 
     async fn open_with(&mut self, device: Id, agent: &str, prompt: &str, task: Option<TaskSpec>, start: Option<volery_protocol::payload::StartChoices>) -> Id {
+        self.open_payload(device, Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start }).await
+    }
+
+    async fn open_payload(&mut self, device: Id, p: Payload) -> Id {
         let sid = volery_core::new_id().unwrap();
         let mut s = Session::create(self.acct.keyring.account, sid, Recipients::endpoint_and_clients(device)).unwrap();
-        let p = Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start };
         let env = s.seal_open(&self.acct.identity, &p, &session::targets(&self.roster, &[device]).unwrap()).unwrap();
         self.conn.request(Request::Send { env }).await.unwrap();
         self.sessions.insert(sid, s);
@@ -416,6 +419,48 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(30, is_turn_end(sid2)).await;
     let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text } if *s == Some(sid2) => Some(text.clone()), _ => None }).collect();
     assert!(reply.contains("are you back") && reply.contains("[mode: plan, model: mock-large]"), "resumed with its settings: {reply}");
+
+    // ---- a new chat in its own workspace: what's sent while the worktree is
+    // still being checked out (a first message with images, Stop) isn't lost ----
+    {
+        let repo = tmp("repo");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&repo).output().unwrap().status.success(), "git {args:?}");
+        git(&["init", "-q"]);
+        std::fs::write(repo.join("README"), "hi\n").unwrap();
+        git(&["add", "README"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init"]);
+        let repo_s = repo.canonicalize().unwrap().display().to_string();
+        b.set_policy(nas, DevicePolicy { allowed_cwds: vec![repo_s.clone()], ..Default::default() }).await;
+        b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.allowed_cwds.len() == 1)).await;
+        let open = |branch: &str| Payload::SessionOpen {
+            agent: "mock".into(),
+            cwd: repo_s.clone(),
+            title: None,
+            prompt: String::new(),
+            origin: None,
+            task: None,
+            workspace: Some(volery_protocol::payload::WorkspaceRequest { id: String::new(), branch: branch.into(), base: None }),
+            start: None,
+        };
+        let wsid = b.open_payload(nas, open("e2e-images")).await;
+        let png = volery_protocol::payload::Attachment { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), name: Some("x.png".into()) };
+        b.say(wsid, Payload::Prompt { text: "look at this".into(), images: vec![png] }).await;
+        b.until(30, is_turn_end(wsid)).await;
+        let t = b.text_of(wsid);
+        assert!(t.contains("look at this") && t.contains("[1 image(s) attached]"), "{t}");
+
+        // Stop before the first turn ran: the turn ends (the chat isn't left working).
+        let csid = b.open_payload(nas, open("e2e-stop")).await;
+        b.say(csid, Payload::Prompt { text: "slow job".into(), images: vec![] }).await;
+        b.say(csid, Payload::Cancel).await;
+        b.until(30, |(s, _, p)| *s == Some(csid) && matches!(p, Payload::TurnEnd { stop_reason } if stop_reason == "cancelled")).await;
+        for id in [wsid, csid] {
+            b.say(id, Payload::SessionClose).await;
+            b.until(15, |(s, _, p)| *s == Some(id) && matches!(p, Payload::SessionEnd { .. })).await;
+        }
+        b.set_policy(nas, DevicePolicy::default()).await;
+        b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.allowed_cwds.is_empty())).await;
+    }
 
     // ---- an interactive terminal on the device --------------------------------
     {

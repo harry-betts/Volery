@@ -335,29 +335,74 @@ fn forget_files() {
 
 /// For `voleryd leave` and a revoked device: stops sessiond (ending every
 /// session) if it is running, and makes sure nothing is resumed later.
-pub async fn shutdown_running() {
+/// False if a sessiond is still running (its files are then kept, so it can
+/// still be reached and stopped).
+pub async fn shutdown_running() -> bool {
     if let Ok(mut s) = UnixStream::connect(socket_path()).await {
         let mut line = serde_json::to_vec(&ToSessiond::Shutdown).unwrap_or_default();
         line.push(b'\n');
         if s.write_all(&line).await.is_ok() {
             // sessiond closes the connection when it exits.
             let mut buf = [0u8; 4096];
-            let _ = tokio::time::timeout(Duration::from_secs(12), async {
+            let exited = tokio::time::timeout(Duration::from_secs(12), async {
                 use tokio::io::AsyncReadExt;
                 while matches!(s.read(&mut buf).await, Ok(n) if n > 0) {}
             })
-            .await;
-        }
-    } else if let Some(pid) = std::fs::read_to_string(crate::config::home().join("sessiond.pid")).ok().and_then(|p| p.trim().parse::<i32>().ok())
-        && pid > 1
-    {
-        #[cfg(unix)]
-        // SAFETY: sends SIGTERM to the pid sessiond recorded.
-        unsafe {
-            libc::kill(pid, libc::SIGTERM);
+            .await
+            .is_ok();
+            if exited {
+                forget_files();
+                return true;
+            }
         }
     }
-    forget_files();
+    // Unreachable, or it ignored the request (a sessiond from before an update).
+    stop_by_pid().await
+}
+
+/// Stops the sessiond recorded in `sessiond.pid` with a signal, but only if
+/// that process really is a `voleryd sessiond` (after a crash or a reboot the
+/// pid may belong to anything). Removes its files once it's gone.
+async fn stop_by_pid() -> bool {
+    let pid = std::fs::read_to_string(crate::config::home().join("sessiond.pid")).ok().and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1);
+    let Some(pid) = pid.filter(|p| is_sessiond(*p)) else {
+        // Nothing of ours runs under that pid: the files are stale.
+        forget_files();
+        return true;
+    };
+    #[cfg(unix)]
+    for (sig, wait) in [(libc::SIGTERM, 50), (libc::SIGKILL, 20)] {
+        // SAFETY: only sends a signal, to a process checked to be our sessiond.
+        unsafe {
+            libc::kill(pid, sig);
+        }
+        for _ in 0..wait {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if !is_sessiond(pid) {
+                forget_files();
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `pid` runs `voleryd sessiond`.
+fn is_sessiond(pid: i32) -> bool {
+    let args: Vec<String> = match std::fs::read(format!("/proc/{pid}/cmdline")) {
+        Ok(b) => b.split(|c| *c == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect(),
+        // No /proc (macOS): ask ps.
+        Err(_) => match std::process::Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output() {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).split_whitespace().map(str::to_owned).collect(),
+            _ => return false,
+        },
+    };
+    is_sessiond_cmdline(&args)
+}
+
+fn is_sessiond_cmdline(args: &[String]) -> bool {
+    let exe = args.first().and_then(|a| std::path::Path::new(a).file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    exe.starts_with("voleryd") && args.get(1).is_some_and(|a| a == "sessiond")
 }
 
 fn send(me: &Shared, sid: &str, cmd: Cmd) {
@@ -467,16 +512,18 @@ impl Client {
     }
 
     /// Asks sessiond to end every session and exit; waits (a few seconds at
-    /// most) until it has.
-    pub async fn shutdown(&self) {
+    /// most) until it has. False if it is still running.
+    pub async fn shutdown(&self) -> bool {
         self.send(ToSessiond::Shutdown);
         for _ in 0..120 {
             if !self.is_open() {
-                break;
+                forget_files();
+                return true;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        forget_files();
+        // It ignored the request (a sessiond from before an update).
+        stop_by_pid().await
     }
 }
 
@@ -497,6 +544,18 @@ mod tests {
         assert_eq!(c.mode.as_deref(), Some("default"));
         assert_eq!(c.config, vec![("model".into(), serde_json::json!("opus")), ("thinking".into(), serde_json::json!(true))]);
         assert!(current_choices(None, None).is_none());
+    }
+
+    #[test]
+    fn only_a_voleryd_sessiond_is_signalled() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(is_sessiond_cmdline(&a(&["/home/me/.local/bin/voleryd", "sessiond"])));
+        assert!(is_sessiond_cmdline(&a(&["voleryd", "sessiond"])));
+        assert!(!is_sessiond_cmdline(&a(&["/usr/bin/voleryd", "run"])));
+        assert!(!is_sessiond_cmdline(&a(&["/usr/bin/postgres", "sessiond"])));
+        assert!(!is_sessiond_cmdline(&a(&[])));
+        // This test's own process isn't one.
+        assert!(!is_sessiond(std::process::id() as i32));
     }
 
     #[test]
