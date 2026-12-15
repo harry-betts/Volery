@@ -67,7 +67,7 @@ jobs:
           out/voleryd-linux-${{ matrix.arch }} help >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-${{ matrix.arch }}
+          name: bin-linux-${{ matrix.arch }}
           path: out/*
 
   macos:
@@ -92,7 +92,7 @@ jobs:
           cp target/${{ matrix.target }}/release/voleryd out/voleryd-darwin-${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
-          name: darwin-${{ matrix.arch }}
+          name: bin-darwin-${{ matrix.arch }}
           path: out/*
 
   windows:
@@ -121,7 +121,7 @@ jobs:
           out/voleryd-windows-${{ matrix.arch }}.exe help >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-${{ matrix.arch }}
+          name: bin-windows-${{ matrix.arch }}
           path: out/*
 
   ui:
@@ -147,7 +147,7 @@ jobs:
       - run: mkdir -p out && tar -czf out/volery-ui.tar.gz -C ui/dist .
       - uses: actions/upload-artifact@v4
         with:
-          name: ui
+          name: bin-ui
           path: out/*
 
   release:
@@ -161,6 +161,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: bin-*
           merge-multiple: true
       - name: Checksums
         run: |
