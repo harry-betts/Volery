@@ -1,11 +1,14 @@
-import { CheckCircle2, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, ExternalLink, FolderOpen, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
-import { Button, Field, Modal, Spinner, inputClass } from "../components/ui";
+import { FolderPicker } from "../components/DeviceTools";
+import { NumberInput } from "../components/NumberInput";
+import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "../components/ui";
 import { SignIn } from "../components/SignIn";
 import { core } from "../core";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { PermissionDefault } from "../generated/PermissionDefault";
+import { type CatalogAgent, missingAgents } from "../lib/agentCatalog";
 import { setNote, toast, useStore } from "../lib/store";
 
 const KINDS: [string, string][] = [
@@ -18,6 +21,14 @@ const KINDS: [string, string][] = [
   ["delete", "Delete files"],
   ["move", "Move files"],
 ];
+
+const PERMISSION_LABEL: Record<PermissionDefault, string> = { ask: "Ask me", allow: "Allow without asking", deny: "Deny without asking" };
+
+const MEMBER_NOTE = "Only admin browsers can change this.";
+
+function errText(e: unknown) {
+  return e instanceof Error ? e.message : String(e);
+}
 
 function Section({ title, children, hint }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -38,9 +49,23 @@ const PROVIDERS = [
   { id: "ollama", label: "Ollama on this device", model: "llama3.3", base: "http://localhost:11434/v1" },
 ];
 
+const EFFORTS: [string, string][] = [
+  ["low", "Low"],
+  ["medium", "Medium"],
+  ["high", "High (default)"],
+  ["xhigh", "Extra high"],
+  ["max", "Max"],
+];
+
+function providerOf(c: OrchConfig) {
+  const b = c.baseUrl ?? "";
+  return c.provider === "anthropic" ? "anthropic" : b.includes("openrouter") ? "openrouter" : b.includes("11434") ? "ollama" : "openai";
+}
+
 /** The built-in orchestrator's model: your own key, stored only on the device. */
 function OrchestratorModel({ id, online, admin }: { id: string; online: boolean; admin: boolean }) {
   const [cfg, setCfg] = useState<OrchConfig | null>(null);
+  const [open, setOpen] = useState(false);
   const [kind, setKind] = useState("anthropic");
   const [model, setModel] = useState("claude-opus-5-5");
   const [base, setBase] = useState("");
@@ -56,14 +81,13 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
         const c = r as OrchConfig;
         setCfg(c);
         if (c.configured) {
-          const b = c.baseUrl ?? "";
-          setKind(c.provider === "anthropic" ? "anthropic" : b.includes("openrouter") ? "openrouter" : b.includes("11434") ? "ollama" : "openai");
+          setKind(providerOf(c));
           setModel(c.model ?? "");
-          setBase(b);
+          setBase(c.baseUrl ?? "");
           setEffort(c.effort ?? "high");
         }
       },
-      (e) => setError(e instanceof Error ? e.message : String(e)),
+      (e) => setError(errText(e)),
     );
   }, [id, online]);
 
@@ -73,28 +97,60 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
     try {
       const params = remove
         ? { remove: true }
-        : { provider: kind === "anthropic" ? "anthropic" : "openai", model: model.trim(), baseUrl: base.trim() || undefined, apiKey: key.trim() || undefined, effort: kind === "anthropic" ? effort : undefined };
+        : {
+            provider: kind === "anthropic" ? "anthropic" : "openai",
+            model: model.trim(),
+            baseUrl: base.trim() || undefined,
+            apiKey: key.trim() || undefined,
+            effort: kind === "anthropic" ? effort : undefined,
+          };
       const r = (await core.rpc(id, "orchestrator.set", params)) as OrchConfig;
       setCfg(r);
       setKey("");
-      toast(remove ? "Orchestrator model removed." : "Orchestrator model saved on the device.");
+      if (remove) setOpen(false);
+      toast(remove ? "Built-in orchestrator removed." : "Built-in orchestrator saved on the device.");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     } finally {
       setBusy(false);
     }
   };
 
-  if (!online) return <p className="text-[14px] text-muted">The device is offline.</p>;
+  if (!online) return <p className="text-[14px] text-muted">Connect the device to set up its built-in orchestrator.</p>;
   if (!cfg && !error) return <Spinner />;
-  const p = PROVIDERS.find((x) => x.id === kind)!;
+  const providerLabel = PROVIDERS.find((x) => x.id === kind)!.label;
+
+  // Members see what is set up; changing it (and its key) is for admins.
+  if (!admin) {
+    return (
+      <p className="text-[14px] leading-relaxed text-muted">
+        {cfg?.configured ? `Built-in orchestrator: ${cfg.model} via ${providerLabel}.` : "The built-in orchestrator isn't set up; tasks use an agent installed on this device."}{" "}
+        {MEMBER_NOTE}
+      </p>
+    );
+  }
+
+  if (!cfg?.configured && !open) {
+    return (
+      <div className="flex flex-col items-start gap-2">
+        {error && <p className="text-[13.5px] text-danger">{error}</p>}
+        <p className="text-[14px] leading-relaxed text-muted">
+          Tasks are coordinated by an agent installed here, such as Claude Code. Or use Volery's own orchestrator with a model and key of your choice.
+        </p>
+        <Button size="sm" onClick={() => setOpen(true)}>
+          <ChevronDown className="size-4" /> Use the built-in orchestrator (needs an API key)
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4">
+      <div className="text-[13.5px] font-medium">Built-in orchestrator</div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Provider">
           <select
             className={inputClass}
-            disabled={!admin}
             value={kind}
             onChange={(e) => {
               const n = PROVIDERS.find((x) => x.id === e.target.value)!;
@@ -111,19 +167,19 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
           </select>
         </Field>
         <Field label="Model">
-          <input className={inputClass} disabled={!admin} value={model} onChange={(e) => setModel(e.target.value)} placeholder={kind === "openai" ? "e.g. gpt-5" : "model id"} spellCheck={false} />
+          <input className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} placeholder={kind === "openai" ? "e.g. gpt-5" : "model id"} spellCheck={false} />
         </Field>
         {kind !== "anthropic" && (
           <Field label="Endpoint" hint={kind === "openai" ? "Leave empty for api.openai.com." : undefined}>
-            <input className={inputClass} disabled={!admin} value={base} onChange={(e) => setBase(e.target.value)} placeholder="https://…/v1" spellCheck={false} />
+            <input className={inputClass} value={base} onChange={(e) => setBase(e.target.value)} placeholder="https://…/v1" spellCheck={false} />
           </Field>
         )}
         {kind === "anthropic" && (
           <Field label="Effort" hint="Higher thinks harder and costs more.">
-            <select className={inputClass} disabled={!admin} value={effort} onChange={(e) => setEffort(e.target.value)}>
-              {["low", "medium", "high", "xhigh", "max"].map((x) => (
-                <option key={x} value={x}>
-                  {x}
+            <select className={inputClass} value={effort} onChange={(e) => setEffort(e.target.value)}>
+              {EFFORTS.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
                 </option>
               ))}
             </select>
@@ -131,61 +187,156 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
         )}
         {kind !== "ollama" && (
           <Field label="API key" hint={cfg?.hasKey ? "A key is saved. Leave empty to keep it." : "Sent encrypted to the device and stored only there."}>
-            <input className={inputClass} disabled={!admin} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder={cfg?.hasKey ? "••••••••" : "Paste your key"} />
+            <input
+              className={inputClass}
+              type="password"
+              autoComplete="off"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder={cfg?.hasKey ? "••••••••" : "Paste your key"}
+            />
           </Field>
         )}
       </div>
       {error && <p className="text-[13.5px] text-danger">{error}</p>}
-      {admin ? (
-        <div className="flex gap-2">
-          <Button variant="primary" disabled={busy || !model.trim()} onClick={() => void save()}>
-            {cfg?.configured ? "Save" : "Set up orchestrator"}
+      <div className="flex gap-2">
+        <Button variant="primary" disabled={busy || !model.trim()} onClick={() => void save()}>
+          {cfg?.configured ? "Save" : "Set up orchestrator"}
+        </Button>
+        {cfg?.configured ? (
+          <Button variant="ghost" disabled={busy} onClick={() => void save(true)}>
+            Remove
           </Button>
-          {cfg?.configured && (
-            <Button variant="ghost" disabled={busy} onClick={() => void save(true)}>
-              Remove
-            </Button>
-          )}
-        </div>
-      ) : (
-        <p className="text-[13px] text-muted">Only admin browsers can change this.</p>
-      )}
+        ) : (
+          <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
+            Cancel
+          </Button>
+        )}
+      </div>
       <p className="text-[13px] leading-relaxed text-muted">
-        {p.label === "Ollama on this device" ? "Runs on this device; nothing leaves it." : "Calls go from this device to the provider with your key; you pay the provider directly."} The orchestrator only gets the fleet tools for a task's granted devices, and can't approve anything.
+        {kind === "ollama" ? "Runs on this device; nothing leaves it." : "Calls go from this device to the provider with your key; you pay the provider directly."} The orchestrator
+        only gets to use the devices you grant a task, and can't approve anything.
       </p>
     </div>
   );
 }
 
-function AgentsList({ id, online }: { id: string; online: boolean }) {
-  const agents = useStore((s) => s.info[id]?.agents ?? []);
-  const [signing, setSigning] = useState<string | null>(null);
-  if (!agents.length) return <p className="text-[14px] text-muted">No agents found on this device.</p>;
+function CatalogRow({ a }: { a: CatalogAgent }) {
   return (
-    <div className="divide-y divide-border">
-      {agents.map((a) => (
-        <div key={a.id} className="flex items-center gap-3 py-2.5">
-          <div className="min-w-0 flex-1">
-            <div className="text-[14.5px]">{a.name}</div>
-            <div className="text-[12.5px] text-muted">
-              {[a.signed_in === false ? "Not signed in" : a.signed_in == null ? "Volery can't check its sign-in" : null, a.models.length > 0 ? `${a.models.length} model${a.models.length === 1 ? "" : "s"}` : null]
-                .filter(Boolean)
-                .join(" · ")}
-            </div>
+    <div className="flex flex-col gap-2 py-3">
+      <div className="flex items-baseline gap-2">
+        <span className="text-[14.5px] font-medium">{a.name}</span>
+        {a.vendor && <span className="text-[12.5px] text-muted">{a.vendor}</span>}
+        <span className="flex-1" />
+        <a href={a.docs} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[13px] text-accent hover:underline">
+          Docs <ExternalLink className="size-3.5" />
+        </a>
+      </div>
+      {a.install && <CodeBox text={a.install} />}
+      {a.note && <p className="text-[12.5px] leading-relaxed text-muted">{a.note}</p>}
+    </div>
+  );
+}
+
+/** Agents Volery knows how to run that aren't on this device yet. */
+function AgentCatalog({ id, online, installed }: { id: string; online: boolean; installed: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [all, setAll] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const { popular, more } = missingAgents(installed);
+  if (popular.length + more.length === 0) return null;
+  const shown = all ? [...popular, ...more] : popular.length ? popular : more;
+  const hidden = all ? 0 : popular.length ? more.length : 0;
+
+  const check = async () => {
+    setChecking(true);
+    try {
+      await core.rpc(id, "agents.refresh");
+      toast("Checked. Newly installed agents show up in a moment.");
+    } catch (e) {
+      toast(errText(e), "error");
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="mt-3 border-t border-border pt-3">
+      <button type="button" className="flex items-center gap-1.5 text-[14px] font-medium text-fg-soft hover:text-fg" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <ChevronDown className={`size-4 transition-transform ${open ? "" : "-rotate-90"}`} /> Add another agent
+      </button>
+      {open && (
+        <div className="mt-2">
+          <p className="text-[13.5px] leading-relaxed text-muted">Install one on the device with its command, then check again. Volery picks it up and you can sign it in here.</p>
+          <div className="divide-y divide-border">
+            {shown.map((a) => (
+              <CatalogRow key={a.id} a={a} />
+            ))}
           </div>
-          {a.signed_in === true ? (
-            <span className="flex items-center gap-1.5 text-[13px] text-ok">
-              <CheckCircle2 className="size-4" /> Signed in
-            </span>
-          ) : (
-            a.can_sign_in && (
-              <Button size="sm" variant={a.signed_in === false ? "primary" : "ghost"} disabled={!online} onClick={() => setSigning(a.id)}>
-                Sign in
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" disabled={!online || checking} onClick={() => void check()} title={online ? undefined : "The device is offline"}>
+              {checking ? <Spinner /> : <RefreshCw className="size-4" />} Check again
+            </Button>
+            {hidden > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
+                Show all ({hidden} more)
               </Button>
-            )
-          )}
+            )}
+          </div>
         </div>
-      ))}
+      )}
+    </div>
+  );
+}
+
+function AgentsList({ id, online, admin }: { id: string; online: boolean; admin: boolean }) {
+  const agents = useStore((s) => s.info[id]?.agents ?? []);
+  const reported = useStore((s) => !!s.info[id]);
+  const [signing, setSigning] = useState<string | null>(null);
+  return (
+    <div>
+      {!reported ? (
+        <p className="text-[14px] text-muted">The device hasn't reported its agents yet (it needs to be online once).</p>
+      ) : agents.length === 0 ? (
+        <p className="text-[14px] text-muted">No agents found on this device. Install one below.</p>
+      ) : (
+        <div className="divide-y divide-border">
+          {agents.map((a) => (
+            <div key={a.id} className="flex items-center gap-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14.5px]">{a.name}</div>
+                <div className="text-[12.5px] text-muted">
+                  {[
+                    a.signed_in === false ? "Not signed in" : a.signed_in == null && a.can_sign_in ? "Volery can't check its sign-in" : null,
+                    a.version,
+                    a.models.length > 0 ? `${a.models.length} model${a.models.length === 1 ? "" : "s"}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+              </div>
+              {a.signed_in === true ? (
+                <span className="flex items-center gap-1.5 text-[13px] text-ok">
+                  <CheckCircle2 className="size-4" /> Signed in
+                </span>
+              ) : a.can_sign_in && admin ? (
+                <Button
+                  size="sm"
+                  variant={a.signed_in === false ? "primary" : "ghost"}
+                  disabled={!online}
+                  onClick={() => setSigning(a.id)}
+                  title={online ? undefined : "The device is offline"}
+                >
+                  Sign in
+                </Button>
+              ) : (
+                a.signed_in === false && <span className="text-[13px] text-muted">Ask an admin to sign it in</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {reported && <AgentCatalog id={id} online={online} installed={agents.map((a) => a.id)} />}
       {signing && <SignIn device={id} agent={signing} onClose={() => setSigning(null)} />}
     </div>
   );
@@ -194,45 +345,173 @@ function AgentsList({ id, online }: { id: string; online: boolean }) {
 function PermissionSelect({ value, onChange }: { value: PermissionDefault; onChange: (v: PermissionDefault) => void }) {
   return (
     <select className={inputClass} value={value} onChange={(e) => onChange(e.target.value as PermissionDefault)}>
-      <option value="ask">Ask me</option>
-      <option value="allow">Allow without asking</option>
-      <option value="deny">Deny without asking</option>
+      {(Object.keys(PERMISSION_LABEL) as PermissionDefault[]).map((k) => (
+        <option key={k} value={k}>
+          {PERMISSION_LABEL[k]}
+        </option>
+      ))}
     </select>
   );
 }
 
-function PolicyEditor({ id }: { id: string }) {
+/** Order-insensitive comparison of two policies. */
+function samePolicy(a: DevicePolicy, b: DevicePolicy) {
+  const norm = (p: DevicePolicy) =>
+    JSON.stringify({ ...p, allowed_agents: [...p.allowed_agents].sort(), allowed_cwds: [...p.allowed_cwds].sort(), auto_allow_kinds: [...p.auto_allow_kinds].sort() });
+  return norm(a) === norm(b);
+}
+
+/** Folders agents may work in: a list, not comma syntax. */
+function FolderList({ device, online, value, onChange }: { device: string; online: boolean; value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState("");
+  const [picking, setPicking] = useState(false);
+  const add = (path: string) => {
+    const p = path.trim();
+    if (p && !value.includes(p)) onChange([...value, p]);
+    setText("");
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="text-[13.5px] font-medium">Folders agents may work in</div>
+      {value.length === 0 ? (
+        <p className="text-[13.5px] text-muted">Only the home folder.</p>
+      ) : (
+        <ul className="flex flex-col gap-1.5">
+          {value.map((f) => (
+            <li key={f} className="flex items-center gap-2 rounded-lg border border-border bg-surface-2 py-1 pl-3 pr-1">
+              <code className="min-w-0 flex-1 truncate text-[13px]">{f}</code>
+              <Button size="sm" variant="ghost" onClick={() => onChange(value.filter((x) => x !== f))} aria-label={`Remove ${f}`} title="Remove">
+                <X className="size-4" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex gap-2">
+        <input
+          className={inputClass}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              add(text);
+            }
+          }}
+          placeholder="~/code or /srv/data"
+          aria-label="Folder to add"
+          spellCheck={false}
+        />
+        <Button onClick={() => add(text)} disabled={!text.trim()}>
+          <Plus className="size-4" /> Add
+        </Button>
+        <Button
+          onClick={() => setPicking(true)}
+          disabled={!online}
+          title={online ? "Browse folders on the device" : "The device is offline"}
+          aria-label="Browse folders on the device"
+        >
+          <FolderOpen className="size-4" />
+        </Button>
+      </div>
+      {picking && (
+        <FolderPicker
+          device={device}
+          start={text}
+          onClose={() => setPicking(false)}
+          onPick={(p) => {
+            add(p);
+            setPicking(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Read-only view of a policy, for member browsers. */
+function PolicySummary({ p, agentNames }: { p: DevicePolicy; agentNames: Record<string, string> }) {
+  const kinds = KINDS.filter(([k]) => p.auto_allow_kinds.includes(k)).map(([, l]) => l);
+  return (
+    <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-[14px] sm:grid-cols-[220px_1fr]">
+      <dt className="text-muted">Risky actions in your chats</dt>
+      <dd>{PERMISSION_LABEL[p.default_permission]}</dd>
+      <dt className="text-muted">In chats the orchestrator starts</dt>
+      <dd>{p.orchestrator_may_start ? PERMISSION_LABEL[p.orchestrated_permission] : "Not allowed"}</dd>
+      <dt className="text-muted">Always allowed</dt>
+      <dd>{kinds.length ? kinds.join(", ") : "Nothing"}</dd>
+      <dt className="text-muted">Folders</dt>
+      <dd className="min-w-0 break-words">{p.allowed_cwds.length ? p.allowed_cwds.join(", ") : "Only the home folder"}</dd>
+      <dt className="text-muted">Agents</dt>
+      <dd>{p.allowed_agents.length ? p.allowed_agents.map((a) => agentNames[a] ?? a).join(", ") : "All installed agents"}</dd>
+      <dt className="text-muted">Chats at once</dt>
+      <dd>Up to {p.max_sessions}</dd>
+      <dt className="text-muted">Unanswered requests</dt>
+      <dd>Denied after {Math.round(p.approval_timeout_secs / 60)} min</dd>
+    </dl>
+  );
+}
+
+function PolicyEditor({ id, name, online, admin }: { id: string; name: string; online: boolean; admin: boolean }) {
   const current = useStore((s) => s.info[id]?.policy);
   const agents = useStore((s) => s.info[id]?.agents ?? []);
+  // The policy the form started from, and the edits on top of it.
+  const [base, setBase] = useState<DevicePolicy | null>(current ?? null);
   const [p, setP] = useState<DevicePolicy | null>(current ?? null);
+  // What was last saved, and what the device reported at that moment.
+  const [sent, setSent] = useState<{ policy: DevicePolicy; before: DevicePolicy | null } | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (current && !p) setP(current);
-  }, [current, p]);
-  if (!p) return <p className="text-[14px] text-muted">The device hasn't reported its policy yet (it needs to be online once).</p>;
+  const dirty = !!(p && base && !samePolicy(p, base));
 
+  // Show what the device reports, unless you're in the middle of editing.
+  useEffect(() => {
+    if (!current) return;
+    // Saved but not applied yet: keep showing what was saved.
+    if (sent && !samePolicy(sent.policy, current) && !(sent.before && !samePolicy(sent.before, current))) return;
+    if (!p || !base || !dirty) {
+      setBase(current);
+      setP(current);
+    }
+  }, [current]);
+
+  if (!p) return <p className="text-[14px] text-muted">The device hasn't reported its policy yet (it needs to be online once).</p>;
+  if (!admin) {
+    return (
+      <div className="flex flex-col gap-3">
+        <PolicySummary p={p} agentNames={Object.fromEntries(agents.map((a) => [a.id, a.name]))} />
+        <p className="text-[13px] text-muted">{MEMBER_NOTE}</p>
+      </div>
+    );
+  }
+
+  // Applied: the device reports it. Changed but different: a file on the device keeps some of it stricter.
+  const status = !sent || !current ? null : samePolicy(sent.policy, current) ? "applied" : sent.before && !samePolicy(sent.before, current) ? "stricter" : "waiting";
   const save = async () => {
     setBusy(true);
     try {
       await core.sendPolicy(id, p);
-      toast("Policy sent. The device confirms when it's applied.");
+      setSent({ policy: p, before: current ?? null });
+      setBase(p);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), "error");
+      toast(errText(e), "error");
     } finally {
       setBusy(false);
     }
   };
-  const toggleKind = (k: string) =>
-    setP({ ...p, auto_allow_kinds: p.auto_allow_kinds.includes(k) ? p.auto_allow_kinds.filter((x) => x !== k) : [...p.auto_allow_kinds, k] });
+  const edit = (patch: Partial<DevicePolicy>) => {
+    setP({ ...p, ...patch });
+    setSent(null);
+  };
+  const toggleKind = (k: string) => edit({ auto_allow_kinds: p.auto_allow_kinds.includes(k) ? p.auto_allow_kinds.filter((x) => x !== k) : [...p.auto_allow_kinds, k] });
 
   return (
     <div className="flex flex-col gap-5">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="When you start a chat, risky actions…">
-          <PermissionSelect value={p.default_permission} onChange={(v) => setP({ ...p, default_permission: v })} />
+          <PermissionSelect value={p.default_permission} onChange={(v) => edit({ default_permission: v })} />
         </Field>
         <Field label="When the orchestrator starts one…" hint="Stricter by default: these come from an AI, not you.">
-          <PermissionSelect value={p.orchestrated_permission} onChange={(v) => setP({ ...p, orchestrated_permission: v })} />
+          <PermissionSelect value={p.orchestrated_permission} onChange={(v) => edit({ orchestrated_permission: v })} />
         </Field>
       </div>
       <div>
@@ -246,65 +525,103 @@ function PolicyEditor({ id }: { id: string }) {
           ))}
         </div>
       </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <Field label="Allowed folders" hint="Comma-separated. Empty = home folder only.">
-          <input
-            className={inputClass}
-            value={p.allowed_cwds.join(", ")}
-            onChange={(e) => setP({ ...p, allowed_cwds: e.target.value.split(",").map((x) => x.trim()).filter(Boolean) })}
-            placeholder="~"
-          />
-        </Field>
-        <Field label="Max chats at once">
-          <input className={inputClass} type="number" min={1} max={32} value={p.max_sessions} onChange={(e) => setP({ ...p, max_sessions: Number(e.target.value) || 1 })} />
+      <FolderList device={id} online={online} value={p.allowed_cwds} onChange={(v) => edit({ allowed_cwds: v })} />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Field label="Max chats at once" hint="1 to 32.">
+          <NumberInput min={1} max={32} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
         </Field>
         <Field label="Ask timeout (minutes)" hint="Unanswered requests are denied.">
-          <input
-            className={inputClass}
-            type="number"
-            min={1}
-            value={Math.round(p.approval_timeout_secs / 60)}
-            onChange={(e) => setP({ ...p, approval_timeout_secs: Math.max(1, Number(e.target.value) || 1) * 60 })}
-          />
+          <NumberInput min={1} max={1440} value={Math.max(1, Math.round(p.approval_timeout_secs / 60))} onChange={(n) => edit({ approval_timeout_secs: n * 60 })} />
         </Field>
       </div>
-      <div className="flex flex-wrap gap-4">
-        <label className="flex items-center gap-2 text-[14px]">
-          <input type="checkbox" className="accent-[var(--accent)]" checked={p.orchestrator_may_start} onChange={(e) => setP({ ...p, orchestrator_may_start: e.target.checked })} />
-          The orchestrator may start chats here
-        </label>
-      </div>
+      <label className="flex items-center gap-2 text-[14px]">
+        <input type="checkbox" className="accent-[var(--accent)]" checked={p.orchestrator_may_start} onChange={(e) => edit({ orchestrator_may_start: e.target.checked })} />
+        The orchestrator may start chats here
+      </label>
       {agents.length > 1 && (
-        <Field label="Allowed agents" hint="None ticked = all installed agents.">
+        <div className="flex flex-col gap-1.5">
+          <div className="text-[13.5px] font-medium">Allowed agents</div>
           <div className="flex flex-wrap gap-2">
             {agents.map((a) => (
-              <label key={a.id} className="flex items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-[13.5px]">
+              <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-[13.5px]">
                 <input
                   type="checkbox"
                   className="accent-[var(--accent)]"
                   checked={p.allowed_agents.includes(a.id)}
-                  onChange={() => setP({ ...p, allowed_agents: p.allowed_agents.includes(a.id) ? p.allowed_agents.filter((x) => x !== a.id) : [...p.allowed_agents, a.id] })}
+                  onChange={() => edit({ allowed_agents: p.allowed_agents.includes(a.id) ? p.allowed_agents.filter((x) => x !== a.id) : [...p.allowed_agents, a.id] })}
                 />
                 {a.name}
               </label>
             ))}
           </div>
-        </Field>
+          <span className="text-[12.5px] text-muted">None ticked = all installed agents.</span>
+        </div>
       )}
       <p className="flex items-start gap-2 text-[13px] leading-relaxed text-muted">
         <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" />
-        Signed by your account key; the device checks the signature. A local file on the device (policy.local.json) can only make this stricter.
+        Signed by your account key; the device checks the signature. Settings in a file on the device can make this stricter.
       </p>
-      <div>
-        <Button variant="primary" disabled={busy} onClick={() => void save()}>
+      <div className="flex flex-wrap items-center gap-3">
+        <Button variant="primary" disabled={busy || !dirty} onClick={() => void save()}>
           {busy ? <Spinner /> : "Save policy"}
         </Button>
+        {dirty && (
+          <Button variant="ghost" onClick={() => base && setP(base)}>
+            Discard changes
+          </Button>
+        )}
+        {!dirty && status && (
+          <span className="flex items-center gap-1.5 text-[13.5px] text-muted">
+            {status === "applied" ? (
+              <>
+                <CheckCircle2 className="size-4 text-ok" /> Applied on {name}
+              </>
+            ) : status === "stricter" ? (
+              <>
+                <CheckCircle2 className="size-4 text-ok" /> Applied on {name}; settings in a file there keep some of it stricter
+              </>
+            ) : (
+              <>
+                <Spinner /> Waiting for {name} to apply it{online ? "" : " (it's offline)"}
+              </>
+            )}
+          </span>
+        )}
       </div>
     </div>
   );
 }
 
-export function DeviceSettings({ id }: { id: string }) {
+/** "Tasks across devices": may this device host tasks, and with which orchestrator. */
+function TaskHosting({ id, host, online, admin, busy, setHost }: { id: string; host: boolean; online: boolean; admin: boolean; busy: boolean; setHost: (on: boolean) => void }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        {host && <Sparkles className="size-5 text-accent" />}
+        <span className="flex-1 text-[14.5px]">{host ? "This device can host tasks." : "This device doesn't host tasks."}</span>
+        {admin && (
+          <Button disabled={busy} onClick={() => setHost(!host)}>
+            {host ? (
+              "Stop hosting"
+            ) : (
+              <>
+                <Sparkles className="size-4" /> Let this device host tasks
+              </>
+            )}
+          </Button>
+        )}
+      </div>
+      {!admin && <p className="text-[13px] text-muted">{MEMBER_NOTE}</p>}
+      {host && (
+        <div className="border-t border-border pt-4">
+          <OrchestratorModel id={id} online={online} admin={admin} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DeviceSettingsFor({ id }: { id: string }) {
   const d = useStore((s) => s.roster?.endpoints.find((e) => e.id === id));
   const info = useStore((s) => s.info[id]);
   const note = useStore((s) => s.notes[id] ?? "");
@@ -320,76 +637,85 @@ export function DeviceSettings({ id }: { id: string }) {
     setBusy(true);
     try {
       await core.rosterEdit(op, id, arg);
-      if (op === "revoke") navigate("/");
+      if (op === "revoke") navigate("/devices");
+      else if (op === "rename") toast(`Renamed to ${arg}.`);
     } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), "error");
+      toast(errText(e), "error");
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-8 py-8">
+    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <Section title="Device">
         <div className="flex flex-col gap-4">
-          <div className="flex gap-2">
-            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} aria-label="Name" />
-            <Button disabled={busy || !name.trim() || name === d.name} onClick={() => void edit("rename", name.trim())}>
-              Rename
-            </Button>
-          </div>
-          <dl className="grid grid-cols-[140px_1fr] gap-y-2 text-[14px]">
+          {admin && (
+            <form
+              className="flex gap-2"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (name.trim() && name.trim() !== d.name) void edit("rename", name.trim());
+              }}
+            >
+              <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} aria-label="Name" />
+              <Button type="submit" disabled={busy || !name.trim() || name.trim() === d.name}>
+                Rename
+              </Button>
+            </form>
+          )}
+          <dl className="grid grid-cols-[120px_1fr] gap-y-2 text-[14px] sm:grid-cols-[140px_1fr]">
+            {!admin && (
+              <>
+                <dt className="text-muted">Name</dt>
+                <dd>{d.name}</dd>
+              </>
+            )}
             <dt className="text-muted">Hostname</dt>
-            <dd>{info?.hostname ?? "—"}</dd>
+            <dd className="min-w-0 break-words">{info?.hostname ?? "—"}</dd>
             <dt className="text-muted">System</dt>
-            <dd>{info?.os ?? "—"}</dd>
-            <dt className="text-muted">voleryd</dt>
+            <dd className="min-w-0 break-words">{info?.os ?? "—"}</dd>
+            <dt className="text-muted">Volery version</dt>
             <dd>{info?.version ?? "—"}</dd>
             <dt className="text-muted">Safety code</dt>
             <dd>
               <code>{d.safetyCode}</code>
             </dd>
           </dl>
-          <Field label="Notes for the orchestrator" hint="What this machine is for, where things live. Shown to the orchestrator in tasks. Synced, encrypted, between your browsers.">
-            <textarea className={`${inputClass} h-20 resize-y py-2`} value={note} onChange={(e) => setNote(id, e.target.value)} placeholder="e.g. Media + backups. ZFS pool at /mnt/tank." />
+          <Field
+            label="Notes for the orchestrator"
+            hint="What this machine is for, where things live. Shown to the orchestrator in tasks. Synced, encrypted, between your browsers."
+          >
+            <textarea
+              className={`${inputClass} h-20 resize-y py-2`}
+              value={note}
+              onChange={(e) => setNote(id, e.target.value)}
+              placeholder="e.g. Media + backups. ZFS pool at /mnt/tank."
+            />
           </Field>
         </div>
       </Section>
 
       <Section title="Agents" hint="AI agents installed on this device. Sign them in to their providers from here; the credentials stay on the device.">
-        <AgentsList id={id} online={online} />
+        <AgentsList id={id} online={online} admin={admin} />
       </Section>
 
       <Section title="Permissions" hint="What the agents on this device may do without asking.">
-        <PolicyEditor id={id} />
+        <PolicyEditor id={id} name={d.name} online={online} admin={admin} />
       </Section>
 
-      <Section title="Orchestration" hint="Devices that may host tasks: run the orchestrator that coordinates other devices. Each task picks one.">
-        {d.orchestratorHost ? (
-          <div className="flex items-center gap-3">
-            <Sparkles className="size-5 text-accent" />
-            <span className="flex-1 text-[14.5px]">This device can host tasks.</span>
-            <Button disabled={busy} onClick={() => void edit("orchestrator", "off")}>
-              Stop hosting
-            </Button>
-          </div>
-        ) : (
-          <Button disabled={busy} onClick={() => void edit("orchestrator", "on")}>
-            <Sparkles className="size-4" /> Let this device host tasks
+      <Section title="Tasks across devices" hint="A device that hosts tasks runs the orchestrator, which splits one request over several devices. Best on one that's always on.">
+        <TaskHosting id={id} host={d.orchestratorHost} online={online} admin={admin} busy={busy} setHost={(on) => void edit("orchestrator", on ? "on" : "off")} />
+      </Section>
+
+      {admin && (
+        <Section title="Remove device">
+          <p className="text-[14px] leading-relaxed text-muted">Its keys stop working immediately. The server disconnects it and every other device ignores it.</p>
+          <Button variant="danger" className="mt-3" onClick={() => setConfirm(true)}>
+            <Trash2 className="size-4" /> Remove {d.name}
           </Button>
-        )}
-      </Section>
-
-      <Section title="Orchestrator model" hint="The built-in orchestrator uses a model of your choice with your own key. It then shows up as an agent for tasks on this device.">
-        <OrchestratorModel id={id} online={online} admin={admin} />
-      </Section>
-
-      <Section title="Remove device">
-        <p className="text-[14px] leading-relaxed text-muted">Its keys stop working immediately. The server disconnects it and every other device ignores it.</p>
-        <Button variant="danger" className="mt-3" onClick={() => setConfirm(true)}>
-          <Trash2 className="size-4" /> Remove {d.name}
-        </Button>
-      </Section>
+        </Section>
+      )}
 
       {confirm && (
         <Modal title={`Remove ${d.name}?`} onClose={() => setConfirm(false)}>
@@ -404,4 +730,10 @@ export function DeviceSettings({ id }: { id: string }) {
       )}
     </div>
   );
+}
+
+/** Settings for one device. Keyed by id, so moving to another device's settings
+ * never carries over a half-edited policy or name. */
+export function DeviceSettings({ id }: { id: string }) {
+  return <DeviceSettingsFor key={id} id={id} />;
 }

@@ -1,5 +1,5 @@
 import { Bird, Download, KeyRound, Link2, ShieldCheck, Sparkles } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
 import { core } from "../core";
 import { setState, useStore } from "../lib/store";
@@ -40,6 +40,16 @@ export function Onboarding() {
   const [created, setCreated] = useState<{ kit: string; me: { accountId: string; endpointId: string; safetyCode: string } } | null>(null);
   const [saved, setSaved] = useState(false);
   const [linkCode, setLinkCode] = useState<{ code: string; safetyCode: string } | null>(null);
+  const [linkExpired, setLinkExpired] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  // A link code works for 15 minutes (the core stops waiting then too).
+  useEffect(() => {
+    if (!linkCode) return;
+    setLinkExpired(false);
+    const t = setTimeout(() => setLinkExpired(true), 15 * 60_000);
+    return () => clearTimeout(t);
+  }, [linkCode]);
 
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -68,7 +78,9 @@ export function Onboarding() {
   if (step === "kit" && created) {
     const download = () => {
       const blob = new Blob(
-        [`Volery recovery kit\n\nAccount: ${created.me.accountId}\nServer: ${location.origin}\n\nRecovery key:\n${created.kit}\n\nAnyone with this key can read your Volery history. Keep it offline.\n`],
+        [
+          `Volery recovery kit\n\nAccount: ${created.me.accountId}\nServer: ${location.origin}\n\nRecovery key:\n${created.kit}\n\nAnyone with this key can read your Volery history. Keep it offline.\n`,
+        ],
         { type: "text/plain" },
       );
       const a = document.createElement("a");
@@ -80,14 +92,23 @@ export function Onboarding() {
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Save your recovery key</h1>
         <p className="mt-2 text-[15px] leading-relaxed text-muted">
-          Your messages are end-to-end encrypted. If you lose every browser you use Volery in, this key is the only way back in. Nobody, including
-          the server's owner, can reset it for you.
+          Your messages are end-to-end encrypted. If you lose every browser you use Volery in, this key is the only way back in. Nobody, including the server's owner, can reset it
+          for you.
         </p>
         <div className="mt-6 rounded-xl border border-border bg-surface p-5">
           <code className="block text-center text-[17px] leading-[1.9] tracking-[0.06em] text-fg">{created.kit}</code>
         </div>
         <div className="mt-3 flex gap-2">
-          <Button onClick={() => void navigator.clipboard.writeText(created.kit)}>Copy</Button>
+          <Button
+            onClick={() =>
+              void navigator.clipboard.writeText(created.kit).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              })
+            }
+          >
+            {copied ? "Copied" : "Copy"}
+          </Button>
           <Button onClick={download}>
             <Download className="size-4" /> Download as a file
           </Button>
@@ -212,15 +233,37 @@ export function Onboarding() {
               <li>In a browser that's already signed in, open Settings → Browsers → Link a browser.</li>
               <li>Paste this code there:</li>
             </ol>
-            <div className="mt-4">
-              <CodeBox text={linkCode.code} />
+            {linkExpired ? (
+              <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired. Get a new one.</p>
+            ) : (
+              <>
+                <div className="mt-4">
+                  <CodeBox text={linkCode.code} />
+                </div>
+                <p className="mt-4 text-[14px] leading-relaxed text-muted">
+                  Name it <span className="text-fg">“{name.trim() || defaultBrowserName()}”</span> there, so you can tell your browsers apart. That browser will show a safety code.
+                  It should be <code className="text-fg">{linkCode.safetyCode}</code>.
+                </p>
+                <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
+                  <Spinner /> Waiting for approval…
+                </p>
+              </>
+            )}
+            <div className="mt-6 flex gap-2">
+              <Button
+                onClick={() => {
+                  setLinkCode(null);
+                  setStep("choose");
+                }}
+              >
+                Back
+              </Button>
+              {linkExpired && (
+                <Button variant="primary" className="flex-1" disabled={busy} onClick={() => void run(async () => setLinkCode(await core.linkStart()))}>
+                  {busy ? <Spinner /> : "Get a new link code"}
+                </Button>
+              )}
             </div>
-            <p className="mt-4 text-[14px] text-muted">
-              That browser will show a safety code. It should be <code className="text-fg">{linkCode.safetyCode}</code>.
-            </p>
-            <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
-              <Spinner /> Waiting for approval…
-            </p>
           </>
         )}
       </Shell>
@@ -248,8 +291,7 @@ export function Onboarding() {
       {setup.notice && <p className="mb-6 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[14px] leading-relaxed text-fg-soft">{setup.notice}</p>}
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Your machines, one conversation away.</h1>
       <p className="mt-3 text-[15.5px] leading-relaxed text-muted">
-        Chat with the AI agent on any of your devices, or give one task to several of them at once. Everything is end-to-end encrypted with
-        post-quantum cryptography.
+        Chat with the AI agent on any of your devices, or give one task to several of them at once. Everything is end-to-end encrypted with post-quantum cryptography.
       </p>
       <div className="mt-8 flex flex-col gap-3">
         {canCreate && <Option primary icon={Sparkles} title="Create an account" text="Start fresh. Takes a few seconds." onClick={() => setStep("create")} />}

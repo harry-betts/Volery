@@ -63,23 +63,26 @@ function DeviceCard({ id }: { id: string }) {
   );
 }
 
-export function Fleet() {
+export function Devices() {
   const devices = useStore(liveDevices);
   const onlineCount = useStore((s) => liveDevices(s).filter((d) => s.online.has(d.id)).length);
   const synced = useStore((s) => s.roster !== null);
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const [adding, setAdding] = useState(false);
 
   return (
-    <div className="mx-auto max-w-6xl px-8 py-8">
+    <div className="mx-auto max-w-6xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
-        title="Fleet"
-        subtitle={devices.length ? `${onlineCount} of ${devices.length} devices online` : undefined}
+        title="Devices"
+        subtitle={devices.length ? `${onlineCount} of ${devices.length} device${devices.length === 1 ? "" : "s"} online` : undefined}
         actions={
           devices.length > 0 && (
             <>
-              <Button onClick={() => setAdding(true)}>
-                <Plus className="size-4" /> Add device
-              </Button>
+              {admin && (
+                <Button onClick={() => setAdding(true)}>
+                  <Plus className="size-4" /> Add device
+                </Button>
+              )}
               <Link to="/tasks/new" className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110">
                 <Sparkles className="size-4" /> New task
               </Link>
@@ -91,12 +94,16 @@ export function Fleet() {
         <Empty
           title="Add your first device"
           action={
-            <Button variant="primary" onClick={() => setAdding(true)}>
-              <Plus className="size-4" /> Add a device
-            </Button>
+            admin && (
+              <Button variant="primary" onClick={() => setAdding(true)}>
+                <Plus className="size-4" /> Add a device
+              </Button>
+            )
           }
         >
-          Run one command on a server, laptop or Pi. Its AI agent (Claude Code, Hermes, Codex, …) becomes reachable from here, end-to-end encrypted.
+          Run one command on a server, laptop or Pi. Its AI agents (Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor and more) become reachable from here, end-to-end
+          encrypted.
+          {!admin && " Only admin browsers can add devices."}
         </Empty>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

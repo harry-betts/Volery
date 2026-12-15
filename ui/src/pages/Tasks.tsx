@@ -1,12 +1,13 @@
 import clsx from "clsx";
-import { Sparkles } from "lucide-react";
+import { Sparkles, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { Composer } from "../components/Chat";
-import { Badge, Button, Empty, Field, PageHeader, StatusDot, inputClass } from "../components/ui";
+import { NumberInput } from "../components/NumberInput";
+import { Badge, Button, Empty, Field, Modal, PageHeader, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import type { TaskSpec } from "../generated/TaskSpec";
-import { type SessionState, liveDevices, useStore } from "../lib/store";
+import { type SessionState, forgetSession, liveDevices, toast, useStore } from "../lib/store";
 import { SessionView } from "./DevicePage";
 
 export function TaskList() {
@@ -16,7 +17,7 @@ export function TaskList() {
       .sort((a, b) => b.created - a.created),
   );
   return (
-    <div className="mx-auto max-w-3xl px-8 py-8">
+    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Tasks"
         subtitle="One request, several devices. The orchestrator splits the work and reports back."
@@ -34,10 +35,74 @@ export function TaskList() {
             <Link key={t.id} to={`/tasks/${t.id}`} className="flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3 hover:border-border-strong">
               <StatusDot online={t.status !== "ended"} busy={t.status === "working"} />
               <span className="min-w-0 flex-1 truncate text-[14.5px]">{t.title}</span>
-              <span className="text-[13px] text-muted">{t.task!.devices.length} devices</span>
+              <span className="shrink-0 text-[13px] text-muted">
+                {t.task!.devices.length} device{t.task!.devices.length === 1 ? "" : "s"}
+                {t.status === "ended" ? " · ended" : ""}
+              </span>
             </Link>
           ))}
         </div>
+      )}
+    </div>
+  );
+}
+
+/** No device hosts tasks yet: let one, in one click. */
+function ChooseHost() {
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const devices = useStore((s) =>
+    liveDevices(s)
+      .map((d) => ({ id: d.id, name: d.name, online: s.online.has(d.id) }))
+      .sort((a, b) => Number(b.online) - Number(a.online)),
+  );
+  const [busy, setBusy] = useState<string | null>(null);
+  const host = async (id: string) => {
+    setBusy(id);
+    try {
+      await core.rosterEdit("orchestrator", id, "on");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <PageHeader title="New task" subtitle="Tasks are coordinated by an orchestrator on one of your devices, ideally one that's always on." />
+      {devices.length === 0 ? (
+        <Empty
+          title="Add a device first"
+          action={
+            <Link to="/devices" className="text-[14px] font-medium text-accent hover:underline">
+              Go to Devices →
+            </Link>
+          }
+        >
+          Tasks run on your devices. Add one, then let it host tasks.
+        </Empty>
+      ) : (
+        <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
+          <h2 className="text-[16px] font-semibold">Which device should host tasks?</h2>
+          <p className="mt-1 text-[14px] leading-relaxed text-muted">
+            {admin ? "You can change this later in the device's settings." : "Only admin browsers can choose this. Ask an admin to let one of these devices host tasks."}
+          </p>
+          <div className="mt-4 divide-y divide-border">
+            {devices.map((d) => (
+              <div key={d.id} className="flex items-center gap-3 py-2.5">
+                <StatusDot online={d.online} />
+                <span className="min-w-0 flex-1 truncate text-[14.5px]">
+                  {d.name}
+                  {!d.online && <span className="text-[13px] text-muted"> · offline</span>}
+                </span>
+                {admin && (
+                  <Button size="sm" disabled={busy !== null} onClick={() => void host(d.id)}>
+                    <Sparkles className="size-4" /> Let {d.name} host tasks
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );
@@ -68,19 +133,10 @@ export function NewTask() {
   // The built-in orchestrator is the natural choice when it's set up.
   const chosenAgent = (hostAgents.some((a) => a.id === agent) ? agent : "") || hostAgents.find((a) => a.id === "volery-orchestrator")?.id || hostAgents[0]?.id || "";
 
-  if (!host) {
-    return (
-      <div className="mx-auto max-w-3xl px-8 py-8">
-        <PageHeader title="New task" />
-        <Empty title="Let a device host tasks first">
-          Tasks are coordinated by an orchestrator on one of your devices (ideally always on). Open a device's settings and choose “Let this device host tasks”.
-        </Empty>
-      </div>
-    );
-  }
+  if (!host) return <ChooseHost />;
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6 px-8 py-8">
+    <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader title="New task" subtitle={`Coordinated by ${host.name}${host.online ? "" : " (offline: it starts when the device is back)"}.`} />
       <div>
         <div className="text-[13.5px] font-medium">Devices it may use</div>
@@ -96,7 +152,10 @@ export function NewTask() {
                   else n.add(d.id);
                   setPicked(n);
                 }}
-                className={clsx("flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors", on ? "border-accent bg-accent-soft" : "border-border bg-surface hover:border-border-strong")}
+                className={clsx(
+                  "flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors",
+                  on ? "border-accent bg-accent-soft" : "border-border bg-surface hover:border-border-strong",
+                )}
                 aria-pressed={on}
               >
                 <input type="checkbox" readOnly checked={on} className="pointer-events-none accent-[var(--accent)]" tabIndex={-1} />
@@ -107,7 +166,14 @@ export function NewTask() {
               </button>
             );
           })}
-          {candidates.length === 0 && <p className="text-[14px] text-muted">Add another device to give the orchestrator something to coordinate.</p>}
+          {candidates.length === 0 && (
+            <p className="text-[14px] text-muted">
+              Add another device to give the orchestrator something to coordinate.{" "}
+              <Link to="/devices" className="text-accent hover:underline">
+                Devices
+              </Link>
+            </p>
+          )}
         </div>
       </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -124,7 +190,8 @@ export function NewTask() {
           </Field>
         )}
         <Field label={`Orchestrator agent on ${host.name}`}>
-          <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)}>
+          <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)} disabled={hostAgents.length === 0}>
+            {hostAgents.length === 0 && <option value="">No agents reported yet</option>}
             {hostAgents.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}
@@ -133,24 +200,32 @@ export function NewTask() {
           </select>
         </Field>
         <Field label="Max device chats">
-          <input className={inputClass} type="number" min={1} max={50} value={maxSessions} onChange={(e) => setMaxSessions(Number(e.target.value) || 1)} />
+          <NumberInput min={1} max={50} value={maxSessions} onChange={setMaxSessions} />
         </Field>
         <Field label="Time limit (minutes)">
-          <input className={inputClass} type="number" min={1} max={1440} value={maxMinutes} onChange={(e) => setMaxMinutes(Number(e.target.value) || 1)} />
+          <NumberInput min={1} max={1440} value={maxMinutes} onChange={setMaxMinutes} />
         </Field>
       </div>
       <Composer
         disabled={![...picked].some((id) => id !== host.id) || !chosenAgent}
-        placeholder={picked.size === 0 ? "Pick at least one device first" : "Describe the task…"}
+        placeholder={
+          !chosenAgent
+            ? `${host.name} hasn't reported its agents yet${host.online ? "" : " (it's offline)"}`
+            : picked.size === 0
+              ? "Pick at least one device first"
+              : "Describe the task…"
+        }
         onSend={async (text) => {
           const task: TaskSpec = {
             task_id: crypto.randomUUID(),
-            devices: [...picked].filter((id) => id !== host.id).map((id) => ({
-              id,
-              name: devices.find((d) => d.id === id)?.name ?? id,
-              notes: notes[id] ?? "",
-              agents: (info[id]?.agents ?? []).map((a) => a.id),
-            })),
+            devices: [...picked]
+              .filter((id) => id !== host.id)
+              .map((id) => ({
+                id,
+                name: devices.find((d) => d.id === id)?.name ?? id,
+                notes: notes[id] ?? "",
+                agents: (info[id]?.agents ?? []).map((a) => a.id),
+              })),
             max_sessions: maxSessions,
             max_minutes: maxMinutes,
             grant: null, // signed by the core when the task is sent
@@ -204,22 +279,55 @@ export function TaskView() {
   );
   const children = useStore((s) => childIds.map((id) => s.sessions[id]));
   const hostName = useStore((s) => (task ? (s.roster?.endpoints.find((e) => e.id === task.device)?.name ?? "host") : ""));
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const lanes = useMemo(() => children.filter(Boolean), [children]);
+  const [confirm, setConfirm] = useState<"end" | "delete" | null>(null);
+  const navigate = useNavigate();
   if (!task) return <div className="p-8 text-muted">Task not found (it may still be loading).</div>;
 
+  const all = [task, ...lanes];
+  const working = all.some((x) => x.status === "working");
+  const ended = all.every((x) => x.status === "ended");
+  const send = (type: "cancel" | "session_close") =>
+    Promise.all(all.filter((x) => x.status !== "ended").map((x) => core.sendInSession(x.id, { type }).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"))));
+  const remove = async () => {
+    try {
+      // Device chats first: if one fails, the task is still there to retry from.
+      for (const x of [...lanes, task]) {
+        await core.deleteSession(x.id);
+        forgetSession(x.id);
+      }
+      navigate("/tasks");
+      toast("Task deleted.");
+    } catch (e) {
+      toast(String(e instanceof Error ? e.message : e), "error");
+    }
+  };
+
   return (
-    <div className="flex h-full">
-      <div className="flex min-w-0 flex-1 flex-col border-r border-border">
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
-          <Sparkles className="size-4 text-accent" />
-          <div className="min-w-0">
+    <div className="flex h-full flex-col lg:flex-row">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col border-border lg:border-r">
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6">
+          <Sparkles className="size-4 shrink-0 text-accent" />
+          <div className="min-w-0 flex-1">
             <h1 className="truncate text-[15px] font-semibold">{task.title}</h1>
-            <p className="text-[12.5px] text-muted">Orchestrated by {hostName} · {task.task?.devices.map((d) => d.name).join(", ")}</p>
+            <p className="truncate text-[12.5px] text-muted">
+              Orchestrated by {hostName} · {task.task?.devices.map((d) => d.name).join(", ")}
+            </p>
           </div>
-          <span className="flex-1" />
-          {task.status === "working" && (
-            <Button size="sm" onClick={() => void Promise.all([task.id, ...childIds].map((id) => core.sendInSession(id, { type: "cancel" }).catch(() => {})))}>
-              Stop everything
+          {working && (
+            <Button size="sm" variant="ghost" onClick={() => void send("cancel")} title="Stop the orchestrator and every device chat in this task">
+              <Square className="size-4" /> Stop everything
+            </Button>
+          )}
+          {!ended && (
+            <Button size="sm" variant="ghost" onClick={() => setConfirm("end")} title="End the task and stop its agent processes">
+              <X className="size-4" /> End task
+            </Button>
+          )}
+          {ended && admin && (
+            <Button size="sm" variant="ghost" onClick={() => setConfirm("delete")} title="Delete this task's history from the server">
+              <Trash2 className="size-4" /> Delete
             </Button>
           )}
         </header>
@@ -227,10 +335,12 @@ export function TaskView() {
           <SessionView session={task} compactHeader />
         </div>
       </div>
-      <aside className="flex w-[44%] max-w-[640px] shrink-0 flex-col overflow-y-auto bg-bg p-4">
+      <aside className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto border-t border-border bg-bg p-4 lg:max-h-none lg:w-[44%] lg:max-w-[640px] lg:border-t-0">
         <h2 className="mb-3 px-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Devices</h2>
         {lanes.length === 0 ? (
-          <p className="px-1 text-[14px] leading-relaxed text-muted">The orchestrator hasn't started work on any device yet.</p>
+          <p className="px-1 text-[14px] leading-relaxed text-muted">
+            {task.status === "ended" ? "No device was used." : "The orchestrator hasn't started work on any device yet."}
+          </p>
         ) : (
           <div className="flex flex-col gap-3">
             {lanes.map((s) => (
@@ -239,6 +349,43 @@ export function TaskView() {
           </div>
         )}
       </aside>
+      {confirm === "end" && (
+        <Modal title="End this task?" onClose={() => setConfirm(null)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            {lanes.length === 0 ? "The orchestrator stops" : `The orchestrator and ${lanes.length === 1 ? "its device chat" : `its ${lanes.length} device chats`} stop`}. What
+            happened so far stays readable.
+          </p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirm(null);
+                void send("session_close");
+              }}
+            >
+              End task
+            </Button>
+          </div>
+        </Modal>
+      )}
+      {confirm === "delete" && (
+        <Modal title="Delete this task?" onClose={() => setConfirm(null)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">The task and its device chats are removed from the server for all your browsers. This can't be undone.</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirm(null);
+                void remove();
+              }}
+            >
+              Delete task
+            </Button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
