@@ -51,7 +51,7 @@ static LOGS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(V
 fn device_logs() -> String {
     let mut out = String::new();
     for home in LOGS.lock().unwrap().iter() {
-        for f in ["voleryd.log", "sessiond.log"] {
+        for f in ["install.log", "voleryd.log", "sessiond.log"] {
             let text = std::fs::read_to_string(home.join(f)).unwrap_or_default();
             let tail: Vec<&str> = text.lines().rev().take(40).collect();
             out.push_str(&format!("\n--- {} (last {} lines) ---\n", home.join(f).display(), tail.len()));

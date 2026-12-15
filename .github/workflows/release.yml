@@ -78,7 +78,7 @@ jobs:
         include:
           - { arch: aarch64, target: aarch64-apple-darwin }
           - { arch: x86_64, target: x86_64-apple-darwin }
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
