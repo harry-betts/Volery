@@ -475,9 +475,9 @@ const methods: RpcMethods = {
     return { code: l.code(), safetyCode: l.safetyCode() };
   },
 
-  async linkApprove(code, name) {
+  async linkApprove(code, name, admin) {
     const offer = await request((id) => Client.frameLinkGet(id, code));
-    await request((id) => client!.frameApproveLink(id, code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array, name));
+    await request((id) => client!.frameApproveLink(id, code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array, name, admin));
     emit({ type: "roster", roster: client!.commitRoster() });
     await request((id) => client!.frameLinkComplete(id, code, offer.kemPk as Uint8Array));
     return { ok: true };
@@ -512,7 +512,13 @@ const methods: RpcMethods = {
     const isBrowser = op === "revoke" && view.endpoints.some((e) => e.id === endpoint && e.role === "client");
     try {
       await request((id) =>
-        op === "rename" ? client!.frameRename(id, endpoint, name ?? "") : op === "revoke" ? client!.frameRevoke(id, endpoint) : client!.frameSetOrchestrator(id, endpoint, name === "on"),
+        op === "rename"
+          ? client!.frameRename(id, endpoint, name ?? "")
+          : op === "revoke"
+            ? client!.frameRevoke(id, endpoint)
+            : op === "admin"
+              ? client!.frameSetAdmin(id, endpoint, name === "on")
+              : client!.frameSetOrchestrator(id, endpoint, name === "on"),
       );
     } catch (e) {
       client!.discardRoster();

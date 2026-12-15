@@ -326,3 +326,34 @@ async fn retention() {
         r => panic!("{r:?}"),
     }
 }
+
+/// Teams: a member browser works with the account but can't change it.
+#[tokio::test]
+async fn members_cannot_change_the_account() {
+    let server = start_server().await;
+    let acct = create_account("owner").unwrap();
+    let (a, _) = Connection::connect(&server).await.unwrap();
+    a.request(Request::CreateAccount { roster: acct.signed.clone(), backup_id: acct.backup_id.clone(), backup: acct.backup.clone(), signup_token: None }).await.unwrap();
+    a.authenticate(acct.keyring.account, &acct.identity).await.unwrap();
+    let teammate = Identity::generate().unwrap();
+    let mut e = account::entry_for(&acct.keyring, Role::Client, teammate.id, teammate.sig_pk(), teammate.kem_pk_bytes(), "teammate").unwrap();
+    e.admin = false;
+    let (r2, s2) = next_roster(acct.identity.id, &acct.identity.sig, &acct.signed, &acct.roster, |r| r.entries.push(e)).unwrap();
+    a.request(Request::PublishRoster { roster: s2.clone() }).await.unwrap();
+
+    let (m, _) = Connection::connect(&server).await.unwrap();
+    m.authenticate(acct.keyring.account, &teammate).await.unwrap();
+    // The member can't sign the next roster (e.g. to remove the owner)…
+    assert!(next_roster(teammate.id, &teammate.sig, &s2, &r2, |r| r.entries[0].revoked = true).is_err());
+    let mut forged = r2.clone();
+    forged.version += 1;
+    forged.prev = s2.digest();
+    forged.entries[0].revoked = true;
+    let signed = forged.sign(teammate.id, &teammate.sig).unwrap();
+    assert!(m.request(Request::PublishRoster { roster: signed }).await.is_err());
+    // …or delete history or change retention.
+    assert!(m.request(Request::SetRetention { days: 1 }).await.is_err());
+    assert!(m.request(Request::DeleteSession { session: volery_core::new_id().unwrap() }).await.is_err());
+    // But it is part of the account.
+    assert!(m.request(Request::GetSettings).await.is_ok());
+}

@@ -134,12 +134,12 @@ export interface RpcMethods {
   createAccount(name: string, signupToken?: string): Promise<Me & { recoveryKit: string }>;
   recover(kit: string, name: string): Promise<Me>;
   linkStart(): Promise<{ code: string; safetyCode: string }>;
-  linkApprove(code: string, name: string): Promise<{ ok: true }>;
+  linkApprove(code: string, name: string, admin: boolean): Promise<{ ok: true }>;
   createEnrolToken(): Promise<{ token: string; code: string; expiresAt: number }>;
   verifyEnrolment(p: EnrolPending): Promise<{ hostname: string; os: string; safetyCode: string }>;
   approveDevice(p: EnrolPending, name: string): Promise<{ ok: true }>;
   /** `orchestrator`: `name` is "on" or "off" (can this device host tasks). */
-  rosterEdit(op: "rename" | "revoke" | "orchestrator", endpoint: string, name?: string): Promise<{ ok: true }>;
+  rosterEdit(op: "rename" | "revoke" | "orchestrator" | "admin", endpoint: string, name?: string): Promise<{ ok: true }>;
   /** Loads the next page of the session index (older than what's loaded). */
   moreSessions(): Promise<{ ok: true }>;
   /** Loads a session's latest records, or the page before `before`. */

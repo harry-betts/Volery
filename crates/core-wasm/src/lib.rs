@@ -694,12 +694,29 @@ impl Client {
     /// Verifies the new browser's offer and proposes a roster including it.
     #[wasm_bindgen(js_name = frameApproveLink)]
     #[allow(clippy::too_many_arguments)]
-    pub fn frame_approve_link(&mut self, rid: u32, code: &str, endpoint: &str, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], name: &str) -> Result<Vec<u8>, JsError> {
+    pub fn frame_approve_link(&mut self, rid: u32, code: &str, endpoint: &str, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], name: &str, admin: bool) -> Result<Vec<u8>, JsError> {
         let c = LinkCode::decode(code).map_err(js)?;
         let eid = id(endpoint)?;
         c.verify(&eid, sig_pk, kem_pk, mac).map_err(|_| JsError::new("that code doesn't match the browser asking to join"))?;
-        let entry = account::entry_for(&self.keyring, Role::Client, eid, sig_pk.to_vec(), kem_pk.to_vec(), name).map_err(js)?;
+        let mut entry = account::entry_for(&self.keyring, Role::Client, eid, sig_pk.to_vec(), kem_pk.to_vec(), name).map_err(js)?;
+        // A member (e.g. a teammate) can chat, approve and run things, but not
+        // add or remove devices and browsers, change policies or delete history.
+        entry.admin = admin;
         self.propose(rid, |r| r.entries.push(entry))
+    }
+
+    /// Makes a linked browser an admin, or a member.
+    #[wasm_bindgen(js_name = frameSetAdmin)]
+    pub fn frame_set_admin(&mut self, rid: u32, endpoint: &str, admin: bool) -> Result<Vec<u8>, JsError> {
+        let eid = id(endpoint)?;
+        if eid == self.me.id && !admin {
+            return Err(JsError::new("you can't take admin rights from the browser you're using"));
+        }
+        self.propose(rid, |r| {
+            if let Some(e) = r.entries.iter_mut().find(|e| e.id == eid && e.role == Role::Client && !e.revoked) {
+                e.admin = admin;
+            }
+        })
     }
 
     /// After the roster is committed: hand the keyring to the new browser.

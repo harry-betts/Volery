@@ -152,6 +152,7 @@ function Card({ title, icon: Icon, children, action }: { title: string; icon: ty
 function LinkBrowser({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState("");
   const [name, setName] = useState("New browser");
+  const [admin, setAdmin] = useState(true);
   const [busy, setBusy] = useState(false);
   return (
     <Modal title="Link a browser" onClose={onClose}>
@@ -161,7 +162,7 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
         onSubmit={(e) => {
           e.preventDefault();
           setBusy(true);
-          core.linkApprove(code.trim(), name.trim() || "Browser").then(
+          core.linkApprove(code.trim(), name.trim() || "Browser", admin).then(
             () => {
               toast("Browser linked.");
               onClose();
@@ -179,7 +180,16 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
         <Field label="Name it">
           <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
-        <p className="text-[13px] leading-relaxed text-muted">The new browser gets a copy of your account keys, encrypted so only it can open them.</p>
+        <label className="flex items-start gap-3 rounded-lg border border-border p-3">
+          <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} className="mt-1 accent-[var(--accent)]" />
+          <span className="text-[14px] leading-relaxed">
+            <span className="font-medium">Admin</span>
+            <span className="block text-[13px] text-muted">
+              Can add and remove devices and browsers, change policies and delete history. Untick for a teammate who should only chat, approve and work in workspaces.
+            </span>
+          </span>
+        </label>
+        <p className="text-[13px] leading-relaxed text-muted">The new browser gets a copy of your account keys, encrypted so only it can open them: it can read your history.</p>
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>
             Cancel
@@ -231,9 +241,14 @@ export function Settings() {
                 </div>
                 <div className="text-[12.5px] text-muted">
                   Safety code <code>{c.safetyCode}</code>
-                  {!c.admin && " · can't change the account"}
+                  {c.admin ? " · admin" : " · member"}
                 </div>
               </div>
+              {!c.isMe && admin && (
+                <Button size="sm" variant="ghost" onClick={() => void core.rosterEdit("admin", c.id, c.admin ? "off" : "on").then(() => toast(c.admin ? `${c.name} is now a member.` : `${c.name} is now an admin.`), (e) => toast(String(e), "error"))}>
+                  {c.admin ? "Make member" : "Make admin"}
+                </Button>
+              )}
               {!c.isMe && admin && (
                 <Button
                   size="sm"
