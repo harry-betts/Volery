@@ -273,7 +273,17 @@ export function ChatItems({ session, agentName }: { session: SessionState; agent
   return (
     <>
       <LoadEarlier session={session} />
-      {shown.filter((it) => !isQuietResolution(it)).map((it) => {
+      {shown.filter((it) => !isQuietResolution(it)).map((it) => (
+        // Off-screen items skip layout and paint: long chats stay fast.
+        <div key={it.id} className="cv-auto">
+          {renderItem(it)}
+        </div>
+      ))}
+      {session.status === "working" && !waiting && !session.live.some((i) => i.kind === "agent") && <Working />}
+    </>
+  );
+
+  function renderItem(it: Item) {
         switch (it.kind) {
           case "user":
             return <UserMessage key={it.id} it={it} />;
@@ -294,10 +304,7 @@ export function ChatItems({ session, agentName }: { session: SessionState; agent
               </p>
             );
         }
-      })}
-      {session.status === "working" && !waiting && !session.live.some((i) => i.kind === "agent") && <Working />}
-    </>
-  );
+  }
 }
 
 export function Composer({

@@ -101,6 +101,8 @@ export interface State {
   removed: boolean;
   /** Notes per device, kept in this browser only (v1). */
   notes: Record<string, string>;
+  /** Per session: the activity time last seen in this browser (for unread). */
+  seen: Record<string, number>;
 }
 
 let state: State = {
@@ -119,6 +121,7 @@ let state: State = {
   toasts: [],
   removed: false,
   notes: JSON.parse(localStorage.getItem("volery-notes") ?? "{}"),
+  seen: JSON.parse(localStorage.getItem("volery-seen") ?? "{}"),
 };
 
 const subs = new Set<() => void>();
@@ -141,14 +144,17 @@ export function getState() {
   return state;
 }
 
-function shallowEqual(a: unknown, b: unknown): boolean {
+/** Structural equality a few levels deep: selectors may build fresh arrays
+ * and objects (of stable store values) without causing re-renders. */
+function shallowEqual(a: unknown, b: unknown, depth = 3): boolean {
   if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (depth === 0 || typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
   if (a instanceof Set && b instanceof Set) return a.size === b.size && [...a].every((x) => b.has(x));
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((x, i) => shallowEqual(x, b[i], depth - 1));
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
   const ka = Object.keys(a);
   const kb = Object.keys(b);
-  return ka.length === kb.length && ka.every((k) => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+  return ka.length === kb.length && ka.every((k) => shallowEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth - 1));
 }
 
 function subscribe(cb: () => void) {
@@ -191,7 +197,42 @@ export function setNote(device: string, text: string) {
   });
 }
 
+/** Marks a session as read up to its latest activity. */
+export function markSeen(id: string, at: number) {
+  setState((s) => {
+    if ((s.seen[id] ?? 0) >= at) return {};
+    const seen = { ...s.seen, [id]: at };
+    // Keep the map small: the 500 most recent.
+    const entries = Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, 500);
+    const trimmed = Object.fromEntries(entries);
+    localStorage.setItem("volery-seen", JSON.stringify(trimmed));
+    return { seen: trimmed };
+  });
+}
+
+export function timeAgo(ms: number) {
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  const d = Math.round(s / 86400);
+  return d === 1 ? "yesterday" : `${d} days ago`;
+}
+
 // ------------------------------------------------------------ derived --
+
+export function isUnread(s: State, x: SessionState) {
+  return x.lastActivity > (s.seen[x.id] ?? 0) && x.openedBy !== "orchestrator";
+}
+
+/** Last thing the agent said, for previews. */
+export function lastAgentText(x: SessionState): string {
+  for (let i = x.items.length - 1; i >= 0; i--) {
+    const it = x.items[i];
+    if (it.kind === "agent") return it.text;
+  }
+  return "";
+}
 
 export function endpointName(s: State, id: string | null | undefined): string {
   if (!id) return "Unknown";

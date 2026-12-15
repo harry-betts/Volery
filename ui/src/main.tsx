@@ -10,6 +10,7 @@ import { getState, setState, useStore } from "./lib/store";
 import { Approvals } from "./pages/Approvals";
 import { DevicePage } from "./pages/DevicePage";
 import { Fleet } from "./pages/Fleet";
+import { Inbox } from "./pages/Inbox";
 import { Onboarding } from "./pages/Onboarding";
 import { Settings } from "./pages/Settings";
 import { NewTask, TaskList, TaskView } from "./pages/Tasks";
@@ -21,7 +22,8 @@ const router = createBrowserRouter([
   {
     element: <Layout />,
     children: [
-      { path: "/", element: <Fleet /> },
+      { path: "/", element: <Inbox /> },
+      { path: "/devices", element: <Fleet /> },
       { path: "/device/:id", element: <DevicePage /> },
       { path: "/device/:id/s/:sid", element: <DevicePage /> },
       { path: "/device/:id/:tab", element: <DevicePage /> },
@@ -30,7 +32,7 @@ const router = createBrowserRouter([
       { path: "/tasks/new", element: <NewTask /> },
       { path: "/tasks/:sid", element: <TaskView /> },
       { path: "/settings", element: <Settings /> },
-      { path: "*", element: <Fleet /> },
+      { path: "*", element: <Inbox /> },
     ],
   },
 ]);

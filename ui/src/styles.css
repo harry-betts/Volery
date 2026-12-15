@@ -234,3 +234,9 @@
 .animate-pulse-dot {
   animation: pulse-dot 1.6s ease-in-out infinite;
 }
+
+/* Long chats: let the browser skip layout/paint for items far off-screen. */
+.cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}

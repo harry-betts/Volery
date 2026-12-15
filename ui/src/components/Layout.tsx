@@ -1,10 +1,11 @@
 import clsx from "clsx";
-import { Bell, Bird, LayoutGrid, ListTodo, Moon, Plus, Settings, Sun, WifiOff } from "lucide-react";
+import { Bird, Inbox, LayoutGrid, ListTodo, Moon, Plus, Search, Settings, Sun, WifiOff } from "lucide-react";
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router";
-import { liveDevices, pendingApprovals, useStore } from "../lib/store";
+import { isUnread, liveDevices, pendingApprovals, useStore } from "../lib/store";
 import { useTheme } from "../lib/theme";
 import { AddDevice } from "./AddDevice";
+import { CommandPalette } from "./CommandPalette";
 import { StatusDot } from "./ui";
 
 const navClass = ({ isActive }: { isActive: boolean }) =>
@@ -33,6 +34,7 @@ export function Layout() {
   const devices = useStore(liveDevices);
   const online = useStore((s) => s.online);
   const approvals = useStore((s) => pendingApprovals(s).length);
+  const unread = useStore((s) => Object.values(s.sessions).filter((x) => x.status === "idle" && isUnread(s, x)).length);
   const workingKey = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.status === "working")
@@ -54,15 +56,25 @@ export function Layout() {
           <span className="text-[15px] font-semibold tracking-[-0.01em]">Volery</span>
         </div>
 
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))}
+          className="mx-3 mb-1 flex h-9 items-center gap-2.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[13.5px] text-muted hover:border-border-strong hover:text-fg-soft"
+        >
+          <Search className="size-4" />
+          <span className="flex-1 text-left">Search</span>
+          <kbd className="text-[11.5px]">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
+        </button>
         <nav className="flex flex-col gap-0.5 px-3 py-2">
           <NavLink to="/" end className={navClass}>
-            <LayoutGrid className="size-[17px] shrink-0" strokeWidth={1.8} />
-            <span className="flex-1">Fleet</span>
+            <Inbox className="size-[17px] shrink-0" strokeWidth={1.8} />
+            <span className="flex-1">Inbox</span>
+            {approvals > 0 && <span className="rounded-full bg-warn-soft px-1.5 text-[12px] font-semibold tabular-nums text-warn" title="Waiting for approval">{approvals}</span>}
+            {unread > 0 && <span className="rounded-full bg-accent-soft px-1.5 text-[12px] font-semibold tabular-nums text-accent" title="Unread replies">{unread}</span>}
           </NavLink>
-          <NavLink to="/approvals" className={navClass}>
-            <Bell className="size-[17px] shrink-0" strokeWidth={1.8} />
-            <span className="flex-1">Approvals</span>
-            {approvals > 0 && <span className="rounded-full bg-warn-soft px-1.5 text-[12px] font-semibold tabular-nums text-warn">{approvals}</span>}
+          <NavLink to="/devices" className={navClass}>
+            <LayoutGrid className="size-[17px] shrink-0" strokeWidth={1.8} />
+            <span className="flex-1">Devices</span>
           </NavLink>
           <NavLink to="/tasks" className={navClass}>
             <ListTodo className="size-[17px] shrink-0" strokeWidth={1.8} />
@@ -107,6 +119,7 @@ export function Layout() {
         <Outlet />
       </main>
       {adding && <AddDevice onClose={() => setAdding(false)} />}
+      <CommandPalette onAddDevice={() => setAdding(true)} onToggleTheme={toggleTheme} />
     </div>
   );
 }

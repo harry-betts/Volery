@@ -1,0 +1,142 @@
+// ⌘K / Ctrl+K: jump anywhere or start something, from the keyboard.
+
+import clsx from "clsx";
+import { Inbox, LayoutGrid, ListTodo, MessageSquarePlus, Monitor, MessagesSquare, Plus, Search, Settings, Sparkles, SunMoon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router";
+import { liveDevices, timeAgo, useStore } from "../lib/store";
+
+type Cmd = { id: string; label: string; hint?: string; icon: typeof Inbox; run: () => void; keywords?: string };
+
+export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: () => void; onToggleTheme: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const [sel, setSel] = useState(0);
+  const navigate = useNavigate();
+  const input = useRef<HTMLInputElement>(null);
+  const devices = useStore(liveDevices);
+  const sessions = useStore((s) =>
+    Object.values(s.sessions)
+      .sort((a, b) => b.lastActivity - a.lastActivity)
+      .slice(0, 200)
+      .map((x) => ({ id: x.id, title: x.title, device: x.device, task: !!x.task, at: x.lastActivity })),
+  );
+  const names = useStore((s) => Object.fromEntries((s.roster?.endpoints ?? []).map((e) => [e.id, e.name])));
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setOpen((o) => !o);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  useEffect(() => {
+    if (open) {
+      setQ("");
+      setSel(0);
+      setTimeout(() => input.current?.focus(), 0);
+    }
+  }, [open]);
+
+  const go = (path: string) => () => navigate(path);
+  const commands = useMemo<Cmd[]>(() => {
+    const base: Cmd[] = [
+      { id: "inbox", label: "Inbox", icon: Inbox, run: go("/") },
+      { id: "devices", label: "Devices", icon: LayoutGrid, run: go("/devices") },
+      { id: "tasks", label: "Tasks", icon: ListTodo, run: go("/tasks") },
+      { id: "new-task", label: "New task across devices", icon: Sparkles, run: go("/tasks/new"), keywords: "orchestrate" },
+      { id: "settings", label: "Settings", icon: Settings, run: go("/settings"), keywords: "browsers recovery retention" },
+      { id: "add-device", label: "Add a device", icon: Plus, run: onAddDevice, keywords: "enrol join install" },
+      { id: "theme", label: "Toggle light / dark theme", icon: SunMoon, run: onToggleTheme },
+    ];
+    for (const d of devices) {
+      base.push({ id: `chat-${d.id}`, label: `New chat on ${d.name}`, icon: MessageSquarePlus, run: go(`/device/${d.id}`), keywords: "start agent" });
+      base.push({ id: `dev-${d.id}`, label: `${d.name} settings`, hint: "Device", icon: Monitor, run: go(`/device/${d.id}/settings`), keywords: "policy" });
+    }
+    for (const x of sessions) {
+      base.push({
+        id: `s-${x.id}`,
+        label: x.title || "Untitled chat",
+        hint: `${names[x.device] ?? "Device"} · ${timeAgo(x.at)}`,
+        icon: x.task ? Sparkles : MessagesSquare,
+        run: go(x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`),
+      });
+    }
+    return base;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [devices, sessions, names]);
+
+  const results = useMemo(() => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return commands.slice(0, 30);
+    return commands.filter((c) => words.every((w) => `${c.label} ${c.hint ?? ""} ${c.keywords ?? ""}`.toLowerCase().includes(w))).slice(0, 30);
+  }, [q, commands]);
+
+  if (!open) return null;
+  const pick = (c: Cmd | undefined) => {
+    if (!c) return;
+    setOpen(false);
+    c.run();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-4 pt-[14vh] backdrop-blur-[2px]" onMouseDown={() => setOpen(false)}>
+      <div
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-surface shadow-card"
+        role="dialog"
+        aria-label="Command palette"
+        onMouseDown={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center gap-3 border-b border-border px-4">
+          <Search className="size-[18px] shrink-0 text-muted" />
+          <input
+            ref={input}
+            value={q}
+            onChange={(e) => {
+              setQ(e.target.value);
+              setSel(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setSel((i) => Math.min(i + 1, results.length - 1));
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setSel((i) => Math.max(i - 1, 0));
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                pick(results[sel]);
+              } else if (e.key === "Escape") {
+                setOpen(false);
+              }
+            }}
+            placeholder="Search chats, devices, actions…"
+            className="h-13 min-w-0 flex-1 bg-transparent py-3.5 text-[15.5px] text-fg outline-none placeholder:text-muted"
+            aria-label="Search"
+          />
+          <kbd className="rounded border border-border px-1.5 text-[11.5px] text-muted">Esc</kbd>
+        </div>
+        <ul className="max-h-[52vh] overflow-y-auto p-2" role="listbox">
+          {results.length === 0 && <li className="px-3 py-6 text-center text-[14px] text-muted">Nothing matches.</li>}
+          {results.map((c, i) => (
+            <li key={c.id} role="option" aria-selected={i === sel}>
+              <button
+                type="button"
+                onMouseEnter={() => setSel(i)}
+                onClick={() => pick(c)}
+                className={clsx("flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[14.5px]", i === sel ? "bg-surface-3 text-fg" : "text-fg-soft")}
+              >
+                <c.icon className="size-[17px] shrink-0 text-muted" strokeWidth={1.8} />
+                <span className="min-w-0 flex-1 truncate">{c.label}</span>
+                {c.hint && <span className="shrink-0 text-[12.5px] text-muted">{c.hint}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}

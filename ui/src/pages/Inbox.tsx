@@ -1,0 +1,146 @@
+// Home: everything that needs you, across all devices, most urgent first.
+// Needs approval → waiting for your reply → running → recently finished.
+
+import clsx from "clsx";
+import { CheckCheck, Inbox as InboxIcon, Sparkles } from "lucide-react";
+import { Link } from "react-router";
+import { PermissionCard } from "../components/Chat";
+import { Button, Empty, PageHeader, StatusDot } from "../components/ui";
+import { type SessionState, type State, endpointName, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
+
+const RECENT_DAYS = 7;
+
+function groups(s: State) {
+  const all = Object.values(s.sessions).sort((a, b) => b.lastActivity - a.lastActivity);
+  const waitingIds = new Set(pendingApprovals(s).map((a) => a.session.id));
+  const recentCut = Date.now() - RECENT_DAYS * 86_400_000;
+  const reply: SessionState[] = [];
+  const running: SessionState[] = [];
+  const finished: SessionState[] = [];
+  for (const x of all) {
+    if (waitingIds.has(x.id)) continue;
+    if (x.status === "working") running.push(x);
+    else if (x.status === "idle" && isUnread(s, x)) reply.push(x);
+    else if (x.lastActivity > recentCut) finished.push(x);
+  }
+  return { reply, running, finished: finished.slice(0, 30) };
+}
+
+function Row({ x }: { x: SessionState }) {
+  const device = useStore((s) => endpointName(s, x.device));
+  const unread = useStore((s) => isUnread(s, x));
+  const preview = lastAgentText(x).replace(/\s+/g, " ").trim();
+  return (
+    <Link
+      to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`}
+      className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2"
+    >
+      <span className="pt-1.5">
+        <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className={clsx("min-w-0 flex-1 truncate text-[14.5px]", unread ? "font-semibold text-fg" : "text-fg-soft")}>{x.title || "Untitled chat"}</span>
+          <span className="shrink-0 text-[12.5px] tabular-nums text-muted">{timeAgo(x.lastActivity)}</span>
+        </div>
+        <div className="flex items-center gap-1.5 text-[13px] text-muted">
+          {x.task && <Sparkles className="size-3.5 shrink-0 text-accent" />}
+          <span className="shrink-0">{device}</span>
+          {preview && (
+            <>
+              <span>·</span>
+              <span className="truncate">{preview}</span>
+            </>
+          )}
+        </div>
+      </div>
+      {unread && <span className="mt-2 size-2 shrink-0 rounded-full bg-accent" aria-label="Unread" />}
+    </Link>
+  );
+}
+
+function Section({ title, count, children }: { title: string; count: number; children: React.ReactNode }) {
+  if (count === 0) return null;
+  return (
+    <section className="flex flex-col gap-1">
+      <h2 className="mb-1 flex items-center gap-2 px-3 text-[12.5px] font-medium uppercase tracking-[0.06em] text-muted">
+        {title} <span className="tabular-nums">{count}</span>
+      </h2>
+      {children}
+    </section>
+  );
+}
+
+export function Inbox() {
+  const approvals = useStore(pendingApprovals);
+  const names = useStore((s) => Object.fromEntries((s.roster?.endpoints ?? []).map((e) => [e.id, e.name])));
+  const g = useStore((s) => {
+    const r = groups(s);
+    return [r.reply, r.running, r.finished] as const;
+  });
+  const [reply, running, finished] = g;
+  const hasDevices = useStore((s) => (s.roster?.endpoints ?? []).some((e) => e.role === "device" && !e.revoked));
+  const empty = approvals.length + reply.length + running.length + finished.length === 0;
+
+  return (
+    <div className="mx-auto max-w-3xl px-8 py-8">
+      <PageHeader
+        title="Inbox"
+        subtitle="What needs you, across all your devices."
+        actions={
+          reply.length > 0 && (
+            <Button size="sm" variant="ghost" onClick={() => reply.forEach((x) => markSeen(x.id, x.lastActivity))}>
+              <CheckCheck className="size-4" /> Mark all read
+            </Button>
+          )
+        }
+      />
+      {empty ? (
+        <Empty
+          title={hasDevices ? "All caught up" : "Nothing here yet"}
+          action={
+            !hasDevices && (
+              <Link to="/devices" className="text-[14px] font-medium text-accent hover:underline">
+                Add your first device →
+              </Link>
+            )
+          }
+        >
+          {hasDevices ? "Approvals, replies and running work from every device show up here." : "Add a device, then chat with its agent from here."}
+        </Empty>
+      ) : (
+        <div className="flex flex-col gap-8">
+          <Section title="Needs your approval" count={approvals.length}>
+            <div className="flex flex-col gap-5 px-3">
+              {approvals.map(({ session, item }) => (
+                <div key={item.id}>
+                  <Link to={`/device/${session.device}/s/${session.id}`} className="mb-2 block text-[13.5px] text-muted hover:text-fg">
+                    <span className="font-medium text-fg-soft">{names[session.device] ?? "Device"}</span> · {session.title || "Chat"}
+                  </Link>
+                  <PermissionCard it={item} session={session} compact />
+                </div>
+              ))}
+            </div>
+          </Section>
+          <Section title="Waiting for your reply" count={reply.length}>
+            {reply.map((x) => (
+              <Row key={x.id} x={x} />
+            ))}
+          </Section>
+          <Section title="Running" count={running.length}>
+            {running.map((x) => (
+              <Row key={x.id} x={x} />
+            ))}
+          </Section>
+          <Section title={`Recently finished`} count={finished.length}>
+            {finished.map((x) => (
+              <Row key={x.id} x={x} />
+            ))}
+          </Section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export { InboxIcon };

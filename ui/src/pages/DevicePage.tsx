@@ -6,7 +6,7 @@ import { ChatItems, Composer } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { Badge, Button, Field, Modal, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
-import { type SessionState, forgetSession, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
 import { DeviceSettings } from "./DeviceSettings";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
@@ -154,6 +154,11 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   useEffect(() => {
     if (stick.current) void bottom.current?.scrollIntoView({ block: "end" });
   }, [session.items, session.live]);
+
+  // Viewing a chat reads it.
+  useEffect(() => {
+    if (document.visibilityState === "visible") markSeen(session.id, session.lastActivity);
+  }, [session.id, session.lastActivity]);
 
   const ended = session.status === "ended";
   return (

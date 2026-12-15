@@ -4,14 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { AddDevice } from "../components/AddDevice";
 import { Badge, Button, Empty, Meter, PageHeader, StatusDot } from "../components/ui";
-import { liveDevices, pendingApprovals, useStore } from "../lib/store";
-
-function timeAgo(ms: number) {
-  const s = Math.round((Date.now() - ms) / 1000);
-  if (s < 90) return "just now";
-  if (s < 3600) return `${Math.round(s / 60)} min ago`;
-  return `${Math.round(s / 3600)} h ago`;
-}
+import { liveDevices, pendingApprovals, timeAgo, useStore } from "../lib/store";
 
 function DeviceCard({ id }: { id: string }) {
   const d = useStore((s) => s.roster?.endpoints.find((e) => e.id === id));
