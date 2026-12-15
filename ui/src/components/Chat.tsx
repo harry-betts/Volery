@@ -1,12 +1,29 @@
 import clsx from "clsx";
-import { ArrowUp, Brain, Check, ChevronRight, FileDiff, ImagePlus, ListChecks, LoaderCircle, Lock, MoreHorizontal, ShieldAlert, Square, Terminal, X } from "lucide-react";
+import {
+  ArrowUp,
+  Brain,
+  Check,
+  ChevronRight,
+  Copy,
+  FileDiff,
+  ImagePlus,
+  ListChecks,
+  LoaderCircle,
+  Lock,
+  MoreHorizontal,
+  RotateCcw,
+  ShieldAlert,
+  Square,
+  Terminal,
+  X,
+} from "lucide-react";
 import type { AgentInfo } from "../generated/AgentInfo";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment } from "../generated/Attachment";
 import { lineDiff } from "../lib/diff";
 import { core } from "../core";
-import { type Item, type SessionState, toast } from "../lib/store";
+import { type Item, type SessionState, toast, useStore } from "../lib/store";
 import { Markdown } from "./Markdown";
 import { Button } from "./ui";
 
@@ -47,8 +64,42 @@ function Meta({ name, at }: { name: string; at: number }) {
   );
 }
 
-function UserMessage({ it }: { it: Extract<Item, { kind: "user" }> }) {
+/** Copies text, with a fallback for pages served without HTTPS (no Clipboard API there). */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return ok;
+  }
+}
+
+/** Puts a message back into the message box (to retry or resend it). */
+export type Resend = (text: string, images: Attachment[]) => void;
+
+function attachments(it: Extract<Item, { kind: "user" }>): Attachment[] {
+  return (it.images ?? []).map((im) => ({ mime_type: im.mime_type, data: im.data, name: null }));
+}
+
+/** Set by the store on own messages that couldn't be delivered (when it tracks that). */
+function sendFailed(it: Item) {
+  const x = it as { failed?: unknown; sendState?: unknown };
+  return x.failed === true || x.sendState === "failed";
+}
+
+function UserMessage({ it, onResend }: { it: Extract<Item, { kind: "user" }>; onResend?: Resend }) {
   const orch = it.author === "Orchestrator";
+  // A first message with images opens the chat with an empty prompt; the images follow.
+  if (!it.text && !it.images?.length) return null;
   return (
     <div className="flex gap-3.5">
       <Avatar who={orch ? "orchestrator" : "user"} label={orch ? "◆" : it.author.slice(0, 1).toUpperCase()} />
@@ -62,18 +113,84 @@ function UserMessage({ it }: { it: Extract<Item, { kind: "user" }> }) {
             ))}
           </div>
         )}
+        {it.mine && sendFailed(it) && (
+          <p className="mt-1.5 text-[13px] text-danger">
+            Not sent
+            {onResend && (
+              <>
+                {" · "}
+                <button type="button" className="font-medium underline-offset-2 hover:underline" onClick={() => onResend(it.text, attachments(it))}>
+                  Retry
+                </button>
+              </>
+            )}
+          </p>
+        )}
       </div>
     </div>
   );
 }
 
+// Shown on hover or keyboard focus; always on touch screens (no hover there).
+const REVEAL = "opacity-0 transition-opacity focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
+
 function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>; agentName: string }) {
+  const body = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
+  // A copy button in the corner of each code block. The Markdown is set as
+  // HTML, so the buttons are added after it renders (again when it changes).
+  useEffect(() => {
+    for (const pre of body.current?.querySelectorAll("pre") ?? []) {
+      if (pre.parentElement?.dataset.code) continue;
+      const wrap = document.createElement("div");
+      wrap.dataset.code = "1";
+      wrap.className = "group/code relative";
+      pre.replaceWith(wrap);
+      wrap.append(pre);
+      const b = document.createElement("button");
+      b.type = "button";
+      b.dataset.copy = "1";
+      b.textContent = "Copy";
+      b.setAttribute("aria-label", "Copy code");
+      b.className = `absolute right-2 top-2 rounded-md border border-border bg-surface px-2 py-0.5 font-sans text-[12px] text-muted hover:text-fg group-hover/code:opacity-100 ${REVEAL}`;
+      wrap.append(b);
+    }
+  }, [it.text]);
   return (
-    <div className="flex gap-3.5">
+    <div className="group/msg flex gap-3.5">
       <Avatar who="agent" label="AI" />
       <div className="min-w-0 flex-1">
         <Meta name={agentName} at={it.at} />
-        <Markdown text={it.text} />
+        <div
+          ref={body}
+          onClick={(e) => {
+            const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-copy]");
+            const code = b?.parentElement?.querySelector("pre")?.textContent;
+            if (!b || code == null) return;
+            void copyText(code.replace(/\n$/, "")).then((ok) => {
+              b.textContent = ok ? "Copied" : "Couldn't copy";
+              setTimeout(() => (b.textContent = "Copy"), 1500);
+            });
+          }}
+        >
+          <Markdown text={it.text} />
+        </div>
+        {it.done && it.text.trim() && (
+          <button
+            type="button"
+            className={clsx("mt-1.5 flex items-center gap-1.5 rounded-md py-0.5 text-[12.5px] text-muted hover:text-fg group-hover/msg:opacity-100", REVEAL)}
+            onClick={() =>
+              void copyText(it.text).then((ok) => {
+                if (!ok) return toast("Couldn't copy to the clipboard.", "error");
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              })
+            }
+            title="Copy this reply (Markdown)"
+          >
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} {copied ? "Copied" : "Copy"}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -189,8 +306,57 @@ function Plan({ it }: { it: Extract<Item, { kind: "plan" }> }) {
   );
 }
 
-export function PermissionCard({ it, session, compact }: { it: Extract<Item, { kind: "permission" }>; session: Pick<SessionState, "id">; compact?: boolean }) {
+/** A command line or a file path (not a tool's title), for wording what "allow again" covers. */
+function looksLikePath(s: string) {
+  return /^[~/.]|^[A-Za-z]:\\/.test(s) && !/\s/.test(s);
+}
+
+/**
+ * What the approval is about, in plain words. "Allow for this chat" on the
+ * device matches the same kind of tool with exactly the same command or path
+ * (crates/daemon/src/run.rs, allow_key), so the wording says just that.
+ */
+function permissionWording(kind: string | undefined, summary: string) {
+  const path = looksLikePath(summary);
+  switch (kind) {
+    case "execute":
+      return {
+        title: "Run this command?",
+        again: "Allow this command for this chat",
+        hint: "This exact command runs without asking again in this chat. A different command still asks.",
+      };
+    case "edit":
+      return path
+        ? { title: "Change this file?", again: "Allow edits to this file for this chat", hint: "Further edits to this file don't ask again in this chat. Other files still ask." }
+        : { title: "Change files?", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+    case "delete":
+      return { title: "Delete this?", again: "Allow this again for this chat", hint: "The same deletion doesn't ask again in this chat. Anything different still asks." };
+    case "move":
+      return { title: "Move or rename this?", again: "Allow this again for this chat", hint: "The same move doesn't ask again in this chat. Anything different still asks." };
+    case "read":
+      return path
+        ? { title: "Read this file?", again: "Allow reading this file for this chat", hint: "Reading this file doesn't ask again in this chat. Other files still ask." }
+        : { title: "Read files?", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+    case "fetch":
+      return { title: "Fetch from the web?", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+    default:
+      return { title: "Approval needed", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+  }
+}
+
+export function PermissionCard({
+  it,
+  session,
+  compact,
+}: {
+  it: Extract<Item, { kind: "permission" }>;
+  session: Pick<SessionState, "id"> & { device?: string };
+  compact?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === session.device)?.name ?? "the device");
+  const online = useStore((s) => (session.device ? s.online.has(session.device) : true));
   const riskTone = { low: "text-ok", medium: "text-warn", high: "text-danger" }[it.risk];
 
   if (it.state !== "pending") {
@@ -208,32 +374,50 @@ export function PermissionCard({ it, session, compact }: { it: Extract<Item, { k
     setBusy(true);
     try {
       await core.sendInSession(session.id, { type: "permission_response", request_id: it.requestId, decision, scope });
+      // The card changes when the device answers; until then say where it is.
+      setSent(true);
     } catch (e) {
       toast(String(e instanceof Error ? e.message : e), "error");
       setBusy(false);
     }
   };
 
+  const words = permissionWording(it.toolKind, it.summary);
+  const diffs = it.diffs ?? [];
   return (
     <div className={clsx("max-w-[80ch] rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
       <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
-        <ShieldAlert className="size-[18px] text-warn" />
-        {it.orchestrated ? "The orchestrator's agent wants to run this" : "Approval needed"}
-        <span className={clsx("ml-auto text-[12px] font-medium uppercase tracking-[0.05em]", riskTone)}>{it.risk} risk</span>
+        <ShieldAlert className="size-[18px] shrink-0 text-warn" />
+        {it.orchestrated ? `The orchestrator's agent asks: ${words.title.toLowerCase()}` : words.title}
+        <span className={clsx("ml-auto shrink-0 text-[12px] font-medium uppercase tracking-[0.05em]", riskTone)}>{it.risk} risk</span>
       </div>
-      <p className="mt-1 text-[13px] text-muted">{it.tool}</p>
+      {it.tool !== it.summary && <p className="mt-1 text-[13px] text-muted">{it.tool}</p>}
       <pre className="mt-2.5 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13.5px] text-fg">{it.summary}</pre>
-      <div className="mt-4 flex flex-wrap gap-2">
-        <Button variant="primary" disabled={busy} onClick={() => void answer("allow", "once")}>
-          Allow once
-        </Button>
-        <Button disabled={busy} onClick={() => void answer("allow", "session")} title="Approves this exact command again for the rest of this chat. Anything different still asks.">
-          Allow this exact command for the session
-        </Button>
-        <Button variant="danger" disabled={busy} onClick={() => void answer("deny", "once")}>
-          Deny
-        </Button>
-      </div>
+      {diffs.length > 0 && (
+        <div className="mt-2.5 overflow-hidden rounded-lg border border-border bg-bg">
+          {diffs.map((d) => (
+            <Diff key={d.path} path={d.path} oldText={d.oldText} newText={d.newText} />
+          ))}
+        </div>
+      )}
+      {sent ? (
+        <p className="mt-4 flex items-center gap-2 text-[13.5px] text-fg-soft">
+          <LoaderCircle className="size-4 shrink-0 animate-spin text-muted" />
+          {online ? `Sent. Waiting for ${deviceName}…` : `Sent. ${deviceName} is offline; it gets your answer when it's back.`}
+        </p>
+      ) : (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button variant="primary" disabled={busy} onClick={() => void answer("allow", "once")}>
+            Allow once
+          </Button>
+          <Button disabled={busy} onClick={() => void answer("allow", "session")} title={words.hint}>
+            {words.again}
+          </Button>
+          <Button variant="danger" disabled={busy} onClick={() => void answer("deny", "once")}>
+            Deny
+          </Button>
+        </div>
+      )}
     </div>
   );
 }
@@ -276,44 +460,58 @@ function LoadEarlier({ session }: { session: SessionState }) {
   );
 }
 
-export function ChatItems({ session, agentName }: { session: SessionState; agentName: string }) {
+export function ChatItems({ session, agentName, onResend }: { session: SessionState; agentName: string; onResend?: Resend }) {
   const waiting = session.items.some((i) => i.kind === "permission" && i.state === "pending");
   // Durable records, then what's streaming in for the current turn.
   const shown = session.live.length ? [...session.items, ...session.live] : session.items;
+  // After a failed turn (an error since your last message): offer to send it again.
+  let mine = -1;
+  for (let i = shown.length - 1; i >= 0 && mine < 0; i--) if (shown[i].kind === "user" && (shown[i] as { mine: boolean }).mine) mine = i;
+  const failed = mine >= 0 && shown.slice(mine + 1).some((i) => i.kind === "note" && i.tone === "error");
+  const retry = onResend && failed && session.status !== "working" ? (shown[mine] as Extract<Item, { kind: "user" }>) : null;
   return (
     <>
       <LoadEarlier session={session} />
-      {shown.filter((it) => !isQuietResolution(it)).map((it) => (
-        // Off-screen items skip layout and paint: long chats stay fast.
-        <div key={it.id} className="cv-auto">
-          {renderItem(it)}
+      {shown
+        .filter((it) => !isQuietResolution(it))
+        .map((it) => (
+          // Off-screen items skip layout and paint: long chats stay fast.
+          <div key={it.id} className="cv-auto">
+            {renderItem(it)}
+          </div>
+        ))}
+      {retry && (
+        <div className="ml-[42px]">
+          <Button size="sm" onClick={() => onResend!(retry.text, attachments(retry))} title="Puts your last message back in the message box">
+            <RotateCcw className="size-4" /> {session.status === "ended" ? "Send it in a new chat" : "Try again"}
+          </Button>
         </div>
-      ))}
+      )}
       {session.status === "working" && !waiting && !session.live.some((i) => i.kind === "agent") && <Working />}
     </>
   );
 
   function renderItem(it: Item) {
-        switch (it.kind) {
-          case "user":
-            return <UserMessage key={it.id} it={it} />;
-          case "agent":
-            return <AgentMessage key={it.id} it={it} agentName={agentName} />;
-          case "thought":
-            return <Thought key={it.id} it={it} />;
-          case "tool":
-            return <Tool key={it.id} it={it} />;
-          case "plan":
-            return <Plan key={it.id} it={it} />;
-          case "permission":
-            return <PermissionCard key={it.id} it={it} session={session} />;
-          case "note":
-            return (
-              <p key={it.id} className={clsx("ml-[42px] text-[13.5px]", it.tone === "error" ? "text-danger" : "text-muted")}>
-                {it.text}
-              </p>
-            );
-        }
+    switch (it.kind) {
+      case "user":
+        return <UserMessage key={it.id} it={it} onResend={onResend} />;
+      case "agent":
+        return <AgentMessage key={it.id} it={it} agentName={agentName} />;
+      case "thought":
+        return <Thought key={it.id} it={it} />;
+      case "tool":
+        return <Tool key={it.id} it={it} />;
+      case "plan":
+        return <Plan key={it.id} it={it} />;
+      case "permission":
+        return <PermissionCard key={it.id} it={it} session={session} />;
+      case "note":
+        return (
+          <p key={it.id} className={clsx("ml-[42px] text-[13.5px]", it.tone === "error" ? "text-danger" : "text-muted")}>
+            {it.text}
+          </p>
+        );
+    }
   }
 }
 
@@ -357,6 +555,11 @@ async function toAttachment(f: File): Promise<Attachment> {
   return { mime_type: f.type || "image/png", data: btoa(bin), name: f.name || null };
 }
 
+/** Thrown from `onSend` to keep the draft in the box without an error message
+ * (the caller has already said what to do, e.g. opened the sign-in dialog). */
+export class KeepDraft extends Error {}
+
+const ENCRYPTION = "End-to-end encrypted with post-quantum keys (X-Wing key exchange, Ed25519 + ML-DSA-65 signatures).";
 
 export function Composer({
   onSend,
@@ -370,6 +573,7 @@ export function Composer({
   onSetConfig,
   allowImages,
   agent,
+  fill,
 }: {
   onSend: (text: string, images: Attachment[]) => Promise<void> | void;
   disabled?: boolean;
@@ -383,12 +587,24 @@ export function Composer({
   allowImages?: boolean;
   /** What the device knows about this agent (its defaults). */
   agent?: AgentInfo;
+  /** Puts this into the box (to retry or resend a message); a new `n` fills it again. */
+  fill?: { text: string; images?: Attachment[]; n: number } | null;
 }) {
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<Attachment[]>([]);
+  const [text, setText] = useState(fill?.text ?? "");
+  const [images, setImages] = useState<Attachment[]>(fill?.images ?? []);
   const [slashSel, setSlashSel] = useState(0);
+  const [slashClosed, setSlashClosed] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
+
+  const fillN = fill?.n;
+  useEffect(() => {
+    if (fillN === undefined || !fill) return;
+    setText(fill.text);
+    setImages(fill.images ?? []);
+    ref.current?.focus();
+    // Only when asked again (a new n), not when the parent re-renders.
+  }, [fillN]);
 
   useEffect(() => {
     const el = ref.current;
@@ -400,15 +616,15 @@ export function Composer({
   // Slash commands the agent offers, while typing the command name.
   const slash = useMemo(() => {
     const m = /^\/(\S*)$/.exec(text);
-    if (!m || !controls?.commands?.length) return [];
+    if (!m || slashClosed || !controls?.commands?.length) return [];
     return controls.commands.filter((c) => c.name.toLowerCase().startsWith(m[1].toLowerCase())).slice(0, 8);
-  }, [text, controls?.commands]);
+  }, [text, slashClosed, controls?.commands]);
 
   const addFiles = async (files: Iterable<File>) => {
     const list = [...files].filter((f) => f.type.startsWith("image/"));
     if (!list.length) return;
     if (!allowImages) {
-      toast("Images can be attached once the chat has started.", "error");
+      toast("Images can't be attached here.", "error");
       return;
     }
     const next = [...images];
@@ -439,7 +655,7 @@ export function Composer({
     } catch (e) {
       setText(t);
       setImages(imgs);
-      toast(e instanceof Error ? e.message : String(e), "error");
+      if (!(e instanceof KeepDraft)) toast(e instanceof Error ? e.message : String(e), "error");
     }
   };
 
@@ -521,6 +737,7 @@ export function Composer({
         onChange={(e) => {
           setText(e.target.value);
           setSlashSel(0);
+          setSlashClosed(false);
         }}
         onPaste={(e) => {
           const files = [...e.clipboardData.files];
@@ -530,19 +747,29 @@ export function Composer({
           }
         }}
         onKeyDown={(e) => {
+          // Enter that confirms an input-method candidate (Safari reports it with keyCode 229).
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (slash.length) {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              setSlashClosed(true);
+              return;
+            }
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               setSlashSel((i) => (e.key === "ArrowDown" ? Math.min(i + 1, slash.length - 1) : Math.max(i - 1, 0)));
               return;
             }
-            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+            // Enter on a command typed in full sends it; otherwise it completes the highlighted one.
+            const typed = text.slice(1).toLowerCase();
+            const complete = slash.some((c) => c.name.toLowerCase() === typed);
+            if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !complete)) {
               e.preventDefault();
               pickSlash(slash[slashSel].name);
               return;
             }
           }
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             void send(e.altKey);
           }
@@ -555,7 +782,15 @@ export function Composer({
         {allowImages && (
           <>
             <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files).then(() => (e.target.value = ""))} />
-            <Button size="sm" variant="ghost" className="size-8 px-0" onClick={() => file.current?.click()} disabled={disabled} title="Attach images (or paste them)" aria-label="Attach images">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="size-8 px-0"
+              onClick={() => file.current?.click()}
+              disabled={disabled}
+              title="Attach images (or paste them)"
+              aria-label="Attach images"
+            >
               <ImagePlus className="size-4" />
             </Button>
           </>
@@ -573,15 +808,24 @@ export function Composer({
           {onSetConfig && mainSelects.map(optSelect)}
           {onSetConfig && moreSelects.length > 0 && (
             <details className="relative">
-              <summary className="flex h-7 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-[12.5px] text-muted hover:bg-surface-2 hover:text-fg" title="More settings">
+              <summary
+                className="flex h-7 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-[12.5px] text-muted hover:bg-surface-2 hover:text-fg"
+                title="More settings"
+              >
                 <MoreHorizontal className="size-4" /> More
               </summary>
-              <div className="absolute bottom-full left-0 z-20 mb-2 flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">{moreSelects.map(optSelect)}</div>
+              <div className="absolute bottom-full left-0 z-20 mb-2 flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">
+                {moreSelects.map(optSelect)}
+              </div>
             </details>
           )}
-          {!modes.length && !selects.length && (
-            <span className="flex items-center gap-1.5 text-[12px] text-muted">
+          {!modes.length && !selects.length ? (
+            <span className="flex items-center gap-1.5 text-[12px] text-muted" title={ENCRYPTION}>
               <Lock className="size-3.5" /> End-to-end encrypted
+            </span>
+          ) : (
+            <span className="grid size-7 place-items-center text-muted" title={ENCRYPTION} aria-label={ENCRYPTION}>
+              <Lock className="size-3.5" />
             </span>
           )}
         </div>
@@ -594,7 +838,15 @@ export function Composer({
           </Button>
         )}
         {(!working || hasText) && (
-          <Button variant="primary" size="sm" onClick={() => void send()} disabled={disabled || !hasText} aria-label="Send" className="size-8 px-0" title={working ? "Send after this turn" : "Send"}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => void send()}
+            disabled={disabled || !hasText}
+            aria-label="Send"
+            className="size-8 px-0"
+            title={working ? "Send after this turn" : "Send"}
+          >
             <ArrowUp className="size-4" strokeWidth={2.4} />
           </Button>
         )}
