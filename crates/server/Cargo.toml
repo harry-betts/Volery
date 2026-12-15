@@ -3,7 +3,7 @@ name = "volery-server"
 description = "Volery coordination server: routes end-to-end encrypted envelopes, never reads them"
 version.workspace = true
 edition.workspace = true
-license = "AGPL-3.0-or-later"
+license.workspace = true
 repository.workspace = true
 
 [[bin]]

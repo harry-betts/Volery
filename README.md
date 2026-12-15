@@ -75,4 +75,4 @@ Bug reports and ideas: [GitHub issues](https://github.com/harry-betts/Volery/iss
 
 ## Licence
 
-Server (`crates/server`): [AGPL-3.0-or-later](crates/server/LICENSE). Everything else: [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+[GNU AGPL-3.0-or-later](LICENSE). You can use, change and share Volery, including running your own version as a service, as long as you publish the source of your changes under the same licence.
