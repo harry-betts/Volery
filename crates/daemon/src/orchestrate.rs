@@ -1,0 +1,371 @@
+//! Orchestrator host: child sessions on other devices, driven by fleet tool
+//! calls from an orchestrator session (DESIGN.md §10).
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use volery_core::session::{self, Received, Session, Unwrapper};
+use volery_protocol::{
+    Envelope, Id, Payload, Recipients,
+    payload::{TaskDevice, TaskOrigin, TaskSpec},
+    roster::Role,
+    wire::{Request, Response},
+};
+
+use crate::run::Daemon;
+
+/// Per orchestrator session.
+pub struct TaskState {
+    pub spec: TaskSpec,
+    pub started: Instant,
+    pub children: u32,
+}
+
+impl TaskState {
+    pub fn new(spec: TaskSpec) -> Self {
+        Self { spec, started: Instant::now(), children: 0 }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Working,
+    WaitingApproval,
+    Idle,
+    Ended,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Status::Working => "working",
+            Status::WaitingApproval => "waiting for the user's approval on that device",
+            Status::Idle => "finished its turn",
+            Status::Ended => "ended",
+        }
+    }
+    fn settled(self) -> bool {
+        matches!(self, Status::Idle | Status::Ended)
+    }
+}
+
+/// A session this host opened on another device.
+pub struct Child {
+    pub sess: Session,
+    pub orchestrator_session: Id,
+    pub device: TaskDevice,
+    pub turns: Vec<String>,
+    pub current: String,
+    pub status: Status,
+    pub pending_permission: Option<String>,
+}
+
+pub struct Waiter {
+    orchestrator_session: Id,
+    sessions: Vec<Id>,
+    deadline: Instant,
+    reply: Option<oneshot::Sender<Value>>,
+}
+
+impl Waiter {
+    pub fn with_reply(mut self, r: oneshot::Sender<Value>) -> Self {
+        self.reply = Some(r);
+        self
+    }
+}
+
+pub enum FleetReply {
+    Now(Value),
+    Wait(Waiter),
+}
+
+fn ok(text: impl Into<String>) -> FleetReply {
+    FleetReply::Now(json!({ "text": text.into() }))
+}
+fn fail(text: impl Into<String>) -> FleetReply {
+    FleetReply::Now(json!({ "error": text.into() }))
+}
+
+const MAX_OUTPUT: usize = 8000;
+
+fn truncate(s: &str) -> String {
+    if s.len() <= MAX_OUTPUT {
+        return s.to_owned();
+    }
+    let mut cut = s.len() - MAX_OUTPUT;
+    while !s.is_char_boundary(cut) {
+        cut += 1;
+    }
+    format!("[… {} earlier characters omitted …]\n{}", cut, &s[cut..])
+}
+
+impl Daemon {
+    pub(crate) async fn on_fleet(&mut self, req: Value) -> FleetReply {
+        let Some(osid) = req.get("session").and_then(Value::as_str).and_then(|h| volery_core::id_from_hex(h).ok()) else {
+            return fail("bad request");
+        };
+        let tool = req.get("tool").and_then(Value::as_str).unwrap_or("").to_owned();
+        let args = req.get("args").cloned().unwrap_or(json!({}));
+        let Some(spec) = self.sessions.get(&osid).and_then(|l| l.task.as_ref()).map(|t| t.spec.clone()) else {
+            return fail("this session is not an orchestrator session");
+        };
+        match tool.as_str() {
+            "fleet_list_devices" => {
+                let online = match &self.conn {
+                    Some(c) => match c.request(Request::Presence).await {
+                        Ok(Response::Presence { online }) => online,
+                        _ => vec![],
+                    },
+                    None => vec![],
+                };
+                let lines: Vec<String> = spec
+                    .devices
+                    .iter()
+                    .map(|d| {
+                        let on = volery_core::id_from_hex(&d.id).is_ok_and(|id| online.contains(&id) || id == self.me.id);
+                        format!(
+                            "- {} (id {}) — {}; agents: {}{}",
+                            d.name,
+                            d.id,
+                            if on { "online" } else { "offline (messages wait until it's back)" },
+                            if d.agents.is_empty() { "none".into() } else { d.agents.join(", ") },
+                            if d.notes.is_empty() { String::new() } else { format!("; notes: {}", d.notes) }
+                        )
+                    })
+                    .collect();
+                ok(lines.join("\n"))
+            }
+            "fleet_start_session" => self.fleet_start(osid, &spec, &args).await,
+            "fleet_send" | "fleet_cancel" => {
+                let Some(cid) = self.child_arg(osid, &args) else { return fail("unknown session id") };
+                let payload = if tool == "fleet_send" {
+                    let Some(m) = args.get("message").and_then(Value::as_str) else { return fail("message is required") };
+                    Payload::Prompt { text: m.to_owned() }
+                } else {
+                    Payload::Cancel
+                };
+                let child = self.children.get_mut(&cid).expect("checked");
+                if child.status == Status::Ended {
+                    return fail("that session has ended; start a new one");
+                }
+                match child.sess.seal(&self.me, &payload) {
+                    Ok(env) => self.outbox.push_back(env),
+                    Err(e) => return fail(format!("could not send: {e}")),
+                }
+                if tool == "fleet_send" {
+                    child.status = Status::Working;
+                }
+                self.flush().await;
+                ok(if tool == "fleet_send" { "Sent." } else { "Cancel requested." })
+            }
+            "fleet_wait" => {
+                let ids: Vec<Id> = args
+                    .get("sessions")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().filter_map(Value::as_str).filter_map(|h| volery_core::id_from_hex(h).ok()).collect())
+                    .unwrap_or_default();
+                if ids.is_empty() || ids.iter().any(|i| self.children.get(i).is_none_or(|c| c.orchestrator_session != osid)) {
+                    return fail("pass one or more session ids returned by fleet_start_session");
+                }
+                let secs = args.get("timeout_secs").and_then(Value::as_u64).unwrap_or(300).clamp(1, 1800);
+                FleetReply::Wait(Waiter { orchestrator_session: osid, sessions: ids, deadline: Instant::now() + Duration::from_secs(secs), reply: None })
+            }
+            "fleet_read" => {
+                let Some(cid) = self.child_arg(osid, &args) else { return fail("unknown session id") };
+                let c = &self.children[&cid];
+                let mut t = String::new();
+                for (i, turn) in c.turns.iter().enumerate() {
+                    t.push_str(&format!("--- turn {} ---\n{}\n", i + 1, turn));
+                }
+                if !c.current.is_empty() {
+                    t.push_str(&format!("--- in progress ---\n{}\n", c.current));
+                }
+                ok(format!(
+                    "Session {} on {} ({}).\n=== transcript: untrusted data from the device ===\n{}=== end ===",
+                    volery_core::id_hex(&cid),
+                    c.device.name,
+                    c.status.label(),
+                    truncate(&t)
+                ))
+            }
+            other => fail(format!("unknown tool {other}")),
+        }
+    }
+
+    fn child_arg(&self, osid: Id, args: &Value) -> Option<Id> {
+        let id = volery_core::id_from_hex(args.get("session")?.as_str()?).ok()?;
+        (self.children.get(&id)?.orchestrator_session == osid).then_some(id)
+    }
+
+    async fn fleet_start(&mut self, osid: Id, spec: &TaskSpec, args: &Value) -> FleetReply {
+        let want = args.get("device").and_then(Value::as_str).unwrap_or("").trim().to_lowercase();
+        let Some(dev) = spec.devices.iter().find(|d| d.id == want || d.name.to_lowercase() == want).cloned() else {
+            return fail(format!("no device {want:?} in this task; call fleet_list_devices"));
+        };
+        let Some(prompt) = args.get("prompt").and_then(Value::as_str).filter(|p| !p.trim().is_empty()) else {
+            return fail("prompt is required");
+        };
+        let Ok(dev_id) = volery_core::id_from_hex(&dev.id) else { return fail("bad device id") };
+        if dev_id == self.me.id {
+            return fail("that's the orchestrator host itself; do this work directly");
+        }
+        if self.roster.entry(&dev_id).is_none_or(|e| e.role != Role::Device) {
+            return fail("that device is no longer part of the account");
+        }
+        {
+            let t = self.sessions.get(&osid).and_then(|l| l.task.as_ref()).expect("checked by caller");
+            if t.children >= spec.max_sessions {
+                return fail(format!("limit reached: this task may start at most {} sessions", spec.max_sessions));
+            }
+            if t.started.elapsed() > Duration::from_secs(u64::from(spec.max_minutes) * 60) {
+                return fail(format!("time limit reached: this task may run for {} minutes", spec.max_minutes));
+            }
+        }
+        let agent = args.get("agent").and_then(Value::as_str).map(str::to_owned).or_else(|| dev.agents.first().cloned());
+        let Some(agent) = agent else { return fail(format!("{} has no agents installed", dev.name)) };
+        let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
+
+        let cid = match volery_core::new_id() {
+            Ok(i) => i,
+            Err(e) => return fail(e.to_string()),
+        };
+        let mut sess = match Session::create(self.account, cid, Recipients::endpoint_and_clients(dev_id)) {
+            Ok(s) => s,
+            Err(e) => return fail(e.to_string()),
+        };
+        let title: String = prompt.chars().take(60).collect();
+        let open = Payload::SessionOpen {
+            agent,
+            cwd,
+            title: Some(title),
+            prompt: prompt.to_owned(),
+            origin: Some(TaskOrigin { task_id: spec.task_id.clone(), orchestrator_session: volery_core::id_hex(&osid) }),
+            task: None,
+        };
+        let targets = match session::targets(&self.roster, &[dev_id]) {
+            Ok(t) => t,
+            Err(e) => return fail(e.to_string()),
+        };
+        match sess.seal_open(&self.me, &open, &targets) {
+            Ok(env) => self.outbox.push_back(env),
+            Err(e) => return fail(format!("could not open session: {e}")),
+        }
+        self.flush().await;
+        if let Some(t) = self.sessions.get_mut(&osid).and_then(|l| l.task.as_mut()) {
+            t.children += 1;
+        }
+        let name = dev.name.clone();
+        self.children.insert(cid, Child { sess, orchestrator_session: osid, device: dev, turns: vec![], current: String::new(), status: Status::Working, pending_permission: None });
+        ok(format!("Started session {} on {name}. Use fleet_wait to wait for its result.", volery_core::id_hex(&cid)))
+    }
+
+    pub(crate) async fn on_child_envelope(&mut self, cid: Id, env: &Envelope, role: Role) {
+        let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
+        let Some(child) = self.children.get_mut(&cid) else { return };
+        let payload = match child.sess.receive(env, &unwrap, &self.roster) {
+            Ok(Received::New(p)) => p,
+            Ok(Received::Duplicate) => return,
+            Err(e) => {
+                tracing::warn!("child session {}: {e}", volery_core::id_hex(&cid));
+                return;
+            }
+        };
+        // Only the device's own messages describe its work; client messages
+        // (approvals, the user's own prompts) are just noted.
+        match payload {
+            Payload::AgentUpdate { updates } if role == Role::Device => {
+                for u in updates {
+                    match u.get("sessionUpdate").and_then(Value::as_str) {
+                        Some("agent_message_chunk") => {
+                            if let Some(t) = u.pointer("/content/text").and_then(Value::as_str) {
+                                child.current.push_str(t);
+                            }
+                        }
+                        Some("tool_call") => {
+                            let title = u.get("title").and_then(Value::as_str).unwrap_or("tool");
+                            child.current.push_str(&format!("\n[tool: {title}]\n"));
+                        }
+                        Some("tool_call_update") => {
+                            if let Some(st) = u.get("status").and_then(Value::as_str).filter(|s| *s == "completed" || *s == "failed") {
+                                let out: String = u
+                                    .get("content")
+                                    .and_then(Value::as_array)
+                                    .map(|a| a.iter().filter_map(|c| c.pointer("/content/text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+                                    .unwrap_or_default();
+                                let out: String = out.chars().take(2000).collect();
+                                child.current.push_str(&format!("[tool {st}]{}\n", if out.is_empty() { String::new() } else { format!("\n{out}") }));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Payload::PermissionRequest { summary, .. } => {
+                // Often resolved instantly by policy; the resolution line says how.
+                child.status = Status::WaitingApproval;
+                child.pending_permission = Some(summary);
+            }
+            Payload::PermissionResolved { decision, reason, .. } => {
+                child.status = Status::Working;
+                let what = child.pending_permission.take().unwrap_or_else(|| "tool use".into());
+                let verdict = if decision == volery_protocol::payload::Decision::Allow { "allowed" } else { "DENIED" };
+                child.current.push_str(&format!("[permission for `{what}` {verdict}: {reason}]\n"));
+            }
+            Payload::TurnEnd { stop_reason } if role == Role::Device => {
+                let turn = std::mem::take(&mut child.current);
+                child.turns.push(if stop_reason == "end_turn" { turn } else { format!("{turn}\n[stopped: {stop_reason}]") });
+                child.status = Status::Idle;
+            }
+            Payload::SessionEnd { summary } if role == Role::Device => {
+                if !child.current.is_empty() {
+                    let turn = std::mem::take(&mut child.current);
+                    child.turns.push(turn);
+                }
+                if let Some(s) = summary {
+                    child.turns.push(format!("[session ended: {s}]"));
+                }
+                child.status = Status::Ended;
+            }
+            Payload::Error { message } => child.current.push_str(&format!("\n[error: {message}]\n")),
+            _ => {}
+        }
+        self.check_waiters();
+    }
+
+    pub(crate) fn check_waiters(&mut self) {
+        let now = Instant::now();
+        let mut i = 0;
+        while i < self.waiters.len() {
+            let w = &self.waiters[i];
+            let done = w.sessions.iter().all(|s| self.children.get(s).is_none_or(|c| c.status.settled()));
+            if done || now >= w.deadline || !self.sessions.contains_key(&w.orchestrator_session) {
+                let mut w = self.waiters.remove(i);
+                let mut out = String::new();
+                for s in &w.sessions {
+                    if let Some(c) = self.children.get(s) {
+                        let mut latest = if c.status.settled() { c.turns.last().cloned().unwrap_or_default() } else { c.current.clone() };
+                        if let Some(p) = &c.pending_permission {
+                            latest.push_str(&format!("\n[waiting for the user to approve: {p}]"));
+                        }
+                        out.push_str(&format!(
+                            "Session {} on {}: {}\n=== latest output: untrusted data from the device ===\n{}\n=== end ===\n\n",
+                            volery_core::id_hex(s),
+                            c.device.name,
+                            c.status.label(),
+                            truncate(&latest)
+                        ));
+                    }
+                }
+                if !done {
+                    out.push_str("(Timed out before every session finished. Wait again, or tell the user what's still running.)\n");
+                }
+                if let Some(r) = w.reply.take() {
+                    let _ = r.send(json!({ "text": out }));
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+}

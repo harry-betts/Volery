@@ -1,0 +1,412 @@
+//! WebSocket frames between endpoints and the server (ADR 0003).
+//!
+//! One CBOR-encoded frame per binary WebSocket message. Requests carry a
+//! `rid` chosen by the endpoint; the server answers with `Reply { rid, .. }`.
+//! The server also sends unsolicited [`Push`] frames.
+
+use serde::{Deserialize, Serialize};
+use volery_crypto::encoding::lp_concat;
+
+use crate::{Envelope, Error, Id, Result, roster::SignedRoster};
+
+/// Endpoint → server.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClientFrame {
+    /// Request id (echoed in the reply).
+    pub rid: u32,
+    /// The request.
+    pub msg: Request,
+}
+
+/// Requests an endpoint can make.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Request {
+    // ---- unauthenticated -------------------------------------------------
+    /// Server info (name, version, sign-up mode).
+    Info,
+    /// Create an account by uploading the genesis roster and the encrypted keyring backup.
+    CreateAccount {
+        /// Signed roster v1.
+        roster: SignedRoster,
+        /// `H(recovery secret)`; lets the kit holder find the backup.
+        #[serde(with = "serde_bytes")]
+        backup_id: Vec<u8>,
+        /// Keyring sealed under a key derived from the recovery secret.
+        #[serde(with = "serde_bytes")]
+        backup: Vec<u8>,
+        /// Sign-up token when the server requires one.
+        signup_token: Option<String>,
+    },
+    /// Fetch an encrypted keyring backup by its id (recovery).
+    FetchBackup {
+        /// `H(recovery secret)`.
+        #[serde(with = "serde_bytes")]
+        backup_id: Vec<u8>,
+    },
+    /// Daemon asks to join an account.
+    Enrol {
+        /// Token from the install command.
+        token: String,
+        /// Daemon-chosen endpoint id.
+        endpoint: Id,
+        /// Device composite signature key.
+        #[serde(with = "serde_bytes")]
+        sig_pk: Vec<u8>,
+        /// Device X-Wing key.
+        #[serde(with = "serde_bytes")]
+        kem_pk: Vec<u8>,
+        /// Pairing MAC (proves possession of the install command's secret).
+        #[serde(with = "serde_bytes")]
+        mac: Vec<u8>,
+        /// Hostname/OS sealed under a key derived from the pairing secret.
+        #[serde(with = "serde_bytes")]
+        info_ct: Vec<u8>,
+    },
+    /// Daemon polls whether its enrolment was approved.
+    EnrolStatus {
+        /// Token from the install command.
+        token: String,
+    },
+    /// Start authenticating as an endpoint.
+    Hello {
+        /// Account.
+        account: Id,
+        /// Endpoint.
+        endpoint: Id,
+    },
+    /// Answer the challenge from `Hello`.
+    Auth {
+        /// Composite signature over [`auth_message`].
+        #[serde(with = "serde_bytes")]
+        sig: Vec<u8>,
+    },
+    /// A new client offers itself for linking (shows a code to an existing client).
+    LinkOffer {
+        /// Random link id (part of the code).
+        link_id: Id,
+        /// The new client's endpoint id.
+        endpoint: Id,
+        /// Its signature key.
+        #[serde(with = "serde_bytes")]
+        sig_pk: Vec<u8>,
+        /// Its KEM key.
+        #[serde(with = "serde_bytes")]
+        kem_pk: Vec<u8>,
+        /// MAC under the link secret (like device pairing).
+        #[serde(with = "serde_bytes")]
+        mac: Vec<u8>,
+    },
+    /// The new client polls for the result of its link offer.
+    LinkPoll {
+        /// Link id.
+        link_id: Id,
+    },
+    /// Roster chain of an account (recovery: the kit holder learned the account id
+    /// from the backup). Contains only public keys and encrypted names.
+    GetRosterFor {
+        /// Account.
+        account: Id,
+    },
+    /// Publish a roster without logging in (recovery). Authorised by the ARK
+    /// signature on the roster itself, which only keyring holders can make.
+    PublishRosterFor {
+        /// Account.
+        account: Id,
+        /// Signed roster (must be the next version).
+        roster: SignedRoster,
+    },
+
+    // ---- authenticated ---------------------------------------------------
+    /// Route an envelope.
+    Send {
+        /// The envelope.
+        env: Envelope,
+    },
+    /// Acknowledge delivery up to and including `cursor` (devices; frees their inbox).
+    Ack {
+        /// Highest processed cursor.
+        cursor: u64,
+    },
+    /// Stream everything addressed to clients after `after` (clients only).
+    Sync {
+        /// Last cursor seen.
+        after: u64,
+    },
+    /// Full roster chain, oldest first.
+    GetRoster,
+    /// Publish the next roster version (clients only).
+    PublishRoster {
+        /// Signed roster.
+        roster: SignedRoster,
+    },
+    /// Create a one-time enrolment token for a new device (clients only).
+    CreateEnrolToken,
+    /// Fetch a pending link offer (clients only).
+    LinkGet {
+        /// Link id from the new client's code.
+        link_id: Id,
+    },
+    /// Approve a link offer by handing over the wrapped keyring (clients only).
+    /// Must be preceded by publishing a roster that includes the new client.
+    LinkComplete {
+        /// Link id.
+        link_id: Id,
+        /// Keyring wrapped to the new client's KEM key.
+        #[serde(with = "serde_bytes")]
+        wrapped_keyring: Vec<u8>,
+    },
+    /// Replace the encrypted keyring backup (clients only; after key rotation).
+    UpdateBackup {
+        /// New backup id.
+        #[serde(with = "serde_bytes")]
+        backup_id: Vec<u8>,
+        /// New backup.
+        #[serde(with = "serde_bytes")]
+        backup: Vec<u8>,
+    },
+    /// Who is online right now.
+    Presence,
+}
+
+/// Server → endpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ServerFrame {
+    /// Answer to a request.
+    Reply {
+        /// Echoed request id.
+        rid: u32,
+        /// Result.
+        result: core::result::Result<Response, WireError>,
+    },
+    /// Unsolicited event.
+    Push {
+        /// The event.
+        push: Push,
+    },
+}
+
+/// Successful responses.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Response {
+    /// Generic success.
+    Ok,
+    /// Server info.
+    Info {
+        /// Server name.
+        name: String,
+        /// Software version.
+        version: String,
+        /// `first`, `open` or `token`.
+        signup: String,
+        /// Whether any account exists yet.
+        has_accounts: bool,
+    },
+    /// Encrypted keyring backup.
+    Backup {
+        /// Account id.
+        account: Id,
+        /// Sealed keyring.
+        #[serde(with = "serde_bytes")]
+        backup: Vec<u8>,
+    },
+    /// Auth challenge.
+    Challenge {
+        /// Random nonce.
+        #[serde(with = "serde_bytes")]
+        nonce: Vec<u8>,
+        /// Server instance id (bound into the signature).
+        server_id: Id,
+    },
+    /// Enrolment status.
+    EnrolStatus {
+        /// Account id once known.
+        account: Option<Id>,
+        /// Roster chain once approved (oldest first).
+        roster: Option<Vec<SignedRoster>>,
+    },
+    /// Envelope accepted.
+    Sent {
+        /// Its cursor in the account log.
+        cursor: u64,
+    },
+    /// End of a sync stream.
+    SyncDone {
+        /// Highest cursor sent.
+        cursor: u64,
+    },
+    /// Roster chain, oldest first.
+    Roster {
+        /// Chain.
+        chain: Vec<SignedRoster>,
+    },
+    /// New enrolment token.
+    EnrolToken {
+        /// Token.
+        token: String,
+        /// Unix seconds.
+        expires_at: u64,
+    },
+    /// A link offer.
+    LinkOffer {
+        /// New client endpoint.
+        endpoint: Id,
+        /// Signature key.
+        #[serde(with = "serde_bytes")]
+        sig_pk: Vec<u8>,
+        /// KEM key.
+        #[serde(with = "serde_bytes")]
+        kem_pk: Vec<u8>,
+        /// MAC.
+        #[serde(with = "serde_bytes")]
+        mac: Vec<u8>,
+    },
+    /// Link result for the new client.
+    LinkResult {
+        /// Account, once approved.
+        account: Option<Id>,
+        /// Keyring wrapped to the new client.
+        #[serde(with = "serde_bytes")]
+        wrapped_keyring: Option<Vec<u8>>,
+    },
+    /// Online endpoints.
+    Presence {
+        /// Endpoint ids.
+        online: Vec<Id>,
+    },
+}
+
+/// Unsolicited events.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum Push {
+    /// An envelope for this endpoint.
+    Deliver {
+        /// Cursor in the account log.
+        cursor: u64,
+        /// The envelope.
+        env: Envelope,
+    },
+    /// A newer roster was published.
+    Roster {
+        /// The new signed roster.
+        roster: SignedRoster,
+    },
+    /// An endpoint came online or went offline.
+    Presence {
+        /// Endpoint.
+        endpoint: Id,
+        /// Online?
+        online: bool,
+    },
+    /// A device is waiting for approval (to clients).
+    EnrolPending {
+        /// Token it used.
+        token: String,
+        /// Its endpoint id.
+        endpoint: Id,
+        /// Signature key.
+        #[serde(with = "serde_bytes")]
+        sig_pk: Vec<u8>,
+        /// KEM key.
+        #[serde(with = "serde_bytes")]
+        kem_pk: Vec<u8>,
+        /// Pairing MAC.
+        #[serde(with = "serde_bytes")]
+        mac: Vec<u8>,
+        /// Sealed hostname/OS.
+        #[serde(with = "serde_bytes")]
+        info_ct: Vec<u8>,
+    },
+}
+
+/// Error reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireError {
+    /// Machine-readable code, e.g. `unauthorized`, `not_found`, `invalid`.
+    pub code: String,
+    /// Human-readable message.
+    pub message: String,
+}
+
+impl WireError {
+    /// Builds an error.
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self { code: code.into(), message: message.into() }
+    }
+}
+
+/// The bytes an endpoint signs (purpose `"ws-auth"`) to log in.
+pub fn auth_message(server_id: &Id, nonce: &[u8], account: &Id, endpoint: &Id) -> Vec<u8> {
+    lp_concat(&[server_id, nonce, account, endpoint])
+}
+
+fn to_cbor<T: Serialize>(v: &T) -> Vec<u8> {
+    let mut out = Vec::new();
+    ciborium::into_writer(v, &mut out).expect("in-memory write cannot fail");
+    out
+}
+
+fn from_cbor<T: for<'de> Deserialize<'de>>(b: &[u8]) -> Result<T> {
+    ciborium::from_reader(b).map_err(|e| Error::Decode(e.to_string()))
+}
+
+impl ClientFrame {
+    /// Encodes for the wire.
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
+    }
+    /// Decodes from the wire.
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        from_cbor(b)
+    }
+}
+
+impl ServerFrame {
+    /// Encodes for the wire.
+    pub fn encode(&self) -> Vec<u8> {
+        to_cbor(self)
+    }
+    /// Decodes from the wire.
+    pub fn decode(b: &[u8]) -> Result<Self> {
+        from_cbor(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let f = ClientFrame { rid: 7, msg: Request::Sync { after: 42 } };
+        assert_eq!(ClientFrame::decode(&f.encode()).unwrap(), f);
+        let s = ServerFrame::Reply { rid: 7, result: Err(WireError::new("unauthorized", "nope")) };
+        assert_eq!(ServerFrame::decode(&s.encode()).unwrap(), s);
+        let p = ServerFrame::Push { push: Push::Presence { endpoint: [1; 16], online: true } };
+        assert_eq!(ServerFrame::decode(&p.encode()).unwrap(), p);
+    }
+}
+
+#[cfg(test)]
+mod roundtrip_all {
+    use super::*;
+
+    #[test]
+    fn every_request_with_bytes_round_trips() {
+        let b = vec![1u8; 40];
+        let reqs = vec![
+            Request::LinkComplete { link_id: [3; 16], wrapped_keyring: b.clone() },
+            Request::LinkOffer { link_id: [1; 16], endpoint: [2; 16], sig_pk: b.clone(), kem_pk: b.clone(), mac: b.clone() },
+            Request::UpdateBackup { backup_id: b.clone(), backup: b.clone() },
+            Request::FetchBackup { backup_id: b.clone() },
+            Request::Auth { sig: b.clone() },
+        ];
+        for r in reqs {
+            let f = ClientFrame { rid: 1, msg: r.clone() };
+            assert_eq!(ClientFrame::decode(&f.encode()).map(|f| f.msg).map_err(|e| e.to_string()), Ok(r));
+        }
+    }
+}

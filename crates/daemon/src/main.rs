@@ -1,0 +1,159 @@
+//! `voleryd` — the Volery device daemon.
+//!
+//! ```text
+//! voleryd join <code> [--name NAME] [--no-run]   enrol this machine (code from the web app)
+//! voleryd run                                    run (what the service unit starts)
+//! voleryd status                                 show account, server and agents
+//! voleryd agents                                 list detected agents
+//! voleryd leave                                  forget this machine's keys
+//! voleryd mock-agent                             scripted ACP agent for testing
+//! ```
+//!
+//! Set `VOLERY_MOCK_AGENT=1` to offer the mock agent, `VOLERY_HOME` to change
+//! the state directory, `RUST_LOG=debug` for verbose logs.
+
+mod acp;
+mod config;
+mod fleet;
+mod mock;
+mod orchestrate;
+mod run;
+
+use std::time::Duration;
+
+use config::{Paths, State};
+use volery_core::{
+    join::{self, DeviceHello, JoinCode},
+    keys::Identity,
+};
+use volery_net::Connection;
+use volery_protocol::{
+    roster::{Role, SignedRoster},
+    wire::{Request, Response},
+};
+
+fn usage() -> ! {
+    eprintln!(
+        "usage:\n  voleryd join <code> [--no-run]\n  voleryd run\n  voleryd status\n  voleryd agents\n  voleryd leave\n  voleryd mock-agent\n  voleryd fleet-mcp   (started by the daemon for orchestrator sessions)"
+    );
+    std::process::exit(2)
+}
+
+fn init_logs() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let paths = Paths::new(config::home());
+    match args.first().map(String::as_str) {
+        Some("mock-agent") => mock::main().await,
+        Some("fleet-mcp") => fleet::mcp_main(&args[1..]).await,
+        Some("join") => {
+            init_logs();
+            let code = args.get(1).unwrap_or_else(|| usage());
+            if let Err(e) = join_cmd(&paths, code).await {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+            if !args.iter().any(|a| a == "--no-run") {
+                run_cmd(paths).await;
+            }
+        }
+        Some("run") => {
+            init_logs();
+            run_cmd(paths).await;
+        }
+        Some("status") => match (paths.state(), paths.identity()) {
+            (Some(s), Some(id)) => {
+                println!("server:       {}", s.server);
+                println!("account:      {}", s.account);
+                println!("device id:    {}", volery_core::id_hex(&id.id));
+                println!("safety code:  {}", id.safety_code());
+                println!("state dir:    {}", paths.dir.display());
+                println!("agents:       {}", config::detect_agents(&paths).iter().map(|a| a.id.as_str()).collect::<Vec<_>>().join(", "));
+            }
+            _ => println!("not joined (state dir {})", paths.dir.display()),
+        },
+        Some("agents") => {
+            for a in config::detect_agents(&paths) {
+                println!("{:<12} {:<12} {}", a.id, a.name, a.command.join(" "));
+            }
+        }
+        Some("leave") => {
+            for f in ["identity.cbor", "state.json", "roster.cbor", "policy.json"] {
+                let _ = std::fs::remove_file(paths.dir.join(f));
+            }
+            println!("Removed this machine's Volery keys. Also remove it in the web app (Device → Remove).");
+        }
+        _ => usage(),
+    }
+}
+
+async fn run_cmd(paths: Paths) {
+    let (mut d, ev_rx) = match run::Daemon::load(paths) {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            std::process::exit(1);
+        }
+    };
+    d.fleet_mcp = Some(fleet::provider());
+    fleet::serve_local(&d).await;
+    d.run(ev_rx).await;
+}
+
+async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
+    if paths.state().is_some() {
+        return Err(format!("this machine already belongs to an account (state in {}). Run `voleryd leave` first.", paths.dir.display()));
+    }
+    let code = JoinCode::decode(code).map_err(|e| e.to_string())?;
+    let me = Identity::generate().map_err(|e| e.to_string())?;
+    let hello = DeviceHello { hostname: config::hostname(), os: config::os_name() };
+    let req = join::enrol_request(&code, &me, &hello).map_err(|e| e.to_string())?;
+
+    let (conn, _push) = Connection::connect(&code.server).await.map_err(|e| e.to_string())?;
+    conn.request(Request::Enrol { token: code.token.clone(), endpoint: me.id, sig_pk: me.sig_pk(), kem_pk: me.kem_pk_bytes(), mac: req.mac, info_ct: req.info_ct })
+        .await
+        .map_err(|e| e.to_string())?;
+
+    eprintln!();
+    eprintln!("  Waiting for approval in your browser.");
+    eprintln!("  Check the browser shows this machine as \"{}\" with safety code:", hello.hostname);
+    eprintln!();
+    eprintln!("      {}", me.safety_code());
+    eprintln!();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60 * 60);
+    let (account, chain) = loop {
+        if tokio::time::Instant::now() > deadline {
+            return Err("timed out waiting for approval".into());
+        }
+        match conn.request(Request::EnrolStatus { token: code.token.clone() }).await {
+            Ok(Response::EnrolStatus { account: Some(a), roster: Some(chain) }) => break (a, chain),
+            Ok(_) => {}
+            Err(e) => return Err(e.to_string()),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+
+    // Trust nothing the server says: the roster must chain to the ARK from the code
+    // and contain *our* keys.
+    let roster = SignedRoster::verify_chain(&chain, Some(&code.ark_fpr())).map_err(|e| format!("approval failed verification: {e}"))?;
+    let entry = roster.entry(&me.id).ok_or("approved roster doesn't contain this device")?;
+    if entry.role != Role::Device || entry.sig_pk != me.sig_pk() || entry.kem_pk != me.kem_pk_bytes() {
+        return Err("approved roster has different keys for this device — refusing".into());
+    }
+    std::fs::create_dir_all(&paths.dir).map_err(|e| e.to_string())?;
+    paths.save_identity(&me).map_err(|e| e.to_string())?;
+    paths.save_roster_chain(&chain).map_err(|e| e.to_string())?;
+    paths
+        .save_state(&State { server: code.server.clone(), account: volery_core::id_hex(&account), ark_fpr: ::hex::encode(code.ark_fpr()), name: hello.hostname })
+        .map_err(|e| e.to_string())?;
+    eprintln!("  Approved. This machine is now part of your Volery account.");
+    Ok(())
+}

@@ -1,0 +1,91 @@
+import "./styles.css";
+import { Bird } from "lucide-react";
+import { StrictMode, useEffect } from "react";
+import { createRoot } from "react-dom/client";
+import { createBrowserRouter, RouterProvider } from "react-router";
+import { Layout } from "./components/Layout";
+import { Button } from "./components/ui";
+import { core } from "./core";
+import { setState, useStore } from "./lib/store";
+import { Approvals } from "./pages/Approvals";
+import { DevicePage } from "./pages/DevicePage";
+import { Fleet } from "./pages/Fleet";
+import { Onboarding } from "./pages/Onboarding";
+import { Settings } from "./pages/Settings";
+import { NewTask, TaskList, TaskView } from "./pages/Tasks";
+
+const router = createBrowserRouter([
+  {
+    element: <Layout />,
+    children: [
+      { path: "/", element: <Fleet /> },
+      { path: "/device/:id", element: <DevicePage /> },
+      { path: "/device/:id/s/:sid", element: <DevicePage /> },
+      { path: "/device/:id/:tab", element: <DevicePage /> },
+      { path: "/approvals", element: <Approvals /> },
+      { path: "/tasks", element: <TaskList /> },
+      { path: "/tasks/new", element: <NewTask /> },
+      { path: "/tasks/:sid", element: <TaskView /> },
+      { path: "/settings", element: <Settings /> },
+      { path: "*", element: <Fleet /> },
+    ],
+  },
+]);
+
+function Toasts() {
+  const toasts = useStore((s) => s.toasts);
+  return (
+    <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[380px] flex-col gap-2" aria-live="polite">
+      {toasts.map((t) => (
+        <div
+          key={t.id}
+          className={`pointer-events-auto rounded-xl border px-4 py-3 text-[14px] leading-relaxed shadow-card ${t.tone === "error" ? "border-danger/40 bg-surface text-danger" : "border-border bg-surface text-fg"}`}
+        >
+          {t.text}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function App() {
+  const phase = useStore((s) => s.phase);
+  const removed = useStore((s) => s.removed);
+
+  useEffect(() => {
+    core.start(location.origin).then(
+      (r) => (r.phase === "member" ? setState({ phase: "member", me: r }) : setState({ phase: "setup", setup: r })),
+      (e) => setState({ phase: "setup", setup: { error: String(e) } }),
+    );
+  }, []);
+
+  if (removed) {
+    return (
+      <div className="grid min-h-dvh place-items-center px-6 text-center">
+        <div className="max-w-md">
+          <h1 className="text-[22px] font-semibold">This browser was removed</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-muted">Another browser on your account removed this one. Link it again or use your recovery key.</p>
+          <Button className="mt-6" variant="primary" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
+            Start over
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  if (phase === "loading") {
+    return (
+      <div className="grid min-h-dvh place-items-center">
+        <Bird className="size-8 animate-pulse-dot text-accent" />
+      </div>
+    );
+  }
+  if (phase === "setup") return <Onboarding />;
+  return <RouterProvider router={router} />;
+}
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <App />
+    <Toasts />
+  </StrictMode>,
+);

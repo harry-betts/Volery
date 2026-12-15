@@ -1,0 +1,28 @@
+[package]
+name = "volery-server"
+description = "Volery coordination server: routes end-to-end encrypted envelopes, never reads them"
+version.workspace = true
+edition.workspace = true
+license = "AGPL-3.0-or-later"
+
+[[bin]]
+name = "volery-server"
+path = "src/main.rs"
+
+[dependencies]
+volery-crypto.workspace = true
+volery-protocol.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio", "query"] }
+tower-http = { version = "0.7", features = ["fs"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hex.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+volery-core.workspace = true
+volery-net.workspace = true
+serde_json.workspace = true

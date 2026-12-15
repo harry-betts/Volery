@@ -1,0 +1,36 @@
+[package]
+name = "volery-core-wasm"
+description = "Volery client core compiled to WebAssembly for the browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+volery-crypto.workspace = true
+volery-protocol.workspace = true
+volery-core.workspace = true
+ciborium.workspace = true
+serde_bytes.workspace = true
+hex.workspace = true
+wasm-bindgen.workspace = true
+serde.workspace = true
+serde-wasm-bindgen.workspace = true
+js-sys.workspace = true
+
+[features]
+# Builds known-answer tests into the module (used by scripts/wasm-kat.mjs, never shipped).
+kat = ["dep:serde_json", "dep:libcrux-ml-dsa"]
+
+[dependencies.serde_json]
+workspace = true
+optional = true
+
+[dependencies.libcrux-ml-dsa]
+workspace = true
+optional = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { workspace = true, features = ["wasm_js"] }

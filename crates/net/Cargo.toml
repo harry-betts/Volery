@@ -1,0 +1,19 @@
+[package]
+name = "volery-net"
+description = "Async WebSocket client for the Volery server protocol (used by voleryd and tests)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+volery-crypto.workspace = true
+volery-protocol.workspace = true
+volery-core.workspace = true
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
+# TLS for wss:// servers. aws-lc-rs provider: offers hybrid post-quantum key
+# exchange (X25519MLKEM768), preferred by default (DESIGN.md §6.2 transport row).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+thiserror.workspace = true
+tracing = "0.1"

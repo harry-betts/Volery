@@ -1,0 +1,233 @@
+import clsx from "clsx";
+import { FolderOpen, Lock, MessageSquarePlus, Settings2, Sparkles, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router";
+import { ChatItems, Composer } from "../components/Chat";
+import { Badge, Button, Field, StatusDot, inputClass } from "../components/ui";
+import { core } from "../core";
+import { type SessionState, toast, useStore } from "../lib/store";
+import { DeviceSettings } from "./DeviceSettings";
+
+function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
+  return info?.agents.find((a) => a.id === id)?.name ?? (id === "mock" ? "Mock agent" : id || "Agent");
+}
+
+function SessionList({ device, active }: { device: string; active?: string }) {
+  const sessions = useStore((s) =>
+    Object.values(s.sessions)
+      .filter((x) => x.device === device)
+      .sort((a, b) => b.order - a.order),
+  );
+  return (
+    <div className="hidden w-64 shrink-0 flex-col border-r border-border lg:flex">
+      <div className="p-3">
+        <Link
+          to={`/device/${device}`}
+          className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-border bg-surface-2 text-[14px] font-medium text-fg hover:border-border-strong"
+        >
+          <MessageSquarePlus className="size-4" /> New chat
+        </Link>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3">
+        {sessions.length === 0 && <p className="px-2 py-1 text-[13px] text-muted">No chats yet.</p>}
+        {sessions.map((x) => (
+          <Link
+            key={x.id}
+            to={`/device/${device}/s/${x.id}`}
+            className={clsx("rounded-lg px-2.5 py-2 text-[13.5px] transition-colors", x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
+          >
+            <div className="flex items-center gap-2">
+              <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
+              <span className="min-w-0 flex-1 truncate">{x.title || "Untitled"}</span>
+            </div>
+            {(x.openedBy === "orchestrator" || x.task) && (
+              <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
+                <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Started by orchestrator"}
+              </div>
+            )}
+          </Link>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function NewChat({ device }: { device: string }) {
+  const info = useStore((s) => s.info[device]);
+  const online = useStore((s) => s.online.has(device));
+  const name = useStore((s) => s.roster?.endpoints.find((e) => e.id === device)?.name ?? "this device");
+  const [agent, setAgent] = useState("");
+  const [cwd, setCwd] = useState("");
+  const navigate = useNavigate();
+  const agents = info?.agents ?? [];
+  const chosen = agent || agents[0]?.id || "";
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-3xl px-6 pb-6 pt-20 text-center">
+          <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Start a chat with {name}</h2>
+          <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
+            {!online
+              ? "This device is offline. Your message will wait for it."
+              : agents.length
+                ? "The agent runs on that machine with its own tools. Anything risky asks you first."
+                : "No agents were found on this device. Install Claude Code, Hermes, Codex or another ACP agent there."}
+          </p>
+          {agents.length > 0 && (
+            <div className="mx-auto mt-8 grid max-w-xl grid-cols-1 gap-4 text-left sm:grid-cols-2">
+              <Field label="Agent">
+                <select className={inputClass} value={chosen} onChange={(e) => setAgent(e.target.value)}>
+                  {agents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Folder" hint="Leave empty for the home folder.">
+                <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
+              </Field>
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="shrink-0 px-6 pb-6">
+        <div className="mx-auto max-w-3xl">
+          <Composer
+            autoFocus
+            disabled={!chosen}
+            placeholder={chosen ? `Ask ${agentName(info, chosen)} on ${name}…` : "No agent available"}
+            onSend={async (text) => {
+              const { session } = await core.openSession({ device, agent: chosen, cwd: cwd.trim(), title: null, prompt: text });
+              navigate(`/device/${device}/s/${session}`);
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SessionView({ session, compactHeader, embedded }: { session: SessionState; compactHeader?: boolean; embedded?: boolean }) {
+  const info = useStore((s) => s.info[session.device]);
+  const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === session.device)?.name ?? "device");
+  const bottom = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const scroller = useRef<HTMLDivElement>(null);
+  const name = agentName(info, session.agent);
+
+  useEffect(() => {
+    if (stick.current) void bottom.current?.scrollIntoView({ block: "end" });
+  }, [session.items]);
+
+  const ended = session.status === "ended";
+  return (
+    <div className="flex h-full min-w-0 flex-1 flex-col">
+      {!compactHeader && (
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-6">
+          <StatusDot online={!ended} busy={session.status === "working"} />
+          <div className="min-w-0">
+            <h1 className="truncate text-[15px] font-semibold">{session.title || "Chat"}</h1>
+            <p className="truncate text-[12.5px] text-muted">
+              {deviceName} · {name}
+              {session.cwd && (
+                <>
+                  {" · "}
+                  <FolderOpen className="mb-px inline size-3.5" /> {session.cwd}
+                </>
+              )}
+            </p>
+          </div>
+          <span className="flex-1" />
+          <span className="hidden xl:inline-flex">
+            <Badge tone="ok">
+              <Lock className="size-3" /> Post-quantum E2EE
+            </Badge>
+          </span>
+          {!ended && (
+            <Button size="sm" variant="ghost" onClick={() => void core.sendInSession(session.id, { type: "session_close" }).catch((e) => toast(String(e), "error"))} title="End this chat and stop the agent process">
+              <X className="size-4" /> End
+            </Button>
+          )}
+        </header>
+      )}
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-y-auto"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+      >
+        <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5", embedded ? "px-4 py-4" : "px-6 py-8")}>
+          <ChatItems session={session} agentName={name} />
+          <div ref={bottom} />
+        </div>
+      </div>
+      {embedded ? (
+        <div className="shrink-0 border-t border-border px-4 py-2.5 text-right">
+          <Link to={`/device/${session.device}/s/${session.id}`} className="text-[13px] font-medium text-accent hover:underline">
+            Open full chat →
+          </Link>
+        </div>
+      ) : (
+      <div className="shrink-0 px-6 pb-6">
+        <div className="mx-auto max-w-3xl">
+          <Composer
+            disabled={ended}
+            working={session.status === "working"}
+            onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
+            placeholder={ended ? "This chat has ended. Start a new one." : `Message ${name} on ${deviceName}…`}
+            onSend={async (text) => {
+              await core.sendInSession(session.id, { type: "prompt", text });
+            }}
+          />
+        </div>
+      </div>
+      )}
+    </div>
+  );
+}
+
+export function DevicePage() {
+  const { id, sid, tab } = useParams();
+  const device = useStore((s) => s.roster?.endpoints.find((e) => e.id === id));
+  const online = useStore((s) => (id ? s.online.has(id) : false));
+  const session = useStore((s) => (sid ? s.sessions[sid] : undefined));
+  if (!device || !id) return <div className="p-8 text-muted">This device isn't part of your account.</div>;
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex h-12 shrink-0 items-center gap-3 border-b border-border px-4">
+        <StatusDot online={online} />
+        <span className="text-[14.5px] font-semibold">{device.name}</span>
+        {device.orchestratorHost && (
+          <Badge tone="accent">
+            <Sparkles className="size-3" /> Orchestrator host
+          </Badge>
+        )}
+        <span className="flex-1" />
+        <Link to={`/device/${id}`} className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2 lg:hidden">
+          <MessageSquarePlus className="size-4" /> New chat
+        </Link>
+        <Link
+          to={tab === "settings" ? `/device/${id}` : `/device/${id}/settings`}
+          className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px]", tab === "settings" ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
+        >
+          <Settings2 className="size-4" /> Device settings
+        </Link>
+      </div>
+      {tab === "settings" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <DeviceSettings id={id} />
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1">
+          <SessionList device={id} active={sid} />
+          {session ? <SessionView key={session.id} session={session} /> : <NewChat device={id} />}
+        </div>
+      )}
+    </div>
+  );
+}

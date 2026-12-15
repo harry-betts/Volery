@@ -1,0 +1,190 @@
+//! Async client for the Volery server's WebSocket protocol.
+//!
+//! [`Connection::connect`] returns the connection plus a receiver of server
+//! [`Push`] events. Requests are matched to replies by `rid`.
+//!
+//! TLS: `https://`/`wss://` servers are verified against the Mozilla root
+//! store (webpki-roots), negotiated by rustls with hybrid post-quantum key exchange (X25519MLKEM768). Plain `ws://` works for local
+//! servers and over private networks such as Tailscale.
+
+#![forbid(unsafe_code)]
+
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::sync::{mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+use volery_core::keys::Identity;
+use volery_protocol::{
+    Id,
+    wire::{ClientFrame, Push, Request, Response, ServerFrame, WireError, auth_message},
+};
+
+/// Errors talking to the server.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Transport failure.
+    #[error("connection: {0}")]
+    Transport(String),
+    /// The server answered with an error.
+    #[error("server: {} ({})", .0.message, .0.code)]
+    Server(WireError),
+    /// The server's answer wasn't what this request expects.
+    #[error("unexpected response: {0}")]
+    Unexpected(String),
+    /// Crypto failure.
+    #[error("crypto: {0}")]
+    Crypto(#[from] volery_crypto::Error),
+    /// Timed out.
+    #[error("timed out")]
+    Timeout,
+}
+
+/// Result alias.
+pub type Result<T> = core::result::Result<T, Error>;
+
+type Pending = Arc<Mutex<HashMap<u32, oneshot::Sender<core::result::Result<Response, WireError>>>>>;
+
+/// A live connection. Cheap to clone.
+#[derive(Clone)]
+pub struct Connection {
+    out: mpsc::UnboundedSender<Vec<u8>>,
+    pending: Pending,
+    next: Arc<AtomicU32>,
+    closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Turns `http(s)://host` into `ws(s)://host/v1/ws`.
+pub fn ws_url(server: &str) -> String {
+    let s = server.trim_end_matches('/');
+    let s = if let Some(rest) = s.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = s.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        s.to_owned()
+    };
+    if s.ends_with("/v1/ws") { s } else { format!("{s}/v1/ws") }
+}
+
+impl Connection {
+    /// Connects to `server` (`http://…`, `https://…`, `ws://…/v1/ws`).
+    pub async fn connect(server: &str) -> Result<(Connection, mpsc::UnboundedReceiver<Push>)> {
+        // aws-lc-rs provider: hybrid X25519MLKEM768 key exchange preferred.
+        // Installed once per process ("already installed" is fine).
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let url = ws_url(server);
+        let (ws, _) = tokio_tungstenite::connect_async(&url).await.map_err(|e| Error::Transport(format!("{url}: {e}")))?;
+        let (mut sink, mut stream) = ws.split();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let (push_tx, push_rx) = mpsc::unbounded_channel::<Push>();
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+
+        tokio::spawn(async move {
+            let mut ping = tokio::time::interval(Duration::from_secs(20));
+            loop {
+                tokio::select! {
+                    m = out_rx.recv() => match m {
+                        Some(b) => if sink.send(Message::Binary(b.into())).await.is_err() { break },
+                        None => break,
+                    },
+                    _ = ping.tick() => if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break },
+                }
+            }
+            let _ = sink.close().await;
+        });
+
+        let p = pending.clone();
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed2 = closed.clone();
+        tokio::spawn(async move {
+            while let Some(Ok(msg)) = stream.next().await {
+                let Message::Binary(b) = msg else { continue };
+                match ServerFrame::decode(&b) {
+                    Ok(ServerFrame::Reply { rid, result }) => {
+                        if let Some(tx) = p.lock().unwrap_or_else(|e| e.into_inner()).remove(&rid) {
+                            let _ = tx.send(result);
+                        }
+                    }
+                    Ok(ServerFrame::Push { push }) => {
+                        // A caller that dropped the push receiver just isn't
+                        // interested in events; the connection stays up.
+                        let _ = push_tx.send(push);
+                    }
+                    Err(e) => tracing::warn!("undecodable frame from server: {e}"),
+                }
+            }
+            // Fail everything still waiting, and refuse new requests.
+            closed2.store(true, Ordering::Relaxed);
+            p.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        });
+
+        Ok((Connection { out: out_tx, pending, next: Arc::new(AtomicU32::new(1)), closed }, push_rx))
+    }
+
+    /// Sends a request and waits (up to 30 s) for its reply.
+    pub async fn request(&self, msg: Request) -> Result<Response> {
+        if !self.is_open() {
+            return Err(Error::Transport("connection closed".into()));
+        }
+        let rid = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(rid, tx);
+        self.out.send(ClientFrame { rid, msg }.encode()).map_err(|_| Error::Transport("connection closed".into()))?;
+        match tokio::time::timeout(Duration::from_secs(30), rx).await {
+            Err(_) => {
+                self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&rid);
+                Err(Error::Timeout)
+            }
+            Ok(Err(_)) => Err(Error::Transport("connection closed".into())),
+            Ok(Ok(r)) => r.map_err(Error::Server),
+        }
+    }
+
+    /// True while the connection is up.
+    pub fn is_open(&self) -> bool {
+        !self.out.is_closed() && !self.closed.load(Ordering::Relaxed)
+    }
+
+    /// Logs in as `identity` in `account`.
+    pub async fn authenticate(&self, account: Id, identity: &Identity) -> Result<()> {
+        let (nonce, server_id) = match self.request(Request::Hello { account, endpoint: identity.id }).await? {
+            Response::Challenge { nonce, server_id } => (nonce, server_id),
+            other => return Err(Error::Unexpected(format!("{other:?}"))),
+        };
+        let s = identity.sig.sign("ws-auth", &auth_message(&server_id, &nonce, &account, &identity.id))?;
+        match self.request(Request::Auth { sig: s.as_bytes().to_vec() }).await? {
+            Response::Ok => Ok(()),
+            other => Err(Error::Unexpected(format!("{other:?}"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn urls() {
+        assert_eq!(super::ws_url("https://v.example/"), "wss://v.example/v1/ws");
+        assert_eq!(super::ws_url("http://127.0.0.1:7878"), "ws://127.0.0.1:7878/v1/ws");
+        assert_eq!(super::ws_url("ws://h/v1/ws"), "ws://h/v1/ws");
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    /// Needs the internet: `cargo test -p volery-net -- --ignored`.
+    /// A TLS failure would mention certificates/handshake; reaching HTTP means TLS worked.
+    #[tokio::test]
+    #[ignore]
+    async fn tls_handshake_reaches_http_layer() {
+        let err = super::Connection::connect("https://example.com").await.err().expect("example.com has no websocket endpoint").to_string();
+        assert!(err.contains("HTTP error") || err.contains("404") || err.contains("405") || err.contains("400"), "{err}");
+    }
+}

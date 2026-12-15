@@ -1,0 +1,236 @@
+@import "tailwindcss";
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
+
+/*
+ * Design tokens. Semantic, not literal: components use bg/surface/fg/muted…,
+ * and each theme assigns values. Contrast targets WCAG AA or better for all
+ * text on its intended background.
+ */
+:root,
+[data-theme="dark"] {
+  --bg: #0f1115;
+  --surface: #161920;
+  --surface-2: #1d212a;
+  --surface-3: #252a35;
+  --border: #2a2f3a;
+  --border-strong: #3a4150;
+  --fg: #e8eaef;
+  --fg-soft: #c4c9d4;
+  --muted: #8d95a5;
+  --accent: #7aa2ff;
+  --accent-fg: #0b1020;
+  --accent-soft: rgb(122 162 255 / 0.14);
+  --ok: #4fd18b;
+  --ok-soft: rgb(79 209 139 / 0.14);
+  --warn: #f2c14e;
+  --warn-soft: rgb(242 193 78 / 0.14);
+  --danger: #ff6b6b;
+  --danger-soft: rgb(255 107 107 / 0.14);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 8px 24px rgb(0 0 0 / 0.25);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --surface-3: #e7eaef;
+  --border: #e1e5eb;
+  --border-strong: #cdd3dc;
+  --fg: #151820;
+  --fg-soft: #3a4150;
+  --muted: #5f6878;
+  --accent: #2f5fe0;
+  --accent-fg: #ffffff;
+  --accent-soft: rgb(47 95 224 / 0.1);
+  --ok: #138a4f;
+  --ok-soft: rgb(19 138 79 / 0.1);
+  --warn: #9a6a00;
+  --warn-soft: rgb(196 140 0 / 0.12);
+  --danger: #c93636;
+  --danger-soft: rgb(201 54 54 / 0.1);
+  --shadow: 0 1px 2px rgb(16 24 40 / 0.06), 0 8px 24px rgb(16 24 40 / 0.06);
+  color-scheme: light;
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--fg);
+  --color-fg-soft: var(--fg-soft);
+  --color-muted: var(--muted);
+  --color-accent: var(--accent);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --shadow-card: var(--shadow);
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    /* Inter: open 4/6/9, disambiguated l/I/1 and slashed zero — easier to read ids and numbers. */
+    font-feature-settings: "cv01", "cv05", "cv08", "cv11", "ss03", "zero";
+    font-size: 15px;
+    line-height: 1.55;
+    background: var(--bg);
+    color: var(--fg);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: var(--accent-soft);
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  code,
+  pre,
+  kbd {
+    font-family: var(--font-mono);
+    font-feature-settings: "zero";
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+@layer components {
+  /* Chat prose: the thing you read most, so it gets the most care. */
+  .prose-chat {
+    font-size: 15.5px;
+    line-height: 1.7;
+    color: var(--fg);
+    max-width: 72ch;
+  }
+  .prose-chat p + p {
+    margin-top: 0.75em;
+  }
+  .prose-chat code {
+    font-size: 0.88em;
+    padding: 0.1em 0.35em;
+    border-radius: 5px;
+    background: var(--surface-3);
+  }
+  .prose-chat > * + * {
+    margin-top: 0.75em;
+  }
+  .prose-chat ul,
+  .prose-chat ol {
+    padding-left: 1.3em;
+  }
+  .prose-chat ul {
+    list-style: disc;
+  }
+  .prose-chat ol {
+    list-style: decimal;
+  }
+  .prose-chat li + li {
+    margin-top: 0.25em;
+  }
+  .prose-chat li > ul,
+  .prose-chat li > ol {
+    margin-top: 0.25em;
+  }
+  .prose-chat h1,
+  .prose-chat h2,
+  .prose-chat h3,
+  .prose-chat h4 {
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: -0.01em;
+    margin-top: 1.2em;
+  }
+  .prose-chat h1 {
+    font-size: 1.3em;
+  }
+  .prose-chat h2 {
+    font-size: 1.15em;
+  }
+  .prose-chat h3,
+  .prose-chat h4 {
+    font-size: 1em;
+  }
+  .prose-chat a {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .prose-chat strong {
+    font-weight: 600;
+  }
+  .prose-chat pre {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    padding: 0.75em 1em;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  .prose-chat pre code {
+    padding: 0;
+    background: none;
+    font-size: inherit;
+  }
+  .prose-chat blockquote {
+    border-left: 3px solid var(--border-strong);
+    padding-left: 1em;
+    color: var(--fg-soft);
+  }
+  .prose-chat table {
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .prose-chat th,
+  .prose-chat td {
+    border: 1px solid var(--border);
+    padding: 0.35em 0.7em;
+    text-align: left;
+  }
+  .prose-chat th {
+    background: var(--surface-2);
+    font-weight: 600;
+  }
+  .prose-chat hr {
+    border-color: var(--border);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.animate-pulse-dot {
+  animation: pulse-dot 1.6s ease-in-out infinite;
+}

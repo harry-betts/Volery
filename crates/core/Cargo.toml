@@ -1,0 +1,18 @@
+[package]
+name = "volery-core"
+description = "Volery endpoint logic shared by clients and devices: keyring, accounts, sessions, enrolment"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+volery-crypto.workspace = true
+volery-protocol.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+serde_json.workspace = true
+ciborium.workspace = true
+thiserror.workspace = true
+hex.workspace = true
+zeroize.workspace = true
+base64.workspace = true

@@ -1,0 +1,178 @@
+import { CheckCircle2, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
+import { type SelfTestResult, core } from "../core";
+import { toast, useStore } from "../lib/store";
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-6 py-2.5 text-[14px]">
+      <span className="text-muted">{label}</span>
+      <span className="text-right text-fg">{value}</span>
+    </div>
+  );
+}
+
+function Card({ title, icon: Icon, children, action }: { title: string; icon: typeof KeyRound; children: React.ReactNode; action?: React.ReactNode }) {
+  return (
+    <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
+      <div className="flex items-center gap-2">
+        <Icon className="size-[18px] text-muted" />
+        <h2 className="flex-1 text-[16px] font-semibold">{title}</h2>
+        {action}
+      </div>
+      <div className="mt-3">{children}</div>
+    </section>
+  );
+}
+
+function LinkBrowser({ onClose }: { onClose: () => void }) {
+  const [code, setCode] = useState("");
+  const [name, setName] = useState("New browser");
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal title="Link a browser" onClose={onClose}>
+      <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser, open Volery and choose “Link this browser”. Paste the code it shows here.</p>
+      <form
+        className="mt-4 flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setBusy(true);
+          core.linkApprove(code.trim(), name.trim() || "Browser").then(
+            () => {
+              toast("Browser linked.");
+              onClose();
+            },
+            (err) => {
+              toast(err instanceof Error ? err.message : String(err), "error");
+              setBusy(false);
+            },
+          );
+        }}
+      >
+        <Field label="Link code">
+          <input className={`${inputClass} font-mono text-[13px]`} value={code} onChange={(e) => setCode(e.target.value)} autoFocus spellCheck={false} />
+        </Field>
+        <Field label="Name it">
+          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        <p className="text-[13px] leading-relaxed text-muted">The new browser gets a copy of your account keys, encrypted so only it can open them.</p>
+        <div className="flex justify-end gap-2">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" disabled={busy || code.trim().length < 40}>
+            {busy ? <Spinner /> : "Link"}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function Settings() {
+  const me = useStore((s) => s.me);
+  const clients = useStore((s) => (s.roster?.endpoints ?? []).filter((e) => e.role === "client" && !e.revoked));
+  const version = useStore((s) => s.roster?.version);
+  const [test, setTest] = useState<{ value: SelfTestResult; ms: number } | null>(null);
+  const [linking, setLinking] = useState(false);
+  const [forget, setForget] = useState(false);
+
+  const run = () => {
+    setTest(null);
+    core.selfTest().then(setTest, (e) => toast(String(e), "error"));
+  };
+  useEffect(() => {
+    run();
+  }, []);
+
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-8 py-8">
+      <PageHeader title="Settings" />
+
+      <Card title="Browsers" icon={Monitor} action={<Button size="sm" onClick={() => setLinking(true)}><Link2 className="size-4" /> Link a browser</Button>}>
+        <div className="divide-y divide-border">
+          {clients.map((c) => (
+            <div key={c.id} className="flex items-center gap-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <div className="text-[14.5px]">
+                  {c.name} {c.isMe && <span className="text-[12.5px] text-accent">· this browser</span>}
+                </div>
+                <div className="text-[12.5px] text-muted">
+                  Safety code <code>{c.safetyCode}</code>
+                </div>
+              </div>
+              {!c.isMe && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => void core.rosterEdit("revoke", c.id).then(() => toast(`${c.name} removed.`), (e) => toast(String(e), "error"))}
+                  title="Remove this browser"
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <Card title="Encryption" icon={ShieldCheck} action={<Button size="sm" onClick={run}><RefreshCw className="size-4" /> Self-test</Button>}>
+        {!test ? (
+          <p className="flex items-center gap-2 text-[14px] text-muted">
+            <LoaderCircle className="size-4 animate-spin" /> Running…
+          </p>
+        ) : (
+          <>
+            <ul className="flex flex-col gap-2">
+              {test.value.checks.map(([name, ok]) => (
+                <li key={name} className="flex items-center gap-2.5 text-[14.5px]">
+                  {ok ? <CheckCircle2 className="size-[18px] text-ok" /> : <XCircle className="size-[18px] text-danger" />}
+                  {name}
+                </li>
+              ))}
+            </ul>
+            <div className="mt-3 divide-y divide-border border-t border-border">
+              <Row label="Key exchange" value={test.value.kem} />
+              <Row label="Signatures" value={test.value.signature} />
+              <Row label="Encryption" value={test.value.aead} />
+              <Row label="This browser's safety code" value={<code>{me?.safetyCode}</code>} />
+              <Row label="Account" value={<code className="text-[12.5px]">{me?.accountId}</code>} />
+              <Row label="Device list version" value={version ?? "—"} />
+            </div>
+            <p className="mt-3 text-[13px] leading-relaxed text-muted">
+              Everything runs in this browser, using the same Rust code as your devices. The server stores only ciphertext and signed public keys.
+            </p>
+          </>
+        )}
+      </Card>
+
+      <Card title="Recovery" icon={KeyRound}>
+        <p className="text-[14px] leading-relaxed text-muted">
+          Your recovery key was shown once when you created the account. If you lose it and every linked browser, your history can't be recovered.
+          Link a second browser now so you always have a way back in.
+        </p>
+      </Card>
+
+      <Card title="Sign out of this browser" icon={LogOut}>
+        <p className="text-[14px] leading-relaxed text-muted">Deletes this browser's keys. Remove it from another browser too, so it can't reconnect.</p>
+        <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
+          Sign out and delete keys
+        </Button>
+      </Card>
+
+      {linking && <LinkBrowser onClose={() => setLinking(false)} />}
+      {forget && (
+        <Modal title="Delete this browser's keys?" onClose={() => setForget(false)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">Make sure another browser is linked or you have your recovery key. Otherwise you lose access.</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button onClick={() => setForget(false)}>Cancel</Button>
+            <Button variant="danger" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
+              Delete keys
+            </Button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}

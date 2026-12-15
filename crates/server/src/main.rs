@@ -1,0 +1,70 @@
+//! `volery-server` — the Volery coordination server.
+//!
+//! Configuration (environment):
+//!
+//! | Variable | Default | Meaning |
+//! |---|---|---|
+//! | `VOLERY_LISTEN` | `127.0.0.1:7878` | Address to listen on (put TLS in front, e.g. Caddy) |
+//! | `VOLERY_DB` | `volery.db` | SQLite database path |
+//! | `VOLERY_UI_DIR` | — | Serve the built web app from this directory |
+//! | `VOLERY_DOWNLOADS_DIR` | — | Serve `voleryd` binaries and `install.sh` from here at `/download/` |
+//! | `VOLERY_SIGNUP` | `first` | `first` (only the first account), `open`, or `token:<secret>` |
+//! | `VOLERY_NAME` | `Volery` | Name shown to clients |
+//! | `RUST_LOG` | `info` | Log filter |
+
+use std::{net::SocketAddr, path::PathBuf};
+
+use axum::Router;
+use tower_http::services::{ServeDir, ServeFile};
+
+use volery_server::{
+    db,
+    state::{self, AppState, Config, Shared, Signup},
+};
+
+fn signup_from_env() -> Signup {
+    match std::env::var("VOLERY_SIGNUP").unwrap_or_default().as_str() {
+        "" | "first" => Signup::First,
+        "open" => Signup::Open,
+        s if s.starts_with("token:") && s.len() > 6 => Signup::Token(s[6..].to_owned()),
+        other => {
+            eprintln!("VOLERY_SIGNUP={other:?} not understood; use first, open or token:<secret>");
+            std::process::exit(2);
+        }
+    }
+}
+
+fn app(st: Shared) -> Router {
+    let mut r = volery_server::api(st);
+    if let Ok(dir) = std::env::var("VOLERY_DOWNLOADS_DIR") {
+        r = r.nest_service("/download", ServeDir::new(dir));
+    }
+    if let Ok(dir) = std::env::var("VOLERY_UI_DIR") {
+        let dir = PathBuf::from(dir);
+        // SPA: unknown paths fall back to index.html.
+        r = r.fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))));
+    }
+    r
+}
+
+#[tokio::main]
+async fn main() -> state::anyhow_like::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+
+    let listen: SocketAddr = std::env::var("VOLERY_LISTEN").unwrap_or_else(|_| "127.0.0.1:7878".into()).parse()?;
+    let db_path = PathBuf::from(std::env::var("VOLERY_DB").unwrap_or_else(|_| "volery.db".into()));
+    let config = Config { name: std::env::var("VOLERY_NAME").unwrap_or_else(|_| "Volery".into()), signup: signup_from_env() };
+    tracing::info!(signup = config.signup.label(), db = %db_path.display(), "starting");
+
+    let st = AppState::new(db::Db::open(&db_path)?, config)?;
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    tracing::info!("listening on http://{listen}");
+    axum::serve(listener, app(st))
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}

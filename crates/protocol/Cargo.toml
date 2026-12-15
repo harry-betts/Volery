@@ -1,0 +1,15 @@
+[package]
+name = "volery-protocol"
+description = "Volery wire protocol: envelopes, payloads, sealing and verification"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+volery-crypto.workspace = true
+serde.workspace = true
+serde_bytes.workspace = true
+serde_json.workspace = true
+ciborium.workspace = true
+thiserror.workspace = true
+ts-rs.workspace = true

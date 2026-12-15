@@ -1,0 +1,13 @@
+# Caddy terminates TLS (automatic HTTPS) and proxies to volery-server.
+# Replace the hostname with yours; point its DNS at this machine.
+volery.example.com {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		# The web app is a static bundle: no inline scripts, no third-party origins.
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	}
+	reverse_proxy {$VOLERY_UPSTREAM:127.0.0.1:7878}
+}
