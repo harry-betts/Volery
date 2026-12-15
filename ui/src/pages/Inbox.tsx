@@ -10,8 +10,23 @@ import { type SessionState, type State, endpointName, isChat, isUnread, lastAgen
 
 const RECENT_DAYS = 7;
 
+/** A task's device chats: how many, and how many are working. */
+function laneCounts(s: State, task: string): [number, number] {
+  let n = 0;
+  let working = 0;
+  for (const c of Object.values(s.sessions)) {
+    if (c.origin?.orchestrator_session !== task) continue;
+    n++;
+    if (c.status === "working") working++;
+  }
+  return [n, working];
+}
+
 function groups(s: State) {
-  const all = Object.values(s.sessions).filter(isChat).sort((a, b) => b.lastActivity - a.lastActivity);
+  // A task's device chats show in the task itself (their approvals still come here).
+  const all = Object.values(s.sessions)
+    .filter((x) => isChat(x) && !x.origin?.orchestrator_session)
+    .sort((a, b) => b.lastActivity - a.lastActivity);
   const waitingIds = new Set(pendingApprovals(s).map((a) => a.session.id));
   const recentCut = Date.now() - RECENT_DAYS * 86_400_000;
   const reply: SessionState[] = [];
@@ -19,7 +34,7 @@ function groups(s: State) {
   const finished: SessionState[] = [];
   for (const x of all) {
     if (waitingIds.has(x.id)) continue;
-    if (x.status === "working") running.push(x);
+    if (x.status === "working" || (x.task && laneCounts(s, x.id)[1] > 0)) running.push(x);
     else if (x.status === "idle" && isUnread(s, x)) reply.push(x);
     else if (x.lastActivity > recentCut) finished.push(x);
   }
@@ -29,14 +44,12 @@ function groups(s: State) {
 function Row({ x }: { x: SessionState }) {
   const device = useStore((s) => endpointName(s, x.device));
   const unread = useStore((s) => isUnread(s, x));
-  const preview = lastAgentText(x).replace(/\s+/g, " ").trim();
+  const [lanes, working] = useStore((s) => (x.task ? laneCounts(s, x.id) : [0, 0]));
+  const preview = working > 0 ? `${working} of ${lanes} device chat${lanes === 1 ? "" : "s"} working` : lastAgentText(x).replace(/\s+/g, " ").trim();
   return (
-    <Link
-      to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`}
-      className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2"
-    >
+    <Link to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`} className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2">
       <span className="pt-1.5">
-        <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
+        <StatusDot online={x.status !== "ended"} busy={x.status === "working" || working > 0} />
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
@@ -83,7 +96,7 @@ export function Inbox() {
   const empty = approvals.length + reply.length + running.length + finished.length === 0;
 
   return (
-    <div className="mx-auto max-w-3xl px-8 py-8">
+    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Inbox"
         subtitle="What needs you, across all your devices."
