@@ -1,12 +1,12 @@
 import clsx from "clsx";
-import { FileDiff, FolderOpen, Lock, MessageSquarePlus, Settings2, Sparkles, X } from "lucide-react";
+import { FileDiff, FolderOpen, Lock, MessageSquarePlus, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ChatItems, Composer } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
-import { Badge, Button, Field, StatusDot, inputClass } from "../components/ui";
+import { Badge, Button, Field, Modal, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
-import { type SessionState, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, toast, useStore } from "../lib/store";
 import { DeviceSettings } from "./DeviceSettings";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
@@ -142,6 +142,9 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   const name = agentName(info, session.agent);
   const online = useStore((s) => s.online.has(session.device));
   const [changes, setChanges] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const navigate = useNavigate();
 
   // History is fetched when a chat is first opened, not at sign-in.
   useEffect(() => {
@@ -182,6 +185,35 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
               <Lock className="size-3" /> Post-quantum E2EE
             </Badge>
           </span>
+          {ended && admin && (
+            <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete this chat's history from the server">
+              <Trash2 className="size-4" /> Delete
+            </Button>
+          )}
+          {deleting && (
+            <Modal title="Delete this chat?" onClose={() => setDeleting(false)}>
+              <p className="text-[14.5px] leading-relaxed text-fg-soft">Its history is removed from the server for all your browsers. This can't be undone.</p>
+              <div className="mt-6 flex justify-end gap-2">
+                <Button onClick={() => setDeleting(false)}>Cancel</Button>
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setDeleting(false);
+                    void core.deleteSession(session.id).then(
+                      () => {
+                        navigate(`/device/${session.device}`);
+                        forgetSession(session.id);
+                        toast("Chat deleted.");
+                      },
+                      (e) => toast(String(e instanceof Error ? e.message : e), "error"),
+                    );
+                  }}
+                >
+                  Delete chat
+                </Button>
+              </div>
+            </Modal>
+          )}
           {!ended && (
             <Button size="sm" variant="ghost" onClick={() => void core.sendInSession(session.id, { type: "session_close" }).catch((e) => toast(String(e), "error"))} title="End this chat and stop the agent process">
               <X className="size-4" /> End

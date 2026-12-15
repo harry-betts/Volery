@@ -174,6 +174,15 @@ export function toast(text: string, tone: "info" | "error" = "info") {
   setTimeout(() => setState((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })), tone === "error" ? 8000 : 4000);
 }
 
+/** Drops a session from view (after deleting it on the server). */
+export function forgetSession(id: string) {
+  setState((s) => {
+    const sessions = { ...s.sessions };
+    delete sessions[id];
+    return { sessions };
+  });
+}
+
 export function setNote(device: string, text: string) {
   setState((s) => {
     const notes = { ...s.notes, [device]: text };
