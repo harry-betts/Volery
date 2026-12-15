@@ -238,19 +238,70 @@ pub struct StartSpec {
     pub resume: Option<String>,
 }
 
+/// Agent processes shared by sessions that use the same agent command (ACP
+/// lets one process host many sessions). A process is stopped when its last
+/// session ends.
+#[derive(Default)]
+pub struct Pool {
+    agents: std::sync::Mutex<HashMap<Vec<String>, (Arc<Agent>, usize)>>,
+}
+
+impl Pool {
+    /// The running process for `argv`, or a new one started in `cwd`.
+    pub fn get(&self, argv: &[String], cwd: &std::path::Path) -> std::io::Result<Arc<Agent>> {
+        let mut m = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((a, users)) = m.get_mut(argv)
+            && a.alive()
+        {
+            *users += 1;
+            return Ok(a.clone());
+        }
+        let a = Arc::new(Agent::spawn(argv, cwd)?);
+        m.insert(argv.to_vec(), (a.clone(), 1));
+        Ok(a)
+    }
+
+    /// Done with `agent` for `session`; stops the process if nobody else uses it.
+    pub async fn release(&self, argv: &[String], agent: &Arc<Agent>, session: Option<&SessionId>) {
+        if let Some(s) = session {
+            agent.unsubscribe(s);
+        }
+        let last = {
+            let mut m = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+            match m.get_mut(argv) {
+                Some((a, users)) if Arc::ptr_eq(a, agent) => {
+                    *users = users.saturating_sub(1);
+                    if *users == 0 {
+                        m.remove(argv);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                // Replaced by a newer process (this one died): just stop it.
+                _ => true,
+            }
+        };
+        if last {
+            agent.kill().await;
+        }
+    }
+}
+
 /// Runs one session until it ends. Events go to `ev`.
-pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev: mpsc::UnboundedSender<SessEvent>) {
+pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev: mpsc::UnboundedSender<SessEvent>) {
     let (aev_tx, mut aev_rx) = mpsc::unbounded_channel::<AgentEvent>();
-    let agent = match Agent::spawn(&start.spec.command, &start.cwd, aev_tx) {
-        Ok(a) => Arc::new(a),
+    let argv = start.spec.command.clone();
+    let agent = match pool.get(&argv, &start.cwd) {
+        Ok(a) => a,
         Err(e) => {
-            let _ = ev.send(SessEvent::Failed { error: format!("{}: {e}", start.spec.command.join(" ")) });
+            let _ = ev.send(SessEvent::Failed { error: format!("{}: {e}", argv.join(" ")) });
             return;
         }
     };
     let started = match &start.resume {
-        Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id).await.map(|n| (SessionId::new(id.as_str()), n)),
-        None => agent.start_session(&start.cwd, start.mcp.clone()).await,
+        Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id, aev_tx).await.map(|n| (SessionId::new(id.as_str()), n)),
+        None => agent.start_session(&start.cwd, start.mcp.clone(), aev_tx).await,
     };
     let acp_sid = match started {
         Ok((s, name)) => {
@@ -259,7 +310,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
         }
         Err(e) => {
             let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't resume after a restart: {e}") } } else { SessEvent::Failed { error: e } });
-            agent.kill().await;
+            pool.release(&argv, &agent, None).await;
             return;
         }
     };
@@ -308,7 +359,12 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                 Some(Cmd::Close) | None => {
                     flush_live(&mut buf, &mut buf_bytes);
                     records(compactor.end_turn(true));
-                    agent.kill().await;
+                    // The process may host other sessions: stop just this one.
+                    if busy {
+                        let _ = agent.cancel(&acp_sid).await;
+                    }
+                    drop(asks);
+                    pool.release(&argv, &agent, Some(&acp_sid)).await;
                     let _ = ev.send(SessEvent::Ended { reason: "closed".into() });
                     return;
                 }
@@ -334,11 +390,13 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                 Some(AgentEvent::Exited(why)) => {
                     flush_live(&mut buf, &mut buf_bytes);
                     records(compactor.end_turn(true));
+                    pool.release(&argv, &agent, Some(&acp_sid)).await;
                     let _ = ev.send(SessEvent::Ended { reason: why });
                     return;
                 }
                 None => {
                     flush_live(&mut buf, &mut buf_bytes);
+                    pool.release(&argv, &agent, Some(&acp_sid)).await;
                     let _ = ev.send(SessEvent::Ended { reason: "agent stopped".into() });
                     return;
                 }

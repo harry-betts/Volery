@@ -27,7 +27,8 @@ use tokio::{
 };
 
 type Out = Arc<Mutex<tokio::io::Stdout>>;
-type Waiters = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+/// Permission requests waiting for an answer: request id -> (session, reply).
+type Waiters = Arc<std::sync::Mutex<HashMap<u64, (String, oneshot::Sender<Value>)>>>;
 
 async fn send(out: &Out, v: Value) {
     let mut line = serde_json::to_vec(&v).expect("json");
@@ -56,7 +57,8 @@ async fn say(out: &Out, sid: &str, text: &str, cancelled: &AtomicBool, delay_ms:
 async fn ask(out: &Out, waiters: &Waiters, next: &AtomicU64, params: Value) -> Value {
     let id = next.fetch_add(1, Ordering::Relaxed) + 1_000_000;
     let (tx, rx) = oneshot::channel();
-    waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+    let sid = params.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (sid, tx));
     send(out, json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})).await;
     rx.await.unwrap_or(Value::Null)
 }
@@ -209,8 +211,8 @@ pub async fn main() {
     let out: Out = Arc::new(Mutex::new(tokio::io::stdout()));
     let waiters: Waiters = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let next = Arc::new(AtomicU64::new(0));
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let mut fleet: Option<Value> = None;
+    // Several sessions can share this process (ACP allows it; voleryd does it).
+    let mut sessions: HashMap<String, (Arc<AtomicBool>, Option<Value>)> = HashMap::new();
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
 
     while let Ok(Some(line)) = lines.next_line().await {
@@ -219,7 +221,7 @@ pub async fn main() {
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("").to_owned();
         if method.is_empty() {
             if let Some(n) = id.as_ref().and_then(Value::as_u64)
-                && let Some(tx) = waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&n)
+                && let Some((_, tx)) = waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&n)
             {
                 let _ = tx.send(msg.get("result").cloned().unwrap_or(Value::Null));
             }
@@ -232,29 +234,42 @@ pub async fn main() {
                     "agentInfo": {"name": "mock", "title": "Mock agent", "version": env!("CARGO_PKG_VERSION")}, "authMethods": []
                 }})).await;
             }
-            "session/new" => {
-                fleet = msg
+            "session/new" | "session/resume" => {
+                let fleet = msg
                     .pointer("/params/mcpServers")
                     .and_then(Value::as_array)
                     .and_then(|a| a.iter().find(|s| s.get("name").and_then(Value::as_str) == Some("volery-fleet")).cloned());
-                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "mock-session"}})).await
+                let sid = match msg.pointer("/params/sessionId").and_then(Value::as_str) {
+                    Some(s) => s.to_owned(),
+                    None => format!("mock-{}", next.fetch_add(1, Ordering::Relaxed)),
+                };
+                sessions.insert(sid.clone(), (Arc::new(AtomicBool::new(false)), fleet));
+                let result = if method == "session/new" { json!({"sessionId": sid}) } else { json!({}) };
+                send(&out, json!({"jsonrpc": "2.0", "id": id, "result": result})).await
             }
             "session/prompt" => {
-                cancelled.store(false, Ordering::Relaxed);
                 let text = msg.pointer("/params/prompt/0/text").and_then(Value::as_str).unwrap_or("").to_owned();
-                let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("mock-session").to_owned();
-                let (out, waiters, next, cancelled, fleet) = (out.clone(), waiters.clone(), next.clone(), cancelled.clone(), fleet.clone());
+                let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+                let (cancelled, fleet) = sessions.entry(sid.clone()).or_insert_with(|| (Arc::new(AtomicBool::new(false)), None)).clone();
+                cancelled.store(false, Ordering::Relaxed);
+                let (out, waiters, next) = (out.clone(), waiters.clone(), next.clone());
                 tokio::spawn(async move {
                     let stop = run_prompt(out.clone(), waiters, next, cancelled, sid, text, fleet).await;
                     send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}})).await;
                 });
             }
-            "session/resume" => send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {}})).await,
             "session/cancel" => {
-                cancelled.store(true, Ordering::Relaxed);
-                // Pending permission requests must resolve as cancelled.
-                for (_, tx) in waiters.lock().unwrap_or_else(|e| e.into_inner()).drain() {
-                    let _ = tx.send(json!({"outcome": {"outcome": "cancelled"}}));
+                let sid = msg.pointer("/params/sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+                if let Some((c, _)) = sessions.get(&sid) {
+                    c.store(true, Ordering::Relaxed);
+                }
+                // That session's pending permission requests resolve as cancelled.
+                let mut w = waiters.lock().unwrap_or_else(|e| e.into_inner());
+                let ids: Vec<u64> = w.iter().filter(|(_, (s, _))| *s == sid).map(|(id, _)| *id).collect();
+                for id in ids {
+                    if let Some((_, tx)) = w.remove(&id) {
+                        let _ = tx.send(json!({"outcome": {"outcome": "cancelled"}}));
+                    }
                 }
             }
             _ if id.is_some() => {

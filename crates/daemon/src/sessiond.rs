@@ -62,6 +62,7 @@ struct Persisted {
 const MAX_BUFFER: usize = 20_000;
 
 struct Shared {
+    pool: Arc<agent::Pool>,
     sessions: HashMap<String, (mpsc::UnboundedSender<Cmd>, Persisted)>,
     open_asks: Vec<(String, String)>,
     buffer: Vec<(u64, String, SessEvent)>,
@@ -124,7 +125,7 @@ fn start_session(shared: &Arc<Mutex<Shared>>, sid: String, start: StartSpec, me:
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     me.sessions.insert(sid.clone(), (cmd_tx, Persisted { sid: sid.clone(), start: start.clone(), acp_session: start.resume.clone() }));
     me.persist();
-    tokio::spawn(agent::run(start, cmd_rx, ev_tx));
+    tokio::spawn(agent::run(me.pool.clone(), start, cmd_rx, ev_tx));
     let sh = shared.clone();
     tokio::spawn(async move {
         while let Some(ev) = ev_rx.recv().await {
@@ -154,7 +155,7 @@ pub async fn main() {
         let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     }
     let _ = std::fs::write(crate::config::home().join("sessiond.pid"), std::process::id().to_string());
-    let shared = Arc::new(Mutex::new(Shared { sessions: HashMap::new(), open_asks: vec![], buffer: vec![], next_seq: 1, out: None }));
+    let shared = Arc::new(Mutex::new(Shared { pool: Arc::default(), sessions: HashMap::new(), open_asks: vec![], buffer: vec![], next_seq: 1, out: None }));
 
     // Resume what was running before we stopped.
     let previous: Vec<Persisted> = std::fs::read(state_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();

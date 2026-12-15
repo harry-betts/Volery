@@ -289,6 +289,14 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         "the session survived the daemon restart"
     );
 
+    // ---- a second chat shares the same agent process ----------------------
+    let sid2 = b.open(nas, "mock", "hello from a second chat", None).await;
+    b.until(20, is_turn_end(sid2)).await;
+    assert!(b.text_of(sid2).contains("hello from a second chat"), "{}", b.text_of(sid2));
+    let pid = std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap();
+    let kids = std::process::Command::new("pgrep").args(["-P", pid.trim(), "-f", "mock-agent"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&kids.stdout).lines().count(), 1, "both chats use one agent process");
+
     // ---- paging the stored history --------------------------------------
     match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {
         Response::Records { records, count, .. } => {
