@@ -21,7 +21,12 @@ const RETENTION = [
 ];
 
 function b64ToBytes(s: string): Uint8Array {
-  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+  const b = atob(
+    s
+      .replace(/-/g, "+")
+      .replace(/_/g, "/")
+      .padEnd(Math.ceil(s.length / 4) * 4, "="),
+  );
   return Uint8Array.from(b, (c) => c.charCodeAt(0));
 }
 
@@ -72,7 +77,8 @@ function NotificationsCard() {
   return (
     <Card title="Notifications" icon={Bell}>
       <p className="mb-3 text-[14px] leading-relaxed text-muted">
-        Get notified when an agent needs your approval or finishes, even with Volery closed. Your devices encrypt each notification for this browser; the server and the push service can't read it.
+        Get notified when an agent needs your approval or finishes, even with Volery closed. Your devices encrypt each notification for this browser; the server and the push
+        service can't read it.
       </p>
       {!supported ? (
         <p className="text-[14px] text-muted">This browser doesn't support web notifications.</p>
@@ -101,12 +107,17 @@ function HistoryCard({ admin }: { admin: boolean }) {
   const [days, setDays] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    core.getSettings().then((s) => setDays(s.retentionDays), () => setDays(null));
+    core.getSettings().then(
+      (s) => setDays(s.retentionDays),
+      () => setDays(null),
+    );
   }, []);
   const options = days !== null && !RETENTION.some((o) => o.days === days) ? [...RETENTION, { days, label: `${days} days` }] : RETENTION;
   return (
     <Card title="History" icon={History}>
-      <p className="mb-3 text-[14px] leading-relaxed text-muted">Chats with no activity for this long are deleted from the server, for every browser. Running chats are never cut short while active.</p>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">
+        Chats with no activity for this long are deleted from the server, for every browser. Running chats are never cut short while active.
+      </p>
       <Field label="Keep chat history">
         <select
           className={inputClass}
@@ -117,10 +128,13 @@ function HistoryCard({ admin }: { admin: boolean }) {
             setBusy(true);
             core
               .setRetention(d)
-              .then(() => {
-                setDays(d);
-                toast(d ? `Chats idle for ${d} days will be deleted.` : "History is kept forever.");
-              }, (err) => toast(String(err instanceof Error ? err.message : err), "error"))
+              .then(
+                () => {
+                  setDays(d);
+                  toast(d ? `Chats idle for ${d} days will be deleted.` : "History is kept forever.");
+                },
+                (err) => toast(String(err instanceof Error ? err.message : err), "error"),
+              )
               .finally(() => setBusy(false));
           }}
         >
@@ -151,7 +165,8 @@ function Card({ title, icon: Icon, children, action }: { title: string; icon: ty
 
 function LinkBrowser({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState("");
-  const [name, setName] = useState("New browser");
+  // Links don't carry the new browser's name (it shows a suggestion to type here).
+  const [name, setName] = useState(() => `Browser linked ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" })}`);
   const [admin, setAdmin] = useState(true);
   const [busy, setBusy] = useState(false);
   return (
@@ -177,8 +192,8 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
         <Field label="Link code">
           <input className={`${inputClass} font-mono text-[13px]`} value={code} onChange={(e) => setCode(e.target.value)} autoFocus spellCheck={false} />
         </Field>
-        <Field label="Name it">
-          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+        <Field label="Name it" hint="The new browser suggests one, such as “Firefox on Mac”.">
+          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} />
         </Field>
         <label className="flex items-start gap-3 rounded-lg border border-border p-3">
           <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} className="mt-1 accent-[var(--accent)]" />
@@ -223,10 +238,20 @@ export function Settings() {
   }, []);
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-8 py-8">
+    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader title="Settings" />
 
-      <Card title="Browsers" icon={Monitor} action={admin && <Button size="sm" onClick={() => setLinking(true)}><Link2 className="size-4" /> Link a browser</Button>}>
+      <Card
+        title="Browsers"
+        icon={Monitor}
+        action={
+          admin && (
+            <Button size="sm" onClick={() => setLinking(true)}>
+              <Link2 className="size-4" /> Link a browser
+            </Button>
+          )
+        }
+      >
         {!keysCurrent && (
           <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] text-fg-soft">
             Another browser replaced the account keys after removing a browser. This browser will receive the new keys the next time that browser is online.
@@ -245,17 +270,21 @@ export function Settings() {
                 </div>
               </div>
               {!c.isMe && admin && (
-                <Button size="sm" variant="ghost" onClick={() => void core.rosterEdit("admin", c.id, c.admin ? "off" : "on").then(() => toast(c.admin ? `${c.name} is now a member.` : `${c.name} is now an admin.`), (e) => toast(String(e), "error"))}>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    void core.rosterEdit("admin", c.id, c.admin ? "off" : "on").then(
+                      () => toast(c.admin ? `${c.name} is now a member.` : `${c.name} is now an admin.`),
+                      (e) => toast(String(e), "error"),
+                    )
+                  }
+                >
                   {c.admin ? "Make member" : "Make admin"}
                 </Button>
               )}
               {!c.isMe && admin && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setRemoving({ id: c.id, name: c.name })}
-                  title="Remove this browser and replace the account keys"
-                >
+                <Button size="sm" variant="ghost" onClick={() => setRemoving({ id: c.id, name: c.name })} title="Remove this browser and replace the account keys">
                   <Trash2 className="size-4" />
                 </Button>
               )}
@@ -268,7 +297,15 @@ export function Settings() {
 
       <HistoryCard admin={admin} />
 
-      <Card title="Encryption" icon={ShieldCheck} action={<Button size="sm" onClick={run}><RefreshCw className="size-4" /> Self-test</Button>}>
+      <Card
+        title="Encryption"
+        icon={ShieldCheck}
+        action={
+          <Button size="sm" onClick={run}>
+            <RefreshCw className="size-4" /> Self-test
+          </Button>
+        }
+      >
         {!test ? (
           <p className="flex items-center gap-2 text-[14px] text-muted">
             <LoaderCircle className="size-4 animate-spin" /> Running…
@@ -301,8 +338,17 @@ export function Settings() {
       <Card title="Recovery" icon={KeyRound}>
         <p className="text-[14px] leading-relaxed text-muted">
           Your recovery key was shown once when you created the account. If you lose it and every linked browser, your history can't be recovered.
-          Link a second browser now so you always have a way back in.
+          {clients.length > 1 ? " You have more than one browser linked, which is a second way back in." : " Link a second browser now so you always have a way back in."}
         </p>
+        {admin ? (
+          clients.length <= 1 && (
+            <Button className="mt-3" onClick={() => setLinking(true)}>
+              <Link2 className="size-4" /> Link a browser
+            </Button>
+          )
+        ) : (
+          <p className="mt-2 text-[13px] text-muted">An admin browser can link another browser for you.</p>
+        )}
       </Card>
 
       <Card title="Sign out of this browser" icon={LogOut}>
@@ -316,7 +362,8 @@ export function Settings() {
       {removing && (
         <Modal title={`Remove ${removing.name}?`} onClose={() => setRemoving(null)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">
-            That browser loses access straight away. The account keys are replaced too, so it can't read anything new even if it kept a copy of the old ones. Your other browsers get the new keys automatically.
+            That browser loses access straight away. The account keys are replaced too, so it can't read anything new even if it kept a copy of the old ones. Your other browsers
+            get the new keys automatically.
           </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setRemoving(null)}>Cancel</Button>
@@ -325,7 +372,10 @@ export function Settings() {
               onClick={() => {
                 const r = removing;
                 setRemoving(null);
-                void core.rosterEdit("revoke", r.id).then(() => toast(`${r.name} removed. Account keys replaced.`), (e) => toast(String(e), "error"));
+                void core.rosterEdit("revoke", r.id).then(
+                  () => toast(`${r.name} removed. Account keys replaced.`),
+                  (e) => toast(String(e), "error"),
+                );
               }}
             >
               Remove browser
