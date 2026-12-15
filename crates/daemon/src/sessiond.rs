@@ -360,6 +360,16 @@ pub async fn shutdown_running() -> bool {
     stop_by_pid().await
 }
 
+/// The pid of the running sessiond, if one runs for this state folder.
+pub fn running_pid() -> Option<i32> {
+    std::fs::read_to_string(crate::config::home().join("sessiond.pid")).ok().and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1 && is_sessiond(*p))
+}
+
+/// Whether sessiond has chats open (its saved session list isn't empty).
+pub fn has_open_sessions() -> bool {
+    std::fs::read_to_string(state_path()).is_ok_and(|s| !matches!(s.split_whitespace().collect::<String>().as_str(), "" | "[]"))
+}
+
 /// Stops the sessiond recorded in `sessiond.pid` with a signal, but only if
 /// that process really is a `voleryd sessiond` (after a crash or a reboot the
 /// pid may belong to anything). Removes its files once it's gone.

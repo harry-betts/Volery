@@ -18,8 +18,7 @@
 
 use std::{net::SocketAddr, path::PathBuf};
 
-use axum::{Router, http::StatusCode, routing::get};
-use tower_http::services::{ServeDir, ServeFile};
+use axum::Router;
 
 use volery_server::{
     db,
@@ -39,25 +38,8 @@ fn signup_from_env() -> Signup {
 }
 
 fn app(st: Shared) -> Router {
-    let mut r = volery_server::api(st);
-    // Always routed, so a missing download is a 404 (and `curl -f … | sh` fails
-    // clearly) rather than the web app's index.html.
-    r = match std::env::var("VOLERY_DOWNLOADS_DIR") {
-        Ok(dir) => r.nest_service("/download", ServeDir::new(dir)),
-        Err(_) => r.nest_service("/download", get(no_downloads)),
-    };
-    if let Ok(dir) = std::env::var("VOLERY_UI_DIR") {
-        let dir = PathBuf::from(dir);
-        // SPA: unknown paths fall back to index.html.
-        r = r.fallback_service(ServeDir::new(&dir).fallback(ServeFile::new(dir.join("index.html"))));
-    }
-    r
-}
-
-/// `/download/*` on a server without `VOLERY_DOWNLOADS_DIR`. The body is a shell
-/// script too, so `curl … | sh` without `-f` still says what's wrong.
-async fn no_downloads() -> (StatusCode, &'static str) {
-    (StatusCode::NOT_FOUND, "echo 'error: this Volery server does not host voleryd downloads (VOLERY_DOWNLOADS_DIR is not set); install voleryd another way' >&2; exit 1\n")
+    let path = |var: &str| std::env::var_os(var).map(PathBuf::from);
+    volery_server::app(st, path("VOLERY_UI_DIR"), path("VOLERY_DOWNLOADS_DIR"))
 }
 
 /// Ctrl-C, or SIGTERM from systemd, Docker or Kubernetes.

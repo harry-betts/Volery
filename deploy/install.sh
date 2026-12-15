@@ -115,7 +115,7 @@ if [ "$UPGRADE" = 1 ] && [ -n "$RELEASE_KEY" ] && [ -x "$BIN" ]; then
   # already trusts fetch the update, which it installs only if that key signed
   # the release checksums. Never fall back to an unsigned download here.
   say "Checking for a signed update (this device only installs releases signed with its pinned release key)"
-  if ! VOLERY_HOME="$STATE_DIR" "$BIN" update; then
+  if ! VOLERY_HOME="$STATE_DIR" VOLERY_INSTALLER=1 "$BIN" update; then
     die "the update was refused or failed (see above), so nothing was changed. If the server's release isn't signed, its admin has to sign it (docs/self-hosting.md, \"Upgrading\")."
   fi
 elif [ -n "${VOLERY_SERVER:-}" ]; then

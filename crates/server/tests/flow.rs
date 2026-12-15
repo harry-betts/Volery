@@ -732,3 +732,50 @@ async fn signup_token_guesses_are_limited() {
     }
     assert!(limited, "token guesses never limited");
 }
+
+/// A raw HTTP/1.1 GET; returns the response head, lower-cased.
+async fn http_head(addr: std::net::SocketAddr, path: &str, extra: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{extra}\r\n").as_bytes()).await.unwrap();
+    let mut out = Vec::new();
+    s.read_to_end(&mut out).await.unwrap();
+    let text = String::from_utf8_lossy(&out).to_ascii_lowercase();
+    text.split("\r\n\r\n").next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn web_app_has_security_headers() {
+    let ui = std::env::temp_dir().join(format!("volery-ui-{}", volery_core::id_hex(&volery_core::new_id().unwrap())));
+    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::write(ui.join("index.html"), "<!doctype html><title>Volery</title>").unwrap();
+    std::fs::write(ui.join("theme-init.js"), "// theme").unwrap();
+    let path = std::env::temp_dir().join(format!("volery-test-{}.db", volery_core::id_hex(&volery_core::new_id().unwrap())));
+    let st = AppState::new(volery_server::db::Db::open(&path).unwrap(), Config::new("test", Signup::First)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, volery_server::app(st, Some(ui), None)).await.unwrap() });
+
+    let csp = format!("content-security-policy: {}", volery_server::CSP.to_ascii_lowercase());
+    // The app, a static file, an unknown path (index.html), a missing download and the API.
+    for p in ["/", "/theme-init.js", "/devices/abc", "/download/install.sh", "/healthz"] {
+        let head = http_head(addr, p, "").await;
+        assert!(head.contains(&csp), "{p}: {head}");
+        assert!(head.contains("x-frame-options: deny"), "{p}");
+        assert!(head.contains("x-content-type-options: nosniff"), "{p}");
+        assert!(head.contains("referrer-policy: no-referrer"), "{p}");
+        // Plain HTTP: no HSTS.
+        assert!(!head.contains("strict-transport-security"), "{p}");
+        assert_eq!(head.matches("content-security-policy:").count(), 1, "{p}");
+    }
+    assert!(http_head(addr, "/devices/abc", "").await.starts_with("http/1.1 200"));
+    // Behind a TLS proxy: HSTS too.
+    let head = http_head(addr, "/", "X-Forwarded-Proto: https\r\n").await;
+    assert!(head.contains("strict-transport-security: max-age=31536000"), "{head}");
+}
+
+#[test]
+fn csp_matches_the_caddyfile() {
+    let caddy = include_str!("../../../deploy/Caddyfile");
+    assert!(caddy.contains(&format!("Content-Security-Policy \"{}\"", volery_server::CSP)), "keep deploy/Caddyfile and volery_server::CSP the same");
+}
