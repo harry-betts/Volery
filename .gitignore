@@ -7,3 +7,7 @@ ui/tsconfig.tsbuildinfo
 *.db
 *.db-wal
 *.db-shm
+
+# Local Claude Code settings
+/.claude/
+/CLAUDE.md
