@@ -39,8 +39,11 @@ export interface CoreEvent {
   device: string | null;
   isOpen: boolean;
   mine: boolean;
-  /** Shown locally by this tab before the server has it (our own sends). */
+  /** Shown locally by this tab (our own sends: they aren't echoed back to us). */
   local?: boolean;
+  /** Our own message, still on its way to the server: a "sent" or "send-failed"
+   * event with this `envelopeId` follows. */
+  pending?: boolean;
   /** Sender's clock, Unix ms. */
   ts: number;
   payload: Payload;
@@ -77,6 +80,15 @@ export type WorkerEvent =
   | ({ type: "enrol-pending" } & EnrolPending)
   | { type: "linked"; accountId: string; endpointId: string; safetyCode: string }
   | { type: "removed" }
+  /** An own message shown with `pending` reached the server at `index`. */
+  | { type: "sent"; session: string; envelopeId: string; index: number }
+  /** An own message shown with `pending` didn't reach the server. `open`: it
+   * was the chat's opening message, so the chat doesn't exist. */
+  | { type: "send-failed"; session: string; envelopeId: string; open: boolean; error: string }
+  /** The code from `linkStart` expired before another browser approved it. */
+  | { type: "link-expired" }
+  /** The core worker couldn't start or stopped (sent by the UI-side wrapper). */
+  | { type: "fatal"; message: string }
   | { type: "warning"; message: string };
 
 export interface Me {
@@ -85,9 +97,7 @@ export interface Me {
   safetyCode: string;
 }
 
-export type StartResult =
-  | ({ phase: "member" } & Me)
-  | { phase: "setup"; serverName?: string; signup?: string; hasAccounts?: boolean; error?: string; notice?: string };
+export type StartResult = ({ phase: "member" } & Me) | { phase: "setup"; serverName?: string; signup?: string; hasAccounts?: boolean; error?: string; notice?: string };
 
 export interface SelfTestResult {
   suite: number;
@@ -131,6 +141,12 @@ export interface GitDiff {
   truncated: boolean;
 }
 
+export interface PushSubscriptionKeys {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+}
+
 export interface RpcMethods {
   start(server: string): Promise<StartResult>;
   createAccount(name: string, signupToken?: string): Promise<Me & { recoveryKit: string }>;
@@ -151,10 +167,17 @@ export interface RpcMethods {
   deleteSession(session: string): Promise<{ ok: true }>;
   getSettings(): Promise<{ retentionDays: number }>;
   publishNotes(notes: { device: string; text: string; at: number }[]): Promise<{ ok: true }>;
-  /** The server's VAPID key, or null if it doesn't offer push. */
+  /** The server's VAPID key, or null if it doesn't offer push (waits until connected). */
   pushKey(): Promise<string | null>;
   /** Hand this browser's push subscription to its devices (null: stop). */
-  pushSubscribed(sub: { endpoint: string; p256dh: string; auth: string } | null): Promise<{ ok: true }>;
+  pushSubscribed(sub: PushSubscriptionKeys | null): Promise<{ ok: true }>;
+  /** Re-sends the browser's current push subscription if it differs from the
+   * one the devices have (the browser rotated it), or stops if it's gone. */
+  pushCheck(sub: PushSubscriptionKeys | null): Promise<{ ok: true }>;
+  /** Stops waiting for approval of a `linkStart` code. */
+  linkCancel(): Promise<{ ok: true }>;
+  /** The page became visible or the network came back: check the connection now. */
+  wake(): Promise<{ ok: true }>;
   setRetention(days: number): Promise<{ ok: true }>;
   sendPolicy(device: string, policy: DevicePolicy): Promise<{ ok: true }>;
   /** Encrypted request to a device: `fs.list`, `git.status`, `git.diff`, `agents.list`. */

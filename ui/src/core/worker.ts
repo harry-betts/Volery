@@ -16,7 +16,8 @@ let link: LinkRequest | null = null;
 let serverUrl = "";
 /** Release signing key the server advertises; join codes pin it for devices. */
 let releaseKey: string | null = null;
-let pushKey: string | null = null;
+/** The server's VAPID key: undefined until the first connect has asked. */
+let pushKey: string | null | undefined = undefined;
 type PushSub = { endpoint: string; p256dh: string; auth: string };
 
 /** Registers this browser's push endpoint and (re)sends its subscription to
@@ -32,86 +33,102 @@ async function publishPush(sub: PushSub | null, previous?: string) {
 // itself stored in IndexedDB (structured-cloned CryptoKey). It stops casual
 // extraction of the raw key material; it does not stop a compromised browser.
 
+let dbPromise: Promise<IDBDatabase> | null = null;
+
+/** One connection for the worker's lifetime (closed if a newer tab upgrades the schema). */
 function idb(): Promise<IDBDatabase> {
-  return new Promise((res, rej) => {
+  dbPromise ??= new Promise<IDBDatabase>((res, rej) => {
     const r = indexedDB.open("volery", 2);
     r.onupgradeneeded = () => {
       if (!r.result.objectStoreNames.contains("kv")) r.result.createObjectStore("kv");
       // Encrypted, signed envelopes of recently viewed chats (never plaintext).
       if (!r.result.objectStoreNames.contains("history")) r.result.createObjectStore("history");
     };
-    r.onsuccess = () => res(r.result);
+    r.onsuccess = () => {
+      const db = r.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      res(db);
+    };
     r.onerror = () => rej(r.error);
+    r.onblocked = () => rej(new Error("Volery is updating its storage. Close other Volery tabs, then reload this one."));
+  }).catch((e) => {
+    dbPromise = null;
+    throw e;
   });
+  return dbPromise;
 }
-async function kvGet<T>(key: string): Promise<T | undefined> {
+
+/** Runs one transaction; resolves when it commits. */
+async function tx<T>(stores: string | string[], mode: IDBTransactionMode, body: (t: IDBTransaction) => IDBRequest<T> | void): Promise<T | undefined> {
   const db = await idb();
   return new Promise((res, rej) => {
-    const r = db.transaction("kv").objectStore("kv").get(key);
-    r.onsuccess = () => res(r.result as T | undefined);
-    r.onerror = () => rej(r.error);
+    const t = db.transaction(stores, mode);
+    const r = body(t);
+    t.oncomplete = () => res(r ? r.result : undefined);
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error ?? new Error("storage transaction aborted"));
   });
+}
+
+async function kvGet<T>(key: string): Promise<T | undefined> {
+  return (await tx("kv", "readonly", (t) => t.objectStore("kv").get(key))) as T | undefined;
 }
 async function kvSet(key: string, value: unknown): Promise<void> {
-  const db = await idb();
-  return new Promise((res, rej) => {
-    const t = db.transaction("kv", "readwrite");
-    t.objectStore("kv").put(value, key);
-    t.oncomplete = () => res();
-    t.onerror = () => rej(t.error);
-  });
+  await tx("kv", "readwrite", (t) => void t.objectStore("kv").put(value, key));
 }
+async function kvDel(key: string): Promise<void> {
+  await tx("kv", "readwrite", (t) => void t.objectStore("kv").delete(key));
+}
+
 type CachedPage = { keys: Uint8Array[]; records: { index: number; env: Uint8Array }[]; at: number };
 const CACHE_SESSIONS = 50;
+/** kv entry: when each cached chat was last viewed (so eviction needn't read every page). */
+const CACHE_AT = "history-at";
 
 async function cacheGet(session: string): Promise<CachedPage | undefined> {
-  const db = await idb();
-  return new Promise((res) => {
-    const r = db.transaction("history").objectStore("history").get(session);
-    r.onsuccess = () => res(r.result as CachedPage | undefined);
-    r.onerror = () => res(undefined);
-  });
+  return (await tx("history", "readonly", (t) => t.objectStore("history").get(session)).catch(() => undefined)) as CachedPage | undefined;
 }
 
 async function cachePut(session: string, page: CachedPage): Promise<void> {
-  const db = await idb();
-  await new Promise<void>((res) => {
-    const t = db.transaction("history", "readwrite");
+  await tx(["history", "kv"], "readwrite", (t) => {
     const store = t.objectStore("history");
+    const kv = t.objectStore("kv");
     store.put(page, session);
     // Keep only the most recently viewed chats.
-    const all = store.getAll();
-    const keys = store.getAllKeys();
-    t.oncomplete = () => res();
-    t.onerror = () => res();
-    keys.onsuccess = () => {
-      const pages = (all.result as CachedPage[]).map((p, i) => ({ at: p.at, key: keys.result[i] }));
-      if (pages.length <= CACHE_SESSIONS) return;
-      pages.sort((a, b) => a.at - b.at);
-      for (const p of pages.slice(0, pages.length - CACHE_SESSIONS)) store.delete(p.key);
+    const r = kv.get(CACHE_AT);
+    // Pages cached by older versions, before the timestamp map: oldest of all.
+    const existing = store.getAllKeys();
+    // Requests complete in order, so both results are in when the second one is.
+    existing.onsuccess = () => {
+      const at: Record<string, number> = (r.result as Record<string, number> | undefined) ?? {};
+      for (const k of existing.result ?? []) at[String(k)] ??= 0;
+      at[session] = page.at;
+      const ids = Object.keys(at).sort((a, b) => at[a] - at[b]);
+      for (const id of ids.slice(0, Math.max(0, ids.length - CACHE_SESSIONS))) {
+        store.delete(id);
+        delete at[id];
+      }
+      kv.put(at, CACHE_AT);
     };
-  });
+  }).catch(() => {});
 }
 
 async function cacheDel(session?: string): Promise<void> {
-  const db = await idb();
-  await new Promise<void>((res) => {
-    const t = db.transaction("history", "readwrite");
+  await tx(["history", "kv"], "readwrite", (t) => {
     if (session) t.objectStore("history").delete(session);
-    else t.objectStore("history").clear();
-    t.oncomplete = () => res();
-    t.onerror = () => res();
-  });
+    else {
+      t.objectStore("history").clear();
+      t.objectStore("kv").delete(CACHE_AT);
+    }
+  }).catch(() => {});
 }
 
-async function kvDel(key: string): Promise<void> {
-  const db = await idb();
-  return new Promise((res) => {
-    const t = db.transaction("kv", "readwrite");
-    t.objectStore("kv").delete(key);
-    t.oncomplete = () => res();
-  });
-}
 async function wrapKey(): Promise<CryptoKey> {
   let k = await kvGet<CryptoKey>("wrapKey");
   if (!k) {
@@ -143,64 +160,8 @@ function emit(e: WorkerEvent) {
 
 // ---------------------------------------------------------------- network --
 
-type Reply = { t: "reply"; rid: number; ok?: Record<string, unknown> & { t: string }; error?: { code: string; message: string } };
-
-let ws: WebSocket | null = null;
-let rid = 1;
-const pending = new Map<number, (r: Reply) => void>();
-let lastCursor = 0;
-let authed = false;
-/** Oldest `updated` time in the loaded session index (for paging further back). */
-let sessionsBefore: number | null = null;
-/** Sessions whose keys and latest records we've loaded. */
-const loaded = new Set<string>();
-const loading = new Map<string, Promise<void>>();
-/** RPC requests waiting for the device's reply. */
-const rpcWaiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
-const PAGE = 200;
-let backoff = 1000;
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let wantConnection = false;
-
-function wsUrl(server: string) {
-  const u = new URL(server);
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  u.pathname = "/v1/ws";
-  return u.toString();
-}
-
-function openSocket(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const s = new WebSocket(wsUrl(serverUrl));
-    s.binaryType = "arraybuffer";
-    s.onopen = () => {
-      ws = s;
-      resolve();
-    };
-    s.onerror = () => reject(new Error(`Can't reach the server at ${serverUrl}`));
-    s.onclose = () => {
-      if (ws === s) {
-        ws = null;
-        authed = false;
-        for (const [, p] of pending) p({ t: "reply", rid: 0, error: { code: "closed", message: "connection lost" } });
-        pending.clear();
-        emit({ type: "connection", state: "offline" });
-        scheduleReconnect();
-      }
-    };
-    s.onmessage = (m) => onFrame(new Uint8Array(m.data as ArrayBuffer));
-  });
-}
-
-function request(build: (rid: number) => Uint8Array): Promise<NonNullable<Reply["ok"]>> {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error("Not connected to the server"));
-  const id = rid++;
-  const bytes = build(id);
-  return new Promise((resolve, reject) => {
-    pending.set(id, (r) => (r.ok ? resolve(r.ok) : reject(new ServerError(r.error!.code, r.error!.message))));
-    ws!.send(bytes as BufferSource);
-  });
-}
+type Ok = Record<string, unknown> & { t: string };
+type Reply = { t: "reply"; rid: number; ok?: Ok; error?: { code: string; message: string } };
 
 class ServerError extends Error {
   constructor(
@@ -209,6 +170,183 @@ class ServerError extends Error {
   ) {
     super(message);
   }
+}
+
+/** The current socket. Member requests wait until `authed` (see `memberSocket`). */
+let ws: WebSocket | null = null;
+let authed = false;
+let rid = 1;
+const pending = new Map<number, { sock: WebSocket; done: (r: Reply) => void }>();
+let lastCursor = 0;
+/** Cursor for the next (older) page of the session index, and whether there is one. */
+let sessionsBefore: number | null = null;
+let sessionsMore = false;
+/** Sessions whose keys and latest records we've loaded. */
+const loaded = new Set<string>();
+const loading = new Map<string, Promise<void>>();
+/** Sessions the UI has looked at (most recent last): reloaded after every
+ * reconnect, since records missed while offline aren't replayed. */
+const wanted = new Set<string>();
+const WANTED_MAX = 30;
+/** RPC requests waiting for the device's reply. */
+const rpcWaiting = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+/** Endpoints connected to the server, once known (device RPCs fail fast when offline). */
+let presence: Set<string> | null = null;
+const PAGE = 200;
+const REQUEST_TIMEOUT = 30_000;
+const HEARTBEAT_EVERY = 25_000;
+const HEARTBEAT_TIMEOUT = 10_000;
+/** How long a member request waits for the connection to come (back). */
+const READY_TIMEOUT = 10_000;
+let backoff = 1000;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+/** When the current socket last received anything. */
+let lastHeard = 0;
+let wantConnection = false;
+/** Bumped by every connect attempt: an attempt that's been superseded stops. */
+let generation = 0;
+let connecting = false;
+const readyWaiters = new Set<{ ok: (s: WebSocket) => void; fail: (e: Error) => void }>();
+const STALE = new Error("superseded by a newer connection");
+const NOT_CONNECTED = "Not connected to the server. Check your connection and try again.";
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+function wsUrl(server: string) {
+  const u = new URL(server);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  u.pathname = "/v1/ws";
+  return u.toString();
+}
+
+/** Opens a socket; the caller makes it the current one with `adopt`. */
+function openSocket(): Promise<WebSocket> {
+  return new Promise((resolve, reject) => {
+    const s = new WebSocket(wsUrl(serverUrl));
+    s.binaryType = "arraybuffer";
+    s.onopen = () => resolve(s);
+    s.onerror = () => reject(new Error(`Can't reach the server at ${serverUrl}`));
+    s.onclose = () => {
+      reject(new Error(`Can't reach the server at ${serverUrl}`));
+      lost(s, "connection lost", ws === s);
+    };
+    s.onmessage = (m) => {
+      lastHeard = Date.now();
+      onFrame(new Uint8Array(m.data as ArrayBuffer));
+    };
+  });
+}
+
+function adopt(s: WebSocket) {
+  if (ws && ws !== s) abandon(ws, "replaced by a new connection", false);
+  ws = s;
+  authed = false;
+  lastHeard = Date.now();
+}
+
+/** Closes `s` without its close handler (so it doesn't trigger a reconnect by itself). */
+function abandon(s: WebSocket, message: string, reconnect: boolean) {
+  s.onopen = null;
+  s.onclose = null;
+  s.onmessage = null;
+  s.onerror = null;
+  try {
+    s.close();
+  } catch {
+    // already closed
+  }
+  lost(s, message, reconnect);
+}
+
+/** Fails everything that was waiting on `s`. */
+function lost(s: WebSocket, message: string, reconnect: boolean) {
+  const current = ws === s;
+  for (const [id, w] of pending) {
+    if (w.sock !== s) continue;
+    pending.delete(id);
+    w.done({ t: "reply", rid: id, error: { code: "closed", message: `${NOT_CONNECTED} (${message})` } });
+  }
+  if (!current) return;
+  ws = null;
+  authed = false;
+  stopHeartbeat();
+  // Device replies sent while we're away are lost (they aren't stored).
+  for (const [id, w] of rpcWaiting) {
+    rpcWaiting.delete(id);
+    clearTimeout(w.timer);
+    w.reject(new Error("The connection to the server was lost. If you started a command, it may still be running on the device."));
+  }
+  if (reconnect && wantConnection) {
+    emit({ type: "connection", state: "offline" });
+    scheduleReconnect();
+  }
+}
+
+/** Sends one request on `s` and waits for its reply. A server that doesn't
+ * answer in time is treated as gone (e.g. a half-open socket after sleep). */
+function requestOn(s: WebSocket, build: (rid: number) => Uint8Array, timeoutMs = REQUEST_TIMEOUT): Promise<Ok> {
+  if (s.readyState !== WebSocket.OPEN) return Promise.reject(new ServerError("closed", NOT_CONNECTED));
+  const id = rid++;
+  const bytes = build(id);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (!pending.delete(id)) return;
+      reject(new ServerError("timeout", "The server didn't answer in time. Reconnecting…"));
+      abandon(s, "the server stopped answering", ws === s);
+    }, timeoutMs);
+    pending.set(id, {
+      sock: s,
+      done: (r) => {
+        clearTimeout(timer);
+        if (r.ok) resolve(r.ok);
+        else reject(new ServerError(r.error!.code, r.error!.message));
+      },
+    });
+    s.send(bytes as BufferSource);
+  });
+}
+
+/** The authenticated connection, waiting briefly for it if it's being (re)made. */
+function memberSocket(): Promise<WebSocket> {
+  if (ws && authed && ws.readyState === WebSocket.OPEN) return Promise.resolve(ws);
+  if (!client || !wantConnection) return Promise.reject(new Error(NOT_CONNECTED));
+  return new Promise((ok, fail) => {
+    const w = {
+      ok: (s: WebSocket) => {
+        clearTimeout(timer);
+        readyWaiters.delete(w);
+        ok(s);
+      },
+      fail: (e: Error) => {
+        clearTimeout(timer);
+        readyWaiters.delete(w);
+        fail(e);
+      },
+    };
+    const timer = setTimeout(() => w.fail(new Error(NOT_CONNECTED)), READY_TIMEOUT);
+    readyWaiters.add(w);
+    // Waiting out a long backoff helps nobody: try now.
+    reconnectNow();
+  });
+}
+
+/** A request as a member of the account (after authentication). */
+async function request(build: (rid: number) => Uint8Array): Promise<Ok> {
+  return requestOn(await memberSocket(), build);
+}
+
+/** A request before we're a member (sign-up, recovery, linking): any open socket. */
+async function anonRequest(build: (rid: number) => Uint8Array): Promise<Ok> {
+  let s = ws;
+  if (!s || s.readyState !== WebSocket.OPEN) {
+    const opened = await openSocket();
+    // Two callers may race to open one: keep the first.
+    if (ws && ws.readyState === WebSocket.OPEN) abandon(opened, "not needed", false);
+    else adopt(opened);
+    s = ws!;
+  }
+  return requestOn(s, build);
 }
 
 function onFrame(bytes: Uint8Array) {
@@ -222,7 +360,7 @@ function onFrame(bytes: Uint8Array) {
   if (f.t === "reply") {
     const p = pending.get(f.rid);
     pending.delete(f.rid);
-    p?.(f);
+    p?.done(f);
     return;
   }
   const push = f.push;
@@ -236,10 +374,12 @@ function onFrame(bytes: Uint8Array) {
         // The newest roster seen is kept, so a reload can't be served an older one.
         void saveClient();
       } catch {
-        void refreshRoster();
+        void refreshRoster().catch(() => {});
       }
       break;
     case "presence":
+      if (push.online) presence?.add(push.endpoint as string);
+      else presence?.delete(push.endpoint as string);
       emit({ type: "presence", endpoint: push.endpoint as string, online: push.online as boolean });
       break;
     case "enrol_pending":
@@ -291,6 +431,13 @@ function deliver(cursor: number, index: number | null, env: Uint8Array) {
   emit({ type: "envelope", ev });
 }
 
+/** Remembers that the UI is looking at `session` (reloaded on reconnect). */
+function want(session: string) {
+  wanted.delete(session);
+  wanted.add(session);
+  if (wanted.size > WANTED_MAX) wanted.delete(wanted.values().next().value!);
+}
+
 /** Fetches a page of a session's records (latest first page, or before `before`). */
 async function loadHistory(session: string, before?: number): Promise<void> {
   const key = `${session}:${before ?? "latest"}`;
@@ -300,7 +447,7 @@ async function loadHistory(session: string, before?: number): Promise<void> {
     // Show the cached page at once (verified and decrypted like anything from
     // the server); the fresh page below fills in whatever is new.
     if (before === undefined && !loaded.has(session)) {
-      const c = await cacheGet(session).catch(() => undefined);
+      const c = await cacheGet(session);
       if (c) {
         client!.learnKeys(session, c.keys);
         for (const k of c.keys) deliver(0, null, k);
@@ -314,7 +461,7 @@ async function loadHistory(session: string, before?: number): Promise<void> {
     const records = r.records as { index: number; env: Uint8Array }[];
     for (const rec of records) deliver(0, rec.index, rec.env);
     loaded.add(session);
-    if (before === undefined) void cachePut(session, { keys: r.keys as Uint8Array[], records, at: Date.now() }).catch(() => {});
+    if (before === undefined) void cachePut(session, { keys: r.keys as Uint8Array[], records, at: Date.now() });
     emit({ type: "history", session, oldest: records.length ? records[0].index : 0, count: r.count as number });
   })().finally(() => loading.delete(key));
   loading.set(key, p);
@@ -323,16 +470,31 @@ async function loadHistory(session: string, before?: number): Promise<void> {
 
 /** Makes sure we hold a session's keys before sealing into it. */
 async function ensureSession(session: string) {
+  want(session);
   if (!loaded.has(session)) await loadHistory(session);
 }
 
+const SESSIONS_PAGE = 50;
+
+/** Loads the newest page of the session index (`before` null) or the next older one. */
 async function loadSessions(before: number | null) {
-  const r = await request((id) => Client.frameListSessions(id, before ?? undefined, 50));
+  const r = await request((id) => Client.frameListSessions(id, before ?? undefined, SESSIONS_PAGE));
   const metas = (r.sessions as (SessionMeta & { open: Uint8Array })[]) ?? [];
-  // Decrypt each session's opening message (title, agent, task).
-  for (const m of metas) deliver(0, 0, m.open);
-  if (metas.length) sessionsBefore = metas[metas.length - 1].updated;
-  emit({ type: "sessions", metas: metas.map(({ open: _, ...m }) => m), more: metas.length === 50 });
+  // Decrypt each session's opening message (title, agent, task). No index: it
+  // says nothing about which records are loaded (that's for history pages).
+  for (const m of metas) deliver(0, null, m.open);
+  // After a reconnect, keep the paging position of the older pages already shown.
+  if (before !== null || sessionsBefore === null) {
+    sessionsMore = metas.length === SESSIONS_PAGE;
+    if (metas.length) {
+      // `before` is exclusive. Ask again from the last time shown (duplicates
+      // are harmless) so sessions that share it aren't skipped, unless a whole
+      // page shares it: then move past it.
+      const last = metas[metas.length - 1].updated;
+      sessionsBefore = before === last + 1 ? last : last + 1;
+    }
+  }
+  emit({ type: "sessions", metas: metas.map(({ open: _, ...m }) => m), more: sessionsMore });
 }
 
 async function refreshRoster() {
@@ -362,41 +524,74 @@ function handoff(): Promise<void> {
   })());
 }
 
+function setPresence(online: string[]) {
+  const next = new Set(online);
+  if (presence && presence.size === next.size && online.every((e) => presence!.has(e))) return;
+  presence = next;
+  emit({ type: "presence-all", online });
+}
+
 async function connect() {
   if (!client) return;
   wantConnection = true;
+  const my = ++generation;
+  const stale = () => my !== generation;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  connecting = true;
   emit({ type: "connection", state: "connecting" });
+  let s: WebSocket | null = null;
+  let step: "open" | "auth" | "sync" = "open";
+  /** Awaits one step; a newer connect attempt makes this one stop. */
+  const at = async <T>(p: Promise<T>): Promise<T> => {
+    const v = await p;
+    if (stale()) throw STALE;
+    return v;
+  };
   try {
-    await openSocket();
-    const ch = await request((id) => client!.frameHello(id));
-    await request((id) => client!.frameAuth(id, ch.nonce as Uint8Array, ch.serverId as Uint8Array));
+    if (ws) abandon(ws, "reconnecting", false);
+    s = await at(openSocket());
+    const on = s;
+    adopt(on);
+    step = "auth";
+    const ch = await at(requestOn(on, (id) => client!.frameHello(id)));
+    await at(requestOn(on, (id) => client!.frameAuth(id, ch.nonce as Uint8Array, ch.serverId as Uint8Array)));
+    step = "sync";
     authed = true;
     backoff = 1000;
-    const info = await request((id) => Client.frameSimple(id, "info"));
+    for (const w of [...readyWaiters]) w.ok(on);
+    const info = await at(requestOn(on, (id) => Client.frameSimple(id, "info")));
     releaseKey = (info.releaseKey as string | null) ?? null;
-    pushKey = (info.pushKey as string | null) ?? null;
-    await refreshRoster();
-    const p = await request((id) => Client.frameSimple(id, "presence"));
-    emit({ type: "presence-all", online: p.online as string[] });
+    setPushKey((info.pushKey as string | null) ?? null);
+    await at(refreshRoster());
+    const p = await at(requestOn(on, (id) => Client.frameSimple(id, "presence")));
+    setPresence(p.online as string[]);
     emit({ type: "connection", state: "syncing" });
     // Device state (status, running sessions, approvals) and our keyring, if rotated.
-    const slots = await request((id) => Client.frameSimple(id, "get_slots"));
+    const slots = await at(requestOn(on, (id) => Client.frameSimple(id, "get_slots")));
     for (const env of slots.slots as Uint8Array[]) deliver(0, null, env);
-    await loadSessions(null);
-    // Reload sessions we were looking at before a reconnect.
-    for (const sid of [...loaded]) {
-      loaded.delete(sid);
-      void loadHistory(sid).catch(() => {});
-    }
-    await request((id) => Client.frameSync(id, lastCursor));
+    await at(loadSessions(null));
+    // Reload the chats we've been looking at: what happened while we were away.
+    // One that fails stays wanted and is tried again on the next connect.
+    for (const sid of wanted) void loadHistory(sid).catch(() => {});
+    await at(requestOn(on, (id) => Client.frameSync(id, lastCursor)));
+    connecting = false;
     emit({ type: "connection", state: "online" });
-    const sub = await kvGet<PushSub>("push");
-    if (sub) void publishPush(sub).catch(() => {});
+    startHeartbeat(on);
+    void syncPush().catch(() => {});
   } catch (e) {
-    emit({ type: "connection", state: "offline", error: e instanceof Error ? e.message : String(e) });
-    ws?.close();
-    if (e instanceof ServerError && e.code === "unauthorized") {
-      // This browser was removed from the account.
+    if (e === STALE) {
+      // A newer attempt owns the connection now; just make sure this one's socket is gone.
+      if (s && s !== ws) abandon(s, "superseded", false);
+      return;
+    }
+    connecting = false;
+    if (s) abandon(s, "connect failed", false);
+    const message = e instanceof Error ? e.message : String(e);
+    for (const w of [...readyWaiters]) w.fail(new Error(NOT_CONNECTED));
+    emit({ type: "connection", state: "offline", error: message });
+    // Only the server refusing our own identity means we were removed.
+    if (step === "auth" && e instanceof ServerError && e.code === "unauthorized" && /revoked|unknown account/.test(e.message)) {
       emit({ type: "removed" });
       wantConnection = false;
       return;
@@ -406,24 +601,79 @@ async function connect() {
 }
 
 function scheduleReconnect() {
-  if (!wantConnection || reconnectTimer) return;
+  if (!wantConnection || reconnectTimer || connecting) return;
+  // Jitter, so many tabs don't all come back at the same instant.
+  const delay = backoff * (0.75 + Math.random() * 0.5);
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
     void connect();
-  }, backoff);
+  }, delay);
   backoff = Math.min(backoff * 2, 30_000);
 }
 
-async function withSocket<T>(f: () => Promise<T>): Promise<T> {
-  // For flows before we're a member (sign-up, recovery, linking).
-  if (!ws || ws.readyState !== WebSocket.OPEN) await openSocket();
-  return f();
+/** Reconnects at once (the network is back, or someone is waiting). */
+function reconnectNow() {
+  if (!client || !wantConnection || connecting) return;
+  backoff = 1000;
+  void connect();
+}
+
+function startHeartbeat(s: WebSocket) {
+  stopHeartbeat();
+  heartbeatTimer = setInterval(() => void beat(s), HEARTBEAT_EVERY);
+}
+
+function stopHeartbeat() {
+  if (heartbeatTimer) clearInterval(heartbeatTimer);
+  heartbeatTimer = null;
+}
+
+/** A cheap request to prove the connection still works; a timeout drops it (and reconnects). */
+async function beat(s: WebSocket) {
+  if (ws !== s || !authed) return;
+  try {
+    const p = await requestOn(s, (id) => Client.frameSimple(id, "presence"), HEARTBEAT_TIMEOUT);
+    if (ws === s) setPresence(p.online as string[]);
+  } catch {
+    // requestOn already dropped the socket if it timed out.
+  }
+}
+
+/** The page is visible again or the network is back: check now rather than at the next backoff. */
+function wake() {
+  if (!client || !wantConnection) return;
+  if (ws && authed) {
+    if (Date.now() - lastHeard > 5000) void beat(ws);
+  } else reconnectNow();
+}
+
+self.addEventListener("online", wake);
+
+// ---------------------------------------------------------------- push --
+
+const pushKeyWaiters: ((k: string | null) => void)[] = [];
+function setPushKey(k: string | null) {
+  pushKey = k;
+  for (const w of pushKeyWaiters.splice(0)) w(k);
+}
+
+/** Brings the devices in line with this browser's push subscription (kv
+ * "push"), and unregisters a replaced or turned-off one (kv "push-old").
+ * Both are stored before publishing, so a failure is retried on connect. */
+async function syncPush() {
+  const sub = await kvGet<PushSub>("push");
+  const old = await kvGet<string>("push-old");
+  if (!sub && !old) return;
+  await publishPush(sub ?? null, old);
+  if (old) await kvDel("push-old");
 }
 
 // ---------------------------------------------------------------- rpc --
 
-async function send(env: Uint8Array) {
-  await request((id) => Client.frameSend(id, env));
+/** Sends an envelope; returns its session index (session envelopes) or log cursor. */
+async function send(env: Uint8Array): Promise<number> {
+  const r = await request((id) => Client.frameSend(id, env));
+  return Number(r.cursor ?? 0);
 }
 
 /** Removes a browser: the account keys rotate (ADR 0006), so it keeps nothing
@@ -472,7 +722,7 @@ const methods: RpcMethods = {
         "This browser had keys from an older version of Volery that this version can't read. They were set aside. Recover with your recovery key, or link this browser from another one.";
     }
     try {
-      const info = await withSocket(() => request((id) => Client.frameSimple(id, "info")));
+      const info = await anonRequest((id) => Client.frameSimple(id, "info"));
       return { phase: "setup", serverName: info.name as string, signup: info.signup as string, hasAccounts: info.hasAccounts as boolean, notice };
     } catch (e) {
       return { phase: "setup", error: e instanceof Error ? e.message : String(e) };
@@ -482,66 +732,98 @@ const methods: RpcMethods = {
   async createAccount(name, signupToken) {
     await ready;
     const c = Client.create(name);
-    await withSocket(() => request((id) => c.frameCreateAccount(id, signupToken ?? null)));
+    await anonRequest((id) => c.frameCreateAccount(id, signupToken ?? null));
     c.accountCreated();
     const kit = c.takeRecoveryKit()!;
     client = c;
     await saveClient();
-    ws?.close();
+    // connect() replaces the pre-membership socket with an authenticated one.
     void connect();
     return { recoveryKit: kit, accountId: c.accountId(), endpointId: c.endpointId(), safetyCode: c.safetyCode() };
   },
 
   async recover(kit, name) {
     await ready;
-    const b = await withSocket(() => request((id) => frameFetchBackup(id, kit)));
+    const b = await anonRequest((id) => frameFetchBackup(id, kit));
     const c = recoverClient(kit, b.backup as Uint8Array);
-    const r = await request((id) => c.frameGetRosterFor(id));
+    const r = await anonRequest((id) => c.frameGetRosterFor(id));
     c.applyChain(r.chain as Uint8Array[]);
-    await request((id) => c.frameAddSelf(id, name));
+    await anonRequest((id) => c.frameAddSelf(id, name));
     c.commitRoster();
     client = c;
     await saveClient();
-    ws?.close();
     void connect();
     return { accountId: c.accountId(), endpointId: c.endpointId(), safetyCode: c.safetyCode() };
   },
 
   async linkStart() {
     await ready;
-    link = new LinkRequest();
-    const l = link;
-    await withSocket(() => request((id) => l.frameOffer(id)));
-    // Poll until an existing browser approves.
+    const l = new LinkRequest();
+    link = l;
+    await anonRequest((id) => l.frameOffer(id));
+    // Poll until an existing browser approves. Network trouble is retried; only
+    // the server saying the code is gone (or 15 minutes passing) ends it.
     void (async () => {
-      for (let i = 0; i < 450 && link === l; i++) {
-        await new Promise((r) => setTimeout(r, 2000));
+      const until = Date.now() + 15 * 60_000;
+      let wait = 2000;
+      while (link === l && Date.now() < until) {
+        await sleep(wait);
+        if (link !== l) return;
         try {
-          const r = await withSocket(() => request((id) => l.framePoll(id)));
-          if (r.wrappedKeyring) {
+          const r = await anonRequest((id) => l.framePoll(id));
+          wait = 2000;
+          if (r.wrappedKeyring && link === l) {
             client = l.finish(r.wrappedKeyring as Uint8Array);
             link = null;
             await saveClient();
-            ws?.close();
             void connect();
             emit({ type: "linked", accountId: client.accountId(), endpointId: client.endpointId(), safetyCode: client.safetyCode() });
             return;
           }
         } catch (e) {
-          emit({ type: "warning", message: e instanceof Error ? e.message : String(e) });
-          return;
+          if (e instanceof ServerError && e.code === "not_found") break;
+          wait = Math.min(wait * 2, 15_000);
         }
+      }
+      if (link === l) {
+        link = null;
+        emit({ type: "link-expired" });
       }
     })();
     return { code: l.code(), safetyCode: l.safetyCode() };
   },
 
+  async linkCancel() {
+    link = null;
+    return { ok: true };
+  },
+
   async linkApprove(code, name, admin) {
     const offer = await request((id) => Client.frameLinkGet(id, code));
-    await request((id) => client!.frameApproveLink(id, code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array, name, admin));
+    try {
+      await request((id) =>
+        client!.frameApproveLink(id, code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array, name, admin),
+      );
+    } catch (e) {
+      client!.discardRoster();
+      throw e;
+    }
     emit({ type: "roster", roster: client!.commitRoster() });
-    await request((id) => client!.frameLinkComplete(id, code, offer.kemPk as Uint8Array));
-    return { ok: true };
+    // The new browser is in the roster now; it still needs the account keys.
+    let error: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await request((id) => client!.frameLinkComplete(id, code, offer.kemPk as Uint8Array));
+        return { ok: true };
+      } catch (e) {
+        error = e;
+        // The server refused it (not a network problem): trying again won't help.
+        if (e instanceof ServerError && e.code !== "closed" && e.code !== "timeout") break;
+        await sleep(1500);
+      }
+    }
+    const why = error instanceof Error ? error.message : String(error);
+    throw new Error(`The new browser was added but didn't get its keys (${why}). Remove it under Settings, then link it again.`);
   },
 
   async createEnrolToken() {
@@ -599,6 +881,7 @@ const methods: RpcMethods = {
   },
 
   async loadHistory(session, before) {
+    if (before === undefined) want(session);
     await loadHistory(session, before);
     return { ok: true };
   },
@@ -609,14 +892,31 @@ const methods: RpcMethods = {
   },
 
   async pushKey() {
-    return pushKey;
+    // Known once the first connect has asked the server.
+    if (pushKey !== undefined) return pushKey;
+    return new Promise<string | null>((res) => pushKeyWaiters.push(res));
   },
 
   async pushSubscribed(sub) {
     const prev = await kvGet<PushSub>("push");
-    await publishPush(sub, prev?.endpoint);
+    // Stored first: if publishing fails now, the next connect does it.
+    if (prev && prev.endpoint !== sub?.endpoint) await kvSet("push-old", prev.endpoint);
     if (sub) await kvSet("push", sub);
     else await kvDel("push");
+    await syncPush();
+    return { ok: true };
+  },
+
+  async pushCheck(sub) {
+    const stored = await kvGet<PushSub>("push");
+    const same = !!sub && !!stored && stored.endpoint === sub.endpoint && stored.p256dh === sub.p256dh && stored.auth === sub.auth;
+    if (sub && !same) await methods.pushSubscribed(sub);
+    else if (!sub && stored) await methods.pushSubscribed(null);
+    return { ok: true };
+  },
+
+  async wake() {
+    wake();
     return { ok: true };
   },
 
@@ -632,11 +932,15 @@ const methods: RpcMethods = {
 
   async deleteSession(session) {
     await request((id) => Client.frameDeleteSession(id, session));
-    await cacheDel(session).catch(() => {});
+    wanted.delete(session);
+    loaded.delete(session);
+    await cacheDel(session);
     return { ok: true };
   },
 
   async rpc(device, method, params, timeoutMs) {
+    if (presence && !presence.has(device)) throw new Error("The device is offline.");
+    const s = await memberSocket();
     const reqId = crypto.randomUUID();
     const env = client!.sealRpc(device, reqId, method, params ?? null);
     const result = new Promise((resolve, reject) => {
@@ -646,7 +950,15 @@ const methods: RpcMethods = {
       }, timeoutMs ?? 20_000);
       rpcWaiting.set(reqId, { resolve, reject, timer });
     });
-    await send(env);
+    try {
+      await requestOn(s, (id) => Client.frameSend(id, env));
+    } catch (e) {
+      const w = rpcWaiting.get(reqId);
+      if (w) clearTimeout(w.timer);
+      rpcWaiting.delete(reqId);
+      result.catch(() => {});
+      throw e;
+    }
     return result;
   },
 
@@ -656,26 +968,60 @@ const methods: RpcMethods = {
       envelope: Uint8Array;
       task: TaskSpec | null;
     };
-    emitOwn(r.session, p.device, true, {
-      type: "session_open",
-      agent: p.agent,
-      cwd: p.cwd,
-      title: p.title ?? null,
-      prompt: p.prompt,
-      origin: null,
-      task: r.task,
-      ...(p.workspace ? { workspace: { id: p.workspace.id, branch: p.workspace.branch, base: p.workspace.base ?? null } } : {}),
-    });
+    // Shown at once, marked pending until the server has it.
+    const envelopeId = emitOwn(
+      r.session,
+      p.device,
+      true,
+      {
+        type: "session_open",
+        agent: p.agent,
+        cwd: p.cwd,
+        title: p.title ?? null,
+        prompt: p.prompt,
+        origin: null,
+        task: r.task,
+        ...(p.workspace ? { workspace: { id: p.workspace.id, branch: p.workspace.branch, base: p.workspace.base ?? null } } : {}),
+      },
+      { pending: true },
+    );
     loaded.add(r.session);
-    await send(r.envelope);
+    want(r.session);
+    try {
+      const index = await send(r.envelope);
+      emit({ type: "sent", session: r.session, envelopeId, index });
+    } catch (e) {
+      // The chat doesn't exist on the server: take it away again.
+      loaded.delete(r.session);
+      wanted.delete(r.session);
+      emit({ type: "send-failed", session: r.session, envelopeId, open: true, error: e instanceof Error ? e.message : String(e) });
+      throw e;
+    }
     return { session: r.session };
   },
 
   async sendInSession(session, payload) {
     await ensureSession(session);
     const env = client!.sealInSession(session, payload);
-    emitOwn(session, null, false, payload);
-    await send(env);
+    if (payload.type === "terminal_input" || payload.type === "terminal_resize") {
+      // Keystrokes: nothing to show in a chat.
+      await send(env);
+    } else if (payload.type === "prompt") {
+      // Shown at once, marked pending; a failure leaves it marked failed, to retry.
+      const envelopeId = emitOwn(session, null, false, payload, { pending: true });
+      try {
+        const index = await send(env);
+        emit({ type: "sent", session, envelopeId, index });
+      } catch (e) {
+        emit({ type: "send-failed", session, envelopeId, open: false, error: e instanceof Error ? e.message : String(e) });
+        throw e;
+      }
+    } else {
+      // Decisions and controls show once the server has them, so an approval
+      // that didn't get through stays open to answer again.
+      const index = await send(env);
+      emitOwn(session, null, false, payload, { index });
+    }
     return { ok: true };
   },
 
@@ -692,37 +1038,52 @@ const methods: RpcMethods = {
   },
 
   async forgetBrowser() {
+    // Best effort: tell the devices to stop sending notifications here.
+    const sub = await kvGet<PushSub>("push").catch(() => undefined);
+    if (sub && ws && authed) await Promise.race([publishPush(null, sub.endpoint).catch(() => {}), sleep(3000)]);
     wantConnection = false;
-    ws?.close();
+    generation++;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+    connecting = false;
+    if (ws) abandon(ws, "this browser was reset", false);
+    link = null;
     client?.free();
     client = null;
-    await kvDel("client");
-    await cacheDel().catch(() => {});
+    loaded.clear();
+    wanted.clear();
+    // Everything this browser kept: keys (and set-aside old ones), push, history cache.
+    await tx("kv", "readwrite", (t) => void t.objectStore("kv").clear());
+    await cacheDel();
     return { ok: true };
   },
 };
 
 // Our own envelopes don't come back to this connection, so show them locally.
 // (After a reload they arrive through history and are verified like any other.)
-function emitOwn(session: string, device: string | null, isOpen: boolean, payload: Payload) {
+// Returns the id the "sent"/"send-failed" events refer to.
+function emitOwn(session: string, device: string | null, isOpen: boolean, payload: Payload, o: { pending?: boolean; index?: number }): string {
+  const envelopeId = crypto.randomUUID();
   emit({
     type: "envelope",
     ev: {
       kind: "session",
       session,
-      index: isOpen ? 0 : null,
+      index: o.index ?? null,
       slot: null,
-      envelopeId: crypto.randomUUID(),
+      envelopeId,
       from: client!.endpointId(),
       fromRole: "client",
       device,
       isOpen,
       mine: true,
       local: true,
+      pending: o.pending,
       ts: Date.now(),
       payload,
     },
   });
+  return envelopeId;
 }
 
 // `start` runs once per worker: React strict mode calls it twice in development,
@@ -741,5 +1102,3 @@ self.onmessage = async (e: MessageEvent<{ id: number; method: keyof RpcMethods; 
     self.postMessage({ id, ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 };
-
-void authed;

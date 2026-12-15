@@ -17,6 +17,7 @@ import type { PendingApproval } from "../generated/PendingApproval";
 import type { TaskOrigin } from "../generated/TaskOrigin";
 import type { TaskSpec } from "../generated/TaskSpec";
 import type { Controls } from "../components/Chat";
+import "./notifications";
 
 export interface DeviceInfo {
   hostname: string;
@@ -31,7 +32,20 @@ export interface DeviceInfo {
 type Diff = { path: string; oldText: string | null; newText: string };
 
 export type Item =
-  | { kind: "user"; id: string; text: string; author: string; mine: boolean; at: number; images?: { mime_type: string; data: string }[] }
+  | {
+      kind: "user";
+      id: string;
+      text: string;
+      author: string;
+      mine: boolean;
+      at: number;
+      images?: { mime_type: string; data: string }[];
+      /** Own message on its way to the server ("pending") or that didn't get there
+       * ("failed", with `error`): `retrySend` or `discardFailed` it by `localId`. */
+      send?: "pending" | "failed";
+      error?: string;
+      localId?: string;
+    }
   | { kind: "agent"; id: string; text: string; done: boolean; at: number }
   | { kind: "thought"; id: string; text: string }
   | { kind: "tool"; id: string; toolCallId: string; title: string; toolKind: string; status: string; input: unknown; output: string; diffs: Diff[] }
@@ -110,8 +124,41 @@ export interface State {
   notes: Record<string, string>;
   /** When each note was last edited (Unix ms), for merging. */
   noteAt: Record<string, number>;
-  /** Per session: the activity time last seen in this browser (for unread). */
+  /** Per session: how many of its records this browser has shown (for unread). */
   seen: Record<string, number>;
+}
+
+const SEEN_KEY = "volery-seen-records";
+/** `seen` value for chats read before seen-counts existed: read up to whatever they have. */
+const SEEN_LEGACY = -1;
+
+function loadSeen(): Record<string, number> {
+  try {
+    const seen = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") as Record<string, number>;
+    // Older versions kept the time each chat was read; count those as read.
+    const legacy = JSON.parse(localStorage.getItem("volery-seen") ?? "{}") as Record<string, number>;
+    for (const id of Object.keys(legacy)) seen[id] ??= SEEN_LEGACY;
+    localStorage.removeItem("volery-seen");
+    return seen;
+  } catch {
+    return {};
+  }
+}
+
+/** Saves the seen map, keeping the 500 most recently updated entries. */
+function saveSeen(seen: Record<string, number>): Record<string, number> {
+  const ids = Object.keys(seen);
+  const kept = ids.length > 500 ? Object.fromEntries(ids.slice(ids.length - 500).map((id) => [id, seen[id]])) : seen;
+  localStorage.setItem(SEEN_KEY, JSON.stringify(kept));
+  return kept;
+}
+
+/** `seen` with `id` set to `n` (moved to the end, so trimming drops the stalest). */
+function withSeen(seen: Record<string, number>, id: string, n: number): Record<string, number> {
+  const next = { ...seen };
+  delete next[id];
+  next[id] = n;
+  return next;
 }
 
 let state: State = {
@@ -131,7 +178,7 @@ let state: State = {
   removed: false,
   notes: JSON.parse(localStorage.getItem("volery-notes") ?? "{}"),
   noteAt: JSON.parse(localStorage.getItem("volery-notes-at") ?? "{}"),
-  seen: JSON.parse(localStorage.getItem("volery-seen") ?? "{}"),
+  seen: loadSeen(),
 };
 
 const subs = new Set<() => void>();
@@ -225,16 +272,35 @@ export function setNote(device: string, text: string) {
   publishNotes();
 }
 
-/** Marks a session as read up to its latest activity. */
-export function markSeen(id: string, at: number) {
+/** Marks a session as read up to its latest record. (The second argument is
+ * ignored: reading is tracked by record count, which doesn't depend on clocks.) */
+export function markSeen(id: string, _at?: number) {
   setState((s) => {
-    if ((s.seen[id] ?? 0) >= at) return {};
-    const seen = { ...s.seen, [id]: at };
-    // Keep the map small: the 500 most recent.
-    const entries = Object.entries(seen).sort((a, b) => b[1] - a[1]).slice(0, 500);
-    const trimmed = Object.fromEntries(entries);
-    localStorage.setItem("volery-seen", JSON.stringify(trimmed));
-    return { seen: trimmed };
+    const x = s.sessions[id];
+    if (!x || (s.seen[id] ?? 0) >= x.count) return {};
+    return { seen: saveSeen(withSeen(s.seen, id, x.count)) };
+  });
+}
+
+/** Messages waiting for the server's answer (or failed), by `localId`. */
+const outbox = new Map<string, { session: string; payload: Payload; prevStatus: SessionState["recordStatus"] }>();
+
+/** Sends a failed message again. Never rejects: a new failure shows on the message. */
+export async function retrySend(session: string, localId: string): Promise<void> {
+  const o = outbox.get(localId);
+  if (!o) return;
+  discardFailed(session, localId);
+  await core.sendInSession(o.session, o.payload).catch(() => {});
+}
+
+/** Removes a failed message from the chat. */
+export function discardFailed(session: string, localId: string) {
+  outbox.delete(localId);
+  setState((s) => {
+    const x = s.sessions[session];
+    if (!x) return {};
+    const placed = x.placed.filter((p) => !(p.item.kind === "user" && p.item.localId === localId));
+    return { sessions: { ...s.sessions, [session]: { ...x, placed, items: placed.map((p) => p.item) } } };
   });
 }
 
@@ -254,8 +320,10 @@ export function isChat(x: SessionState) {
   return x.agent !== "terminal";
 }
 
+/** Has records this browser hasn't shown. Not for terminals or the orchestrator's own chats. */
 export function isUnread(s: State, x: SessionState) {
-  return x.lastActivity > (s.seen[x.id] ?? 0) && x.openedBy !== "orchestrator";
+  const seen = s.seen[x.id] ?? 0;
+  return seen !== SEEN_LEGACY && x.count > seen && isChat(x) && x.openedBy !== "orchestrator";
 }
 
 /** Last thing the agent said, for previews. */
@@ -290,7 +358,16 @@ export function pendingApprovals(s: State): Approval[] {
       if (own && own.state !== "pending") continue;
       out.push({
         session: { id: a.session, device, title: sess?.title ?? "" },
-        item: own ?? { kind: "permission", id: `${a.session}:${a.request_id}`, requestId: a.request_id, tool: a.tool, summary: a.summary, risk: a.risk, orchestrated: a.orchestrated, state: "pending" },
+        item: own ?? {
+          kind: "permission",
+          id: `${a.session}:${a.request_id}`,
+          requestId: a.request_id,
+          tool: a.tool,
+          summary: a.summary,
+          risk: a.risk,
+          orchestrated: a.orchestrated,
+          state: "pending",
+        },
       });
     }
   }
@@ -407,8 +484,29 @@ function withStatus(s: State, sess: SessionState): SessionState {
     // Not running on the device (and not just opened): it's over.
     else if (Date.now() - sess.lastActivity > 30_000) status = "ended";
   }
+  // An offline device runs nothing, whatever its last list said (it may have
+  // lost power mid-turn). Terminals are never an agent at work.
+  if (status === "working" && (!s.online.has(sess.device) || sess.agent === "terminal")) status = "idle";
   return status === sess.status ? sess : { ...sess, status };
 }
+
+/** Re-derives statuses (presence changed, or time passed); null if none changed. */
+function restatus(s: State, device?: string): Record<string, SessionState> | null {
+  let sessions: Record<string, SessionState> | null = null;
+  for (const x of Object.values(s.sessions)) {
+    if (device !== undefined && x.device !== device) continue;
+    const y = withStatus(s, x);
+    if (y !== x) (sessions ??= { ...s.sessions })[x.id] = y;
+  }
+  return sessions;
+}
+
+// "Just opened" sessions missing from their device's list end after 30 s:
+// look again now and then, since no event may arrive to prompt it.
+setInterval(() => {
+  const sessions = restatus(state);
+  if (sessions) setState({ sessions });
+}, 10_000);
 
 function newSession(id: string, ev: CoreEvent): SessionState {
   return {
@@ -429,7 +527,9 @@ function newSession(id: string, ev: CoreEvent): SessionState {
     count: 0,
     oldest: null,
     loaded: !!ev.local && ev.isOpen,
-    recordStatus: ev.mine && ev.isOpen ? "working" : "idle",
+    // Only a chat we just opened here is known to be starting; one from the
+    // index is whatever its device's list says.
+    recordStatus: ev.local && ev.isOpen ? "working" : "idle",
     controls: null,
     controlsIdx: -1,
     resolutions: {},
@@ -496,10 +596,20 @@ function onSessionEnvelope(ev: CoreEvent) {
     // Our own messages aren't echoed back: place them right after what we have.
     const idx = ev.index ?? (ev.isOpen ? 0 : Math.floor(maxIdx) + 0.5);
     const isNew = idx > maxIdx;
+    let seen = s.seen;
     if (ev.index !== null) {
+      const before = sess.count;
       sess.count = Math.max(sess.count, ev.index + 1);
       sess.oldest = sess.oldest === null ? ev.index : Math.min(sess.oldest, ev.index);
+      if (sess.count > before) {
+        // A new record is activity even if its sender's clock is behind ours.
+        if (sess.lastActivity === (prev?.lastActivity ?? -1)) sess.lastActivity += 1;
+        // Our own records never make a chat unread.
+        if (ev.mine && (seen[sid] ?? 0) >= before) seen = saveSeen(withSeen(seen, sid, sess.count));
+      }
     }
+    const own = ev.pending ? { send: "pending" as const, localId: ev.envelopeId } : {};
+    if (ev.pending) outbox.set(ev.envelopeId, { session: sid, payload: p, prevStatus: prev?.recordStatus ?? "idle" });
     const author = ev.mine ? "You" : ev.fromRole === "device" ? "Orchestrator" : endpointName(s, ev.from);
     const dropLive = (pred: (i: Item) => boolean) => {
       if (isNew) sess.live = sess.live.filter((i) => !pred(i));
@@ -511,16 +621,20 @@ function onSessionEnvelope(ev: CoreEvent) {
         sess.title = p.title || p.prompt.split("\n")[0].slice(0, 80);
         sess.task = p.task;
         sess.origin = p.origin;
-        place(sess, idx, { kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at });
+        place(sess, idx, { kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at, ...own });
         break;
       case "prompt":
-        place(sess, idx, { kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at, images: p.images?.length ? p.images : undefined });
+        place(sess, idx, { kind: "user", id: nid(), text: p.text, author, mine: ev.mine, at, images: p.images?.length ? p.images : undefined, ...own });
         if (isNew) sess.recordStatus = "working";
         break;
       case "session_controls":
         if (idx >= sess.controlsIdx) {
           sess.controlsIdx = idx;
-          sess.controls = { modes: (p.modes as Controls["modes"]) ?? null, configOptions: (p.config_options as Controls["configOptions"]) ?? null, commands: (p.commands as Controls["commands"]) ?? null };
+          sess.controls = {
+            modes: (p.modes as Controls["modes"]) ?? null,
+            configOptions: (p.config_options as Controls["configOptions"]) ?? null,
+            commands: (p.commands as Controls["commands"]) ?? null,
+          };
         }
         break;
       case "agent_message":
@@ -604,7 +718,50 @@ function onSessionEnvelope(ev: CoreEvent) {
         break;
     }
     sess.items = sess.placed.map((x) => x.item);
-    return { sessions: { ...s.sessions, [sid]: withStatus(s, sess) } };
+    return { sessions: { ...s.sessions, [sid]: withStatus(s, sess) }, seen };
+  });
+}
+
+/** Our own message reached the server: it's an ordinary record at `index` now. */
+function onSent(session: string, localId: string, index: number) {
+  outbox.delete(localId);
+  setState((s) => {
+    const x = s.sessions[session];
+    if (!x) return {};
+    const sess: SessionState = { ...x, placed: [...x.placed] };
+    const i = sess.placed.findIndex((p) => p.item.kind === "user" && p.item.localId === localId);
+    if (i >= 0) {
+      const { item } = sess.placed[i];
+      sess.placed.splice(i, 1);
+      place(sess, index, { ...item, send: undefined, error: undefined, localId: undefined } as Item);
+    }
+    const before = sess.count;
+    sess.count = Math.max(sess.count, index + 1);
+    sess.oldest = sess.oldest === null ? index : Math.min(sess.oldest, index);
+    sess.items = sess.placed.map((p) => p.item);
+    let seen = s.seen;
+    if (sess.count > before && (seen[session] ?? 0) >= before) seen = saveSeen(withSeen(seen, session, sess.count));
+    return { sessions: { ...s.sessions, [session]: withStatus(s, sess) }, seen };
+  });
+}
+
+/** Our own message didn't reach the server. */
+function onSendFailed(session: string, localId: string, open: boolean, error: string) {
+  const o = outbox.get(localId);
+  setState((s) => {
+    const x = s.sessions[session];
+    if (!x) return {};
+    if (open) {
+      // The chat itself was never created.
+      outbox.delete(localId);
+      const sessions = { ...s.sessions };
+      delete sessions[session];
+      return { sessions };
+    }
+    const placed = x.placed.map((p) => (p.item.kind === "user" && p.item.localId === localId ? { idx: p.idx, item: { ...p.item, send: "failed" as const, error } } : p));
+    // The agent never got it, so it isn't working on it.
+    const recordStatus = x.recordStatus === "working" && o && o.prevStatus !== "working" ? o.prevStatus : x.recordStatus;
+    return { sessions: { ...s.sessions, [session]: withStatus(s, { ...x, placed, items: placed.map((p) => p.item), recordStatus }) } };
   });
 }
 
@@ -626,11 +783,16 @@ onCoreEvent((e) => {
         const online = new Set(s.online);
         if (e.online) online.add(e.endpoint);
         else online.delete(e.endpoint);
-        return { online };
+        const sessions = restatus({ ...s, online }, e.endpoint);
+        return sessions ? { online, sessions } : { online };
       });
       break;
     case "presence-all":
-      setState({ online: new Set(e.online) });
+      setState((s) => {
+        const online = new Set(e.online);
+        const sessions = restatus({ ...s, online });
+        return sessions ? { online, sessions } : { online };
+      });
       break;
     case "envelope":
       onEnvelope(e.ev);
@@ -638,19 +800,44 @@ onCoreEvent((e) => {
     case "sessions":
       setState((s) => {
         const sessions = { ...s.sessions };
+        let seen = s.seen;
         for (const m of e.metas) {
           const x = sessions[m.session];
           if (x) sessions[m.session] = withStatus(s, { ...x, count: Math.max(x.count, m.count), lastActivity: Math.max(x.lastActivity, m.updated) });
+          // Read before seen-counts existed: read up to what it has now.
+          if (seen[m.session] === SEEN_LEGACY) seen = withSeen(seen, m.session, m.count);
         }
-        return { sessions, moreSessions: e.more };
+        if (seen !== s.seen) seen = saveSeen(seen);
+        return { sessions, moreSessions: e.more, seen };
       });
       break;
     case "history":
       setState((s) => {
         const x = s.sessions[e.session];
         if (!x) return {};
-        return { sessions: { ...s.sessions, [e.session]: withStatus(s, { ...x, loaded: true, count: Math.max(x.count, e.count), oldest: Math.min(x.oldest ?? e.oldest, e.oldest) }) } };
+        const count = Math.max(x.count, e.count);
+        const seen = s.seen[e.session] === SEEN_LEGACY ? saveSeen(withSeen(s.seen, e.session, count)) : s.seen;
+        return {
+          sessions: { ...s.sessions, [e.session]: withStatus(s, { ...x, loaded: true, count, oldest: x.oldest === null ? e.oldest : Math.min(x.oldest, e.oldest) }) },
+          seen,
+        };
       });
+      break;
+    case "sent":
+      onSent(e.session, e.envelopeId, e.index);
+      break;
+    case "send-failed":
+      onSendFailed(e.session, e.envelopeId, e.open, e.error);
+      break;
+    case "link-expired":
+      toast("The link code expired before it was approved. Start linking again for a new code.", "error");
+      break;
+    case "fatal":
+      if (getState().phase === "loading") setState({ phase: "setup", setup: { error: e.message } });
+      else {
+        setState({ connection: "offline", connectionError: e.message });
+        toast(e.message, "error");
+      }
       break;
     case "enrol-pending":
       setState((s) => ({ enrolPending: [...s.enrolPending.filter((p) => p.token !== e.token), e] }));
