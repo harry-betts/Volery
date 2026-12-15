@@ -39,6 +39,8 @@ export interface CoreEvent {
   device: string | null;
   isOpen: boolean;
   mine: boolean;
+  /** Shown locally by this tab before the server has it (our own sends). */
+  local?: boolean;
   /** Sender's clock, Unix ms. */
   ts: number;
   payload: Payload;

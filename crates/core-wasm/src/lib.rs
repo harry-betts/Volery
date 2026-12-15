@@ -553,11 +553,15 @@ impl Client {
     pub fn receive(&mut self, envelope: &[u8], index: Option<f64>) -> Result<JsValue, JsError> {
         let env = Envelope::from_cbor(envelope).map_err(js)?;
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
-        let from_role = match roster.entry(&env.header.from).map(|e| e.role) {
-            Some(Role::Client) => "client",
-            Some(Role::Device) => "device",
-            Some(Role::Recovery) => "recovery",
-            None => return Err(JsError::new("sender is not in the roster (or was removed)")),
+        let Some(sender) = roster.any_entry(&env.header.from) else { return Err(JsError::new("sender is not in the account")) };
+        if sender.revoked && !env.header.kind.in_session_log() {
+            // Leftover state (slots, notices) from a removed browser or device: ignore.
+            return Ok(JsValue::NULL);
+        }
+        let from_role = match sender.role {
+            Role::Client => "client",
+            Role::Device => "device",
+            Role::Recovery => "recovery",
         };
         let unwrap = Unwrapper::Account(self.keyring.all_akks().collect());
         let h = &env.header;

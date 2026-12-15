@@ -6,13 +6,16 @@ import { createBrowserRouter, RouterProvider } from "react-router";
 import { Layout } from "./components/Layout";
 import { Button } from "./components/ui";
 import { core } from "./core";
-import { setState, useStore } from "./lib/store";
+import { getState, setState, useStore } from "./lib/store";
 import { Approvals } from "./pages/Approvals";
 import { DevicePage } from "./pages/DevicePage";
 import { Fleet } from "./pages/Fleet";
 import { Onboarding } from "./pages/Onboarding";
 import { Settings } from "./pages/Settings";
 import { NewTask, TaskList, TaskView } from "./pages/Tasks";
+
+// Development only: lets tests inspect state and call the core directly.
+if (import.meta.env.DEV) Object.assign(window, { __volery: { core, getState } });
 
 const router = createBrowserRouter([
   {

@@ -124,7 +124,7 @@ impl Session {
             if h.session != Some(self.id) || !matches!(h.kind, Kind::Open | Kind::Rekey) || self.keys.contains_key(&h.epoch) {
                 continue;
             }
-            let Ok(sender) = roster.verifying_key(&h.from) else { continue };
+            let Ok(sender) = roster.historic_verifying_key(&h.from) else { continue };
             if envelope::verify(env, &sender).is_ok()
                 && let Ok(k) = unwrapper.unwrap(env)
             {
@@ -225,7 +225,9 @@ impl Session {
         if self.seen.contains(&h.id) {
             return Ok(Received::Duplicate);
         }
-        let sender = roster.verifying_key(&h.from)?;
+        // Stored history stays readable after its author was removed; live
+        // traffic must come from a current member.
+        let sender = if h.kind.in_session_log() { roster.historic_verifying_key(&h.from)? } else { roster.verifying_key(&h.from)? };
         // Signature first: never touch unauthenticated wraps or ciphertext.
         envelope::verify(env, &sender)?;
         if matches!(h.kind, Kind::Open | Kind::Rekey) && !self.keys.contains_key(&h.epoch) {
@@ -357,5 +359,22 @@ mod tests {
         let slot = seal_slot(w.a.keyring.account, &w.dev, Recipients::clients(), "status", &targets(&w.roster, &[]).unwrap(), &info).unwrap();
         assert_eq!(slot.header.slot.as_deref(), Some("status"));
         assert_eq!(open_direct(&slot, &acct, &w.roster).unwrap().1, info);
+    }
+
+    #[test]
+    fn history_by_a_removed_author_stays_readable_but_live_does_not() {
+        let w = world();
+        let sid = crate::new_id().unwrap();
+        let mut device = Session::create(w.a.keyring.account, sid, Recipients::clients()).unwrap();
+        let open = device.seal_open(&w.dev, &Payload::Prompt { text: "x".into() }, &targets(&w.roster, &[]).unwrap()).unwrap();
+        let rec = device.seal(&w.dev, &Payload::AgentMessage { text: "before removal".into() }).unwrap();
+        let live = device.seal_live(&w.dev, &Payload::Cancel).unwrap();
+        let mut removed = w.roster.clone();
+        removed.entries.iter_mut().find(|e| e.id == w.dev.id).unwrap().revoked = true;
+        let acct = Unwrapper::Account(w.a.keyring.all_akks().collect());
+        let mut view = Session::empty(w.a.keyring.account, sid, Recipients::clients());
+        view.learn_keys(&[open], &acct, &removed);
+        assert!(matches!(view.receive(&rec, &acct, &removed).unwrap(), Received::New(_)));
+        assert!(view.receive(&live, &acct, &removed).is_err(), "live traffic from a removed endpoint");
     }
 }

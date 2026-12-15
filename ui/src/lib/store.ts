@@ -345,7 +345,7 @@ function newSession(id: string, ev: CoreEvent): SessionState {
     lastActivity: ev.ts || Date.now(),
     count: 0,
     oldest: null,
-    loaded: ev.mine && ev.isOpen,
+    loaded: !!ev.local && ev.isOpen,
     recordStatus: ev.mine && ev.isOpen ? "working" : "idle",
     resolutions: {},
   };

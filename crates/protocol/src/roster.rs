@@ -102,6 +102,19 @@ impl Roster {
         Ok(sig::VerifyingKey::from_bytes(&e.sig_pk)?)
     }
 
+    /// Any entry, including removed ones (for reading history they wrote).
+    pub fn any_entry(&self, id: &Id) -> Option<&Entry> {
+        self.entries.iter().find(|e| &e.id == id)
+    }
+
+    /// Verifying key of an endpoint even if it was removed since: stored
+    /// history it signed while it was a member stays readable. Never use this
+    /// for live traffic (the server refuses removed endpoints' sends).
+    pub fn historic_verifying_key(&self, id: &Id) -> Result<sig::VerifyingKey> {
+        let e = self.any_entry(id).ok_or(Error::UnknownEndpoint)?;
+        Ok(sig::VerifyingKey::from_bytes(&e.sig_pk)?)
+    }
+
     /// KEM key of a live endpoint.
     pub fn kem_key(&self, id: &Id) -> Result<xwing::PublicKey> {
         let e = self.entry(id).ok_or(Error::UnknownEndpoint)?;

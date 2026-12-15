@@ -546,11 +546,18 @@ function emitOwn(session: string, device: string | null, isOpen: boolean, payloa
       device,
       isOpen,
       mine: true,
+      local: true,
       ts: Date.now(),
       payload,
     },
   });
 }
+
+// `start` runs once per worker: React strict mode calls it twice in development,
+// and a second call must not open a second connection.
+const startOnce = methods.start;
+let started: ReturnType<RpcMethods["start"]> | null = null;
+methods.start = (server) => (started ??= startOnce(server));
 
 self.onmessage = async (e: MessageEvent<{ id: number; method: keyof RpcMethods; args: unknown[] }>) => {
   const { id, method, args } = e.data;
