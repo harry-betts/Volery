@@ -135,7 +135,7 @@ fn ciborium_from<T: for<'de> Deserialize<'de>>(b: &[u8]) -> Option<T> {
 
 // ---- agents ----------------------------------------------------------------
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentSpec {
     pub id: String,
     pub name: String,
@@ -143,7 +143,9 @@ pub struct AgentSpec {
     /// Signs the agent in to its provider (run in a terminal from the web app).
     #[serde(default)]
     pub login: Option<Vec<String>>,
-    /// Exits 0 (or prints `"loggedIn": true`) when signed in.
+    /// How to tell whether the agent is signed in: a command (see
+    /// [`read_status`]), or `["@credentials", "~/path", "$VAR", …]`, which
+    /// reports "signed in" when any of those files exists or variables is set.
     #[serde(default)]
     pub status: Option<Vec<String>>,
 }
@@ -156,54 +158,226 @@ struct AgentsFile {
     disable: Vec<String>,
 }
 
-pub fn which(prog: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(prog)).find(|p| p.is_file())
+/// The pseudo-command for a credentials-file / environment-variable sign-in check.
+const CREDENTIALS: &str = "@credentials";
+
+/// An agent Volery finds and starts by itself (docs/agents.md lists them).
+struct Known {
+    id: &'static str,
+    name: &'static str,
+    /// Ways to start it over ACP, tried in order: the first whose program is installed wins.
+    acp: &'static [&'static [&'static str]],
+    /// Otherwise, when this program is installed, its ACP adapter from npm.
+    npm: Option<Npm>,
+    /// Sign-in commands (first installed one wins), run in a terminal from the web app.
+    /// Never one that would send a prompt (an unknown subcommand can be taken as one).
+    login: &'static [&'static [&'static str]],
+    /// Sign-in checks (first usable one wins); see [`AgentSpec::status`].
+    status: &'static [&'static [&'static str]],
 }
 
-fn spec(id: &str, name: &str, cmd: &[&str]) -> AgentSpec {
-    let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-    // How each provider's CLI signs in and reports it (run on the device).
-    let (login, status) = match id {
-        "claude-code" if which("claude").is_some() => (v(&["claude", "auth", "login"]), v(&["claude", "auth", "status"])),
-        "codex" if which("codex").is_some() => (v(&["codex", "login", "--device-auth"]), v(&["codex", "login", "status"])),
-        "opencode" => (v(&["opencode", "auth", "login"]), None),
-        "gemini" => (v(&["gemini"]), None),
-        _ => (None, None),
+/// An ACP adapter run from the npm registry. The version is pinned: a fresh
+/// `@latest` on every session would let whoever controls the package change
+/// what runs on your machine.
+struct Npm {
+    needs: &'static str,
+    package: &'static str,
+}
+
+const NONE: &[&[&str]] = &[];
+
+/// Mainstream ACP agents, from the ACP registry and each vendor's docs.
+const KNOWN: &[Known] = &[
+    Known {
+        id: "claude-code",
+        name: "Claude Code",
+        acp: &[&["claude-agent-acp"]],
+        npm: Some(Npm { needs: "claude", package: "@agentclientprotocol/claude-agent-acp@0.117.1" }),
+        login: &[&["claude", "auth", "login"]],
+        status: &[&["claude", "auth", "status"]],
+    },
+    Known {
+        id: "codex",
+        name: "Codex",
+        acp: &[&["codex-acp"]],
+        npm: Some(Npm { needs: "codex", package: "@agentclientprotocol/codex-acp@2.15.0" }),
+        login: &[&["codex", "login", "--device-auth"]],
+        status: &[&["codex", "login", "status"]],
+    },
+    Known {
+        id: "gemini",
+        name: "Gemini CLI",
+        acp: &[&["gemini", "--acp"]],
+        npm: None,
+        // No sign-in command: Gemini asks on first start; type /quit once signed in.
+        login: &[&["gemini"]],
+        status: &[&[CREDENTIALS, "~/.gemini/oauth_creds.json", "$GEMINI_API_KEY", "$GOOGLE_API_KEY"]],
+    },
+    Known { id: "github-copilot", name: "GitHub Copilot", acp: &[&["copilot", "--acp"]], npm: None, login: &[&["copilot", "login"]], status: &[&[CREDENTIALS, "$COPILOT_GITHUB_TOKEN"]] },
+    Known {
+        id: "cursor",
+        name: "Cursor",
+        acp: &[&["cursor-agent", "acp"]],
+        npm: None,
+        login: &[&["cursor-agent", "login"]],
+        status: &[&["cursor-agent", "status", "--format", "json"]],
+    },
+    Known {
+        id: "grok-build",
+        name: "Grok Build",
+        acp: &[&["grok", "agent", "stdio"]],
+        npm: None,
+        login: &[&["grok", "login", "--device-auth"]],
+        status: &[&[CREDENTIALS, "~/.grok/auth.json", "$XAI_API_KEY"]],
+    },
+    Known {
+        id: "antigravity",
+        name: "Antigravity CLI",
+        acp: &[&["antigravity", "acp", "--process-per-session"]],
+        npm: None,
+        login: NONE,
+        status: NONE,
+    },
+    Known { id: "qwen-code", name: "Qwen Code", acp: &[&["qwen", "--acp"]], npm: None, login: NONE, status: &[&[CREDENTIALS, "~/.qwen/oauth_creds.json", "$DASHSCOPE_API_KEY"]] },
+    Known {
+        id: "auggie",
+        name: "Augment (Auggie)",
+        acp: &[&["auggie", "--acp"]],
+        npm: None,
+        login: &[&["auggie", "login"]],
+        // `auggie token print` would work but prints the secret: look for the session file instead.
+        status: &[&[CREDENTIALS, "~/.augment/session.json", "$AUGMENT_SESSION_AUTH"]],
+    },
+    Known { id: "kimi", name: "Kimi Code", acp: &[&["kimi", "acp"]], npm: None, login: &[&["kimi", "login"]], status: NONE },
+    Known {
+        id: "opencode",
+        name: "OpenCode",
+        acp: &[&["opencode", "acp"]],
+        npm: None,
+        login: &[&["opencode", "auth", "login"]],
+        status: &[&["opencode", "auth", "list", "--format", "json"]],
+    },
+    Known { id: "goose", name: "Goose", acp: &[&["goose", "acp"]], npm: None, login: &[&["goose", "configure"]], status: &[&[CREDENTIALS, "~/.config/goose/config.yaml"]] },
+    Known {
+        id: "kiro",
+        name: "Kiro",
+        acp: &[&["kiro-cli", "acp"]],
+        npm: None,
+        login: &[&["kiro-cli", "login", "--use-device-flow"]],
+        status: &[&["kiro-cli", "whoami", "--format", "json"]],
+    },
+    Known { id: "factory-droid", name: "Factory Droid", acp: &[&["droid", "exec", "--output-format", "acp"]], npm: None, login: NONE, status: &[&[CREDENTIALS, "$FACTORY_API_KEY"]] },
+    Known { id: "mistral-vibe", name: "Mistral Vibe", acp: &[&["vibe-acp"]], npm: None, login: &[&["vibe", "--setup"]], status: &[&[CREDENTIALS, "~/.vibe/.env", "$MISTRAL_API_KEY"]] },
+    Known { id: "cline", name: "Cline", acp: &[&["cline", "--acp"]], npm: None, login: &[&["cline", "auth"]], status: NONE },
+    Known { id: "junie", name: "Junie", acp: &[&["junie", "--acp=true"]], npm: None, login: NONE, status: NONE },
+    Known { id: "kilo", name: "Kilo Code", acp: &[&["kilo", "acp"], &["kilocode", "acp"]], npm: None, login: &[&["kilo", "auth", "login"], &["kilocode", "auth", "login"]], status: NONE },
+    Known { id: "qoder", name: "Qoder CLI", acp: &[&["qodercli", "--acp"]], npm: None, login: NONE, status: &[&[CREDENTIALS, "$QODER_PERSONAL_ACCESS_TOKEN"]] },
+    Known { id: "devin", name: "Devin", acp: &[&["devin", "acp"]], npm: None, login: NONE, status: NONE },
+    Known { id: "openhands", name: "OpenHands", acp: &[&["openhands", "acp"]], npm: None, login: NONE, status: NONE },
+    Known { id: "hermes", name: "Hermes", acp: &[&["hermes", "acp"]], npm: None, login: NONE, status: NONE },
+    Known { id: "openclaw", name: "OpenClaw", acp: &[&["openclaw", "acp"]], npm: None, login: NONE, status: NONE },
+];
+
+/// The program's full path, if it is an executable file on `PATH`.
+pub fn which(prog: &str) -> Option<PathBuf> {
+    if prog.contains('/') {
+        let p = PathBuf::from(prog);
+        return is_executable(&p).then_some(p);
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join(prog)).find(|p| is_executable(p))
+}
+
+fn is_executable(p: &std::path::Path) -> bool {
+    let Ok(m) = std::fs::metadata(p) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        m.is_file() && m.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    m.is_file()
+}
+
+/// Folders agent CLIs are commonly installed to, which a service manager's
+/// minimal `PATH` (systemd, launchd) leaves out. Newest nvm Node first.
+fn extra_bin_dirs(home: &std::path::Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = [
+        ".local/bin",
+        ".npm-global/bin",
+        ".bun/bin",
+        ".cargo/bin",
+        ".volta/bin",
+        ".deno/bin",
+        "go/bin",
+        ".opencode/bin",
+        ".local/share/pnpm",
+        "Library/pnpm",
+        ".yarn/bin",
+        ".local/share/fnm/aliases/default/bin",
+    ]
+    .iter()
+    .map(|d| home.join(d))
+    .collect();
+    let version = |p: &PathBuf| -> Vec<u64> {
+        p.file_name().and_then(|n| n.to_str()).map(|n| n.trim_start_matches('v').split('.').filter_map(|x| x.parse().ok()).collect()).unwrap_or_default()
     };
-    AgentSpec { id: id.into(), name: name.into(), command: cmd.iter().map(|s| s.to_string()).collect(), login, status }
+    let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node")).into_iter().flatten().filter_map(Result::ok).map(|e| e.path()).collect();
+    nvm.sort_by_key(|p| std::cmp::Reverse(version(p)));
+    v.extend(nvm.into_iter().map(|p| p.join("bin")));
+    v.extend(["/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"].map(PathBuf::from));
+    v
+}
+
+/// `current` plus the existing [`extra_bin_dirs`] not already on it, after it
+/// (what you set yourself wins).
+fn augmented_path(current: Option<&std::ffi::OsStr>, home: &std::path::Path) -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = current.map(|p| std::env::split_paths(p).collect()).unwrap_or_default();
+    for d in extra_bin_dirs(home) {
+        if d.is_dir() && !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| current.map(ToOwned::to_owned).unwrap_or_default())
+}
+
+/// Widens this process's `PATH` with [`extra_bin_dirs`], so agents installed
+/// per user are found under a service manager and their own children (`node`)
+/// resolve. Call first thing in `main`, before any thread exists.
+pub fn augment_path() {
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let path = augmented_path(std::env::var_os("PATH").as_deref(), std::path::Path::new(&home));
+    // SAFETY: called at the very start of `main`, before any other thread is
+    // started, so nothing can read the environment concurrently.
+    unsafe { std::env::set_var("PATH", path) };
+}
+
+fn installed(argv: &[&str]) -> Option<Vec<String>> {
+    let (prog, args) = argv.split_first()?;
+    let prog = if *prog == CREDENTIALS { prog.to_string() } else { which(prog)?.display().to_string() };
+    Some(std::iter::once(prog).chain(args.iter().map(|a| a.to_string())).collect())
+}
+
+/// Runs a pinned npm package with whichever runner is installed.
+fn npm_runner(package: &str) -> Option<Vec<String>> {
+    [&["npx", "-y", package][..], &["bunx", package], &["pnpm", "dlx", package]].into_iter().find_map(installed)
+}
+
+fn detect_known(k: &Known) -> Option<AgentSpec> {
+    let command = k.acp.iter().find_map(|c| installed(c)).or_else(|| k.npm.as_ref().filter(|n| which(n.needs).is_some()).and_then(|n| npm_runner(n.package)))?;
+    Some(AgentSpec {
+        id: k.id.into(),
+        name: k.name.into(),
+        command,
+        login: k.login.iter().find_map(|c| installed(c)),
+        status: k.status.iter().find_map(|c| installed(c)),
+    })
 }
 
 /// Agents available on this machine: built-in detection, then `agents.json`
 /// overrides (same id replaces), minus `disable`.
 pub fn detect_agents(paths: &Paths) -> Vec<AgentSpec> {
-    let npx = which("npx").is_some();
-    let mut v = Vec::new();
-    // npx versions are pinned: a fresh `@latest` on every session would let
-    // whoever controls the package registry change what runs on your machine.
-    if which("claude-agent-acp").is_some() {
-        v.push(spec("claude-code", "Claude Code", &["claude-agent-acp"]));
-    } else if which("claude").is_some() && npx {
-        v.push(spec("claude-code", "Claude Code", &["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.117.1"]));
-    }
-    if which("codex-acp").is_some() {
-        v.push(spec("codex", "Codex", &["codex-acp"]));
-    } else if which("codex").is_some() && npx {
-        v.push(spec("codex", "Codex", &["npx", "-y", "@agentclientprotocol/codex-acp@2.15.0"]));
-    }
-    for (bin, id, name, args) in [
-        ("hermes", "hermes", "Hermes", &["acp"][..]),
-        ("opencode", "opencode", "OpenCode", &["acp"][..]),
-        ("openclaw", "openclaw", "OpenClaw", &["acp"][..]),
-        ("goose", "goose", "Goose", &["acp"][..]),
-        ("gemini", "gemini", "Gemini CLI", &["--experimental-acp"][..]),
-    ] {
-        if which(bin).is_some() {
-            let mut cmd = vec![bin];
-            cmd.extend_from_slice(args);
-            v.push(spec(id, name, &cmd));
-        }
-    }
+    let mut v: Vec<AgentSpec> = KNOWN.iter().filter_map(detect_known).collect();
     // The built-in orchestrator, once a model is configured (Device settings → Orchestrator).
     if let Some(c) = crate::byok::load_config() {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "voleryd".into());
@@ -348,23 +522,78 @@ pub fn agent_infos(specs: &[AgentSpec], signed_in: &std::collections::HashMap<St
         .collect()
 }
 
-/// Runs each agent's status command (timeout 20 s each).
-pub async fn sign_in_status(specs: &[AgentSpec]) -> std::collections::HashMap<String, bool> {
-    let mut out = std::collections::HashMap::new();
-    for s in specs {
-        let Some(cmd) = &s.status else { continue };
-        let Some((prog, args)) = cmd.split_first() else { continue };
-        let run = tokio::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
-        let Ok(Ok(o)) = tokio::time::timeout(std::time::Duration::from_secs(20), run).await else { continue };
-        let text = String::from_utf8_lossy(&o.stdout);
-        // `claude auth status` prints JSON with `loggedIn`; others signal with the exit code.
-        let ok = match serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("loggedIn").and_then(serde_json::Value::as_bool)) {
-            Some(b) => b,
-            None => o.status.success(),
-        };
-        out.insert(s.id.clone(), ok);
+/// How long one sign-in check may take.
+const STATUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Reads a status command's result: `{"loggedIn": bool}` (or `authenticated`)
+/// decides; a JSON list of credentials means signed in when non-empty and
+/// unknown when empty (some agents also work without any); otherwise the exit
+/// code decides. `None` is "can't tell".
+fn read_status(success: bool, stdout: &str) -> Option<bool> {
+    match serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+        Ok(serde_json::Value::Object(o)) => {
+            ["loggedIn", "logged_in", "authenticated", "isAuthenticated"].iter().find_map(|k| o.get(*k).and_then(serde_json::Value::as_bool)).or(Some(success))
+        }
+        Ok(serde_json::Value::Array(a)) => (!a.is_empty()).then_some(true),
+        _ => Some(success),
     }
-    out
+}
+
+/// `@credentials` checks: signed in when any file exists or variable is set,
+/// else unknown (the agent may keep its key somewhere else).
+fn credentials_present(items: &[String], home: &std::path::Path) -> Option<bool> {
+    items
+        .iter()
+        .any(|i| match i.strip_prefix('$') {
+            Some(var) => std::env::var_os(var).is_some_and(|v| !v.is_empty()),
+            None => i.strip_prefix("~/").map(|r| home.join(r)).unwrap_or_else(|| PathBuf::from(i)).exists(),
+        })
+        .then_some(true)
+}
+
+/// One agent's check. `None`: it didn't finish (keep what we knew); `Some(None)`: can't tell.
+async fn check_one(cmd: Vec<String>) -> Option<Option<bool>> {
+    let (prog, args) = cmd.split_first()?;
+    if prog == CREDENTIALS {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+        return Some(credentials_present(args, &home));
+    }
+    let run = tokio::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).output();
+    // The output may contain account details: it is only parsed, never logged.
+    match tokio::time::timeout(STATUS_TIMEOUT, run).await {
+        Err(_) => None,
+        Ok(Err(_)) => Some(None),
+        Ok(Ok(o)) => Some(read_status(o.status.success(), &String::from_utf8_lossy(&o.stdout))),
+    }
+}
+
+/// What every check found so far (by agent), with the number of the run that found it.
+type Found = std::collections::HashMap<String, (u64, Option<bool>)>;
+static SIGN_IN: std::sync::LazyLock<std::sync::Mutex<Found>> = std::sync::LazyLock::new(Default::default);
+static SIGN_IN_RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Checks every agent's sign-in at once. A check that times out keeps its
+/// previous answer, and a run that finishes after a newer one doesn't undo
+/// what the newer one found.
+pub async fn sign_in_status(specs: &[AgentSpec]) -> std::collections::HashMap<String, bool> {
+    let run = SIGN_IN_RUN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let mut set = tokio::task::JoinSet::new();
+    for s in specs {
+        if let Some(cmd) = s.status.clone() {
+            let id = s.id.clone();
+            set.spawn(async move { (id, check_one(cmd).await) });
+        }
+    }
+    while let Some(r) = set.join_next().await {
+        let Ok((id, Some(found))) = r else { continue };
+        let mut known = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+        let e = known.entry(id).or_insert((0, None));
+        if run >= e.0 {
+            *e = (run, found);
+        }
+    }
+    let known = SIGN_IN.lock().unwrap_or_else(|e| e.into_inner());
+    specs.iter().filter(|s| s.status.is_some()).filter_map(|s| known.get(&s.id).and_then(|(_, v)| *v).map(|v| (s.id.clone(), v))).collect()
 }
 
 // ---- host facts ------------------------------------------------------------
@@ -428,5 +657,90 @@ pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, Strin
         Ok(want)
     } else {
         Err(format!("{} is outside the folders this device allows", want.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_agents_are_well_formed() {
+        let mut ids = std::collections::HashSet::new();
+        for k in KNOWN {
+            assert!(ids.insert(k.id), "duplicate id {}", k.id);
+            assert!(!k.name.is_empty() && !k.acp.is_empty(), "{}", k.id);
+            for c in k.acp.iter().chain(k.login).chain(k.status) {
+                assert!(c.first().is_some_and(|p| !p.is_empty()), "{}: empty command", k.id);
+            }
+            for c in k.status {
+                assert!(c[0] != CREDENTIALS || c.len() > 1, "{}: @credentials needs something to look for", k.id);
+            }
+            if let Some(n) = &k.npm {
+                // `@scope/name@1.2.3` or `name@1.2.3`: never unpinned or `@latest`.
+                let (_, version) = n.package.rsplit_once('@').filter(|(name, _)| !name.is_empty()).unwrap_or_else(|| panic!("{}: {} is not pinned", k.id, n.package));
+                let parts: Vec<&str> = version.split('.').collect();
+                assert!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())), "{}: {} is not pinned to x.y.z", k.id, n.package);
+            }
+        }
+        for id in ["claude-code", "codex", "gemini", "github-copilot", "cursor", "opencode", "goose", "hermes", "openclaw"] {
+            assert!(ids.contains(id), "{id} missing");
+        }
+    }
+
+    #[test]
+    fn status_output() {
+        assert_eq!(read_status(true, r#"{"loggedIn": true, "email": "x"}"#), Some(true));
+        assert_eq!(read_status(true, r#"{"loggedIn": false}"#), Some(false));
+        assert_eq!(read_status(false, r#"{"authenticated": true}"#), Some(true));
+        assert_eq!(read_status(false, r#"{"user": null}"#), Some(false));
+        assert_eq!(read_status(true, r#"[{"provider": "anthropic"}]"#), Some(true));
+        assert_eq!(read_status(true, "[]\n"), None, "no credentials yet, but the agent may work without");
+        assert_eq!(read_status(true, "Logged in using ChatGPT"), Some(true));
+        assert_eq!(read_status(false, "Not logged in"), Some(false));
+    }
+
+    #[test]
+    fn credentials_heuristic() {
+        let dir = std::env::temp_dir().join(format!("volery-creds-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".tool")).unwrap();
+        std::fs::write(dir.join(".tool/auth.json"), "{}").unwrap();
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(credentials_present(&s(&["~/.tool/auth.json"]), &dir), Some(true));
+        assert_eq!(credentials_present(&s(&["~/.tool/missing.json", "$VOLERY_TEST_SURELY_UNSET_VAR"]), &dir), None, "absent means unknown, never 'signed out'");
+        assert_eq!(credentials_present(&s(&["$PATH"]), &dir), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn path_is_widened_after_your_own() {
+        let home = std::env::temp_dir().join(format!("volery-path-{}", std::process::id()));
+        for d in [".local/bin", ".nvm/versions/node/v9.0.0/bin", ".nvm/versions/node/v22.1.0/bin"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        let p = augmented_path(Some(std::ffi::OsStr::new("/usr/bin:/bin")), &home);
+        let dirs: Vec<PathBuf> = std::env::split_paths(&p).collect();
+        assert_eq!(&dirs[..3], &[PathBuf::from("/usr/bin"), PathBuf::from("/bin"), home.join(".local/bin")]);
+        let pos = |d: &str| dirs.iter().position(|x| x == &home.join(d)).unwrap();
+        assert!(pos(".nvm/versions/node/v22.1.0/bin") < pos(".nvm/versions/node/v9.0.0/bin"), "newest Node first");
+        assert!(!dirs.contains(&home.join(".bun/bin")), "only folders that exist");
+        let again = augmented_path(Some(&p), &home);
+        assert_eq!(again, p, "nothing added twice");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn which_needs_the_executable_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("volery-which-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("tool");
+        std::fs::write(&f, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(which(f.to_str().unwrap()).is_none());
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(which(f.to_str().unwrap()), Some(f));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

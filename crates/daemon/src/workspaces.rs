@@ -42,9 +42,25 @@ pub fn load() -> Vec<Workspace> {
 }
 
 fn save(all: &[Workspace]) -> Result<(), String> {
-    let tmp = file().with_extension("tmp");
+    static WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file().with_extension(format!("{}-{n}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    std::fs::rename(tmp, file()).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, file()).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+/// Load, change and save `workspaces.json` as one step: changes from the main
+/// loop and from RPC tasks (archiving) never overwrite each other.
+fn update<R>(f: impl FnOnce(&mut Vec<Workspace>) -> R) -> Result<R, String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = load();
+    let r = f(&mut all);
+    save(&all)?;
+    Ok(r)
 }
 
 pub async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -87,9 +103,7 @@ pub async fn create(repo: &Path, branch: &str, base: Option<&str>) -> Result<Wor
         git(&top, &["worktree", "add", "-b", branch, "--", &p, &base_commit]).await?;
     }
     let ws = Workspace { id, repo: top.to_string_lossy().into_owned(), branch: branch.to_owned(), base: base_commit, path: p, created: volery_core::now_ms(), archived: false, sessions: vec![] };
-    let mut all = load();
-    all.push(ws.clone());
-    save(&all)?;
+    update(|all| all.push(ws.clone()))?;
     Ok(ws)
 }
 
@@ -104,27 +118,44 @@ pub fn containing(dir: &Path) -> Option<Workspace> {
 }
 
 pub fn add_session(id: &str, session: &str) {
-    let mut all = load();
-    if let Some(w) = all.iter_mut().find(|w| w.id == id) {
-        w.sessions.push(session.to_owned());
-        let _ = save(&all);
-    }
+    let _ = update(|all| {
+        if let Some(w) = all.iter_mut().find(|w| w.id == id) {
+            w.sessions.push(session.to_owned());
+        }
+    });
 }
 
-/// Removes the worktree. Refuses uncommitted changes unless `force`.
+/// Removes the worktree. Refuses uncommitted changes unless `force`. A
+/// workspace whose repository or folder was deleted by hand can still be archived.
 pub async fn archive(id: &str, force: bool) -> Result<(), String> {
-    let mut all = load();
-    let w = all.iter_mut().find(|w| w.id == id && !w.archived).ok_or("unknown workspace")?;
-    let mut args = vec!["worktree", "remove"];
-    if force {
-        args.push("--force");
+    let w = load().into_iter().find(|w| w.id == id && !w.archived).ok_or("unknown workspace")?;
+    let (repo, path) = (Path::new(&w.repo), Path::new(&w.path));
+    if !repo.is_dir() {
+        // The repository is gone: git can't help. Only our own worktree folder is removed, and only when asked.
+        if path.exists() {
+            let ours = path.canonicalize().ok().zip(config::home().join("worktrees").canonicalize().ok()).is_some_and(|(p, root)| p.starts_with(root));
+            if !force || !ours {
+                return Err(format!("the repository {} no longer exists. Archive anyway to delete the workspace's folder {}", w.repo, w.path));
+            }
+            std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", w.path))?;
+        }
+    } else if !path.exists() {
+        // The worktree folder was deleted by hand: let git forget it.
+        let _ = git(repo, &["worktree", "prune"]).await;
+    } else {
+        let mut args = vec!["worktree", "remove"];
+        if force {
+            args.push("--force");
+        }
+        args.extend(["--", &w.path]);
+        git(repo, &args).await.map_err(|e| if e.contains("modified or untracked") { "the workspace has uncommitted changes (archive anyway to discard them)".into() } else { e })?;
     }
-    args.push("--");
-    let path = w.path.clone();
-    args.push(&path);
-    git(Path::new(&w.repo), &args).await.map_err(|e| if e.contains("modified or untracked") { "the workspace has uncommitted changes (archive anyway to discard them)".into() } else { e })?;
-    w.archived = true;
-    save(&all)
+    // Reloaded: workspaces created meanwhile are kept.
+    update(|all| {
+        if let Some(w) = all.iter_mut().find(|w| w.id == id) {
+            w.archived = true;
+        }
+    })
 }
 
 #[cfg(test)]
@@ -157,6 +188,21 @@ mod tests {
         assert!(find(&w.id).is_none());
         // The branch survives.
         assert!(git(&repo, &["rev-parse", "--verify", "refs/heads/feature/x"]).await.is_ok());
+
+        // Folder deleted by hand: still archivable.
+        let w2 = create(&repo, "feature/y", None).await.unwrap();
+        add_session(&w2.id, "s1");
+        assert_eq!(find(&w2.id).unwrap().sessions, ["s1"]);
+        std::fs::remove_dir_all(&w2.path).unwrap();
+        archive(&w2.id, false).await.unwrap();
+        assert!(find(&w2.id).is_none());
+        // Repository deleted: asks first, then removes our folder.
+        let w3 = create(&repo, "feature/z", None).await.unwrap();
+        std::fs::remove_dir_all(&repo).unwrap();
+        assert!(archive(&w3.id, false).await.unwrap_err().contains("no longer exists"));
+        archive(&w3.id, true).await.unwrap();
+        assert!(!Path::new(&w3.path).exists() && find(&w3.id).is_none());
+        assert_eq!(load().len(), 3, "every record kept");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

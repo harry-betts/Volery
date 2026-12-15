@@ -391,6 +391,11 @@ impl Daemon {
         while i < self.waiters.len() {
             let w = &self.waiters[i];
             let done = w.sessions.iter().all(|s| self.children.get(s).is_none_or(|c| c.status.settled()));
+            // A waiter whose caller went away (the agent cancelled the call) is just dropped.
+            if w.reply.as_ref().is_some_and(|r| r.is_closed()) {
+                self.waiters.remove(i);
+                continue;
+            }
             if done || now >= w.deadline || !self.sessions.contains_key(&w.orchestrator_session) {
                 let mut w = self.waiters.remove(i);
                 let mut out = String::new();
