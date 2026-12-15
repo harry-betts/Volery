@@ -4,34 +4,61 @@
 // the device, with the agent's CLI.
 
 import { CheckCircle2, ClipboardPaste, ExternalLink } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { core } from "../core";
-import { useStore } from "../lib/store";
+import { toast, useStore } from "../lib/store";
 import { TerminalView } from "./TerminalView";
 import { Button, Modal, inputClass } from "./ui";
 
 const URL_RE = /https:\/\/[^\s"'<>\x1b]+/g;
+// Terminal escapes (colours, cursor moves, OSC 8 hyperlinks) between the words.
+const ESC_RE = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const AUTHY = /oauth|authori[sz]e|device|login|signin|sign-in|auth|code|token|activate/i;
+
+/** The links the sign-in printed, the likeliest sign-in page first. */
+export function signInLinks(text: string): { main: string | null; others: string[] } {
+  const found = [...new Set((text.replace(ESC_RE, "").match(URL_RE) ?? []).map((u) => u.replace(/[.,;:)\]]+$/, "")))];
+  // A longer copy of a link (the rest arrived later) replaces the partial one.
+  const links = found.filter((u) => !found.some((v) => v !== u && v.startsWith(u)));
+  if (!links.length) return { main: null, others: [] };
+  const score = (u: string) => {
+    let path = u;
+    try {
+      const url = new URL(u);
+      path = url.pathname + url.search;
+    } catch {
+      /* keep the whole text */
+    }
+    return (AUTHY.test(path) ? 10_000 : 0) + u.length;
+  };
+  const main = links.reduce((a, b) => (score(b) > score(a) ? b : a));
+  return { main, others: links.filter((u) => u !== main) };
+}
+
+function host(u: string) {
+  try {
+    return new URL(u).host;
+  } catch {
+    return u;
+  }
+}
 
 export function SignIn({ device, agent, onClose }: { device: string; agent: string; onClose: () => void }) {
   const info = useStore((s) => s.info[device]?.agents.find((a) => a.id === agent));
   const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === device)?.name ?? "the device");
-  const [links, setLinks] = useState<string[]>([]);
   const [text, setText] = useState("");
   const [sid, setSid] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
   const [code, setCode] = useState("");
   const signedIn = info?.signed_in === true;
 
-  useEffect(() => {
-    // Links may arrive split across chunks: look at everything so far.
-    const found = [...new Set(text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").match(URL_RE) ?? [])];
-    if (found.length !== links.length) setLinks(found);
-  }, [text, links.length]);
+  // Links may arrive split across chunks: look at everything so far.
+  const links = useMemo(() => signInLinks(text), [text]);
 
   const send = () => {
     if (!sid || !code.trim()) return;
     const data = btoa(String.fromCharCode(...new TextEncoder().encode(`${code.trim()}\r`)));
-    void core.sendInSession(sid, { type: "terminal_input", data });
+    void core.sendInSession(sid, { type: "terminal_input", data }).catch((e) => toast(e instanceof Error ? e.message : String(e), "error"));
     setCode("");
   };
 
@@ -53,23 +80,48 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
             <li>Open the sign-in page {deviceName} gives you below, and sign in there.</li>
             <li>If it shows you a code, paste it here. Some providers only ask you to confirm a code on their page instead.</li>
           </ol>
-          {links.length > 0 && (
-            <div className="flex flex-wrap gap-2">
-              {links.map((l) => (
-                <a key={l} href={l} target="_blank" rel="noreferrer noopener" className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:opacity-90">
-                  <ExternalLink className="size-4" /> Open sign-in page
-                </a>
-              ))}
+          {links.main ? (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <a
+                href={links.main}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:opacity-90"
+                title={links.main}
+              >
+                <ExternalLink className="size-4" /> Open sign-in page
+              </a>
+              <span className="text-[13px] text-muted">on {host(links.main)}</span>
+              {links.others.length > 0 && (
+                <span className="flex flex-wrap gap-x-3 text-[13px] text-muted">
+                  Other links:
+                  {links.others.map((l) => (
+                    <a key={l} href={l} target="_blank" rel="noreferrer noopener" className="text-accent hover:underline" title={l}>
+                      {host(l)}
+                    </a>
+                  ))}
+                </span>
+              )}
             </div>
+          ) : (
+            !ended && <p className="text-[13.5px] text-muted">The link shows up here once {deviceName} prints it. If the terminal asks you something first, answer it there.</p>
           )}
           <form
-            className="flex gap-2"
+            className="flex flex-col gap-2 sm:flex-row"
             onSubmit={(e) => {
               e.preventDefault();
               send();
             }}
           >
-            <input className={inputClass} value={code} onChange={(e) => setCode(e.target.value)} placeholder="Paste the code from the sign-in page" autoComplete="off" spellCheck={false} disabled={!sid || ended} />
+            <input
+              className={inputClass}
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder="Paste the code from the sign-in page"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={!sid || ended}
+            />
             <Button type="submit" className="shrink-0 whitespace-nowrap" disabled={!sid || ended || !code.trim()}>
               <ClipboardPaste className="size-4" /> Send code
             </Button>

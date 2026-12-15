@@ -1,14 +1,10 @@
 import clsx from "clsx";
-import { type ButtonHTMLAttributes, type ReactNode, useState } from "react";
+import { type ButtonHTMLAttributes, type ReactNode, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
-export function Button({
-  variant = "secondary",
-  size = "md",
-  className,
-  ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" }) {
+export function Button({ variant = "secondary", size = "md", className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" }) {
   return (
     <button
       {...props}
@@ -29,12 +25,7 @@ export function Button({
 export function StatusDot({ online, busy }: { online: boolean; busy?: boolean }) {
   return (
     <span className="relative inline-flex size-2.5 shrink-0">
-      <span
-        className={clsx(
-          "size-2.5 rounded-full",
-          online ? (busy ? "bg-accent animate-pulse-dot" : "bg-ok") : "bg-muted/50",
-        )}
-      />
+      <span className={clsx("size-2.5 rounded-full", online ? (busy ? "bg-accent animate-pulse-dot" : "bg-ok") : "bg-muted/50")} />
       <span className="sr-only">{online ? (busy ? "Working" : "Online") : "Offline"}</span>
     </span>
   );
@@ -58,9 +49,7 @@ export function Badge({ tone = "neutral", children }: { tone?: "neutral" | "acce
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="rounded border border-border bg-surface-2 px-1.5 py-px text-[11px] text-muted">{children}</kbd>
-  );
+  return <kbd className="rounded border border-border bg-surface-2 px-1.5 py-px text-[11px] text-muted">{children}</kbd>;
 }
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
@@ -100,27 +89,87 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
-export const inputClass =
-  "h-10 w-full rounded-lg border border-border bg-surface-2 px-3 text-[14.5px] text-fg outline-none placeholder:text-muted focus:border-accent";
+export const inputClass = "h-10 w-full rounded-lg border border-border bg-surface-2 px-3 text-[14.5px] text-fg outline-none placeholder:text-muted focus:border-accent";
+
+// Open modals, innermost last: Escape and Tab belong to the top one only.
+const modals: symbol[] = [];
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
-  return (
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // What had focus before it opened (read while rendering, before any autofocus).
+  const [opener] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
+
+  useEffect(() => {
+    const id = Symbol(title);
+    modals.push(id);
+    const el = dialog.current!;
+    // Keep an autofocused field's focus; otherwise focus the dialog itself.
+    if (!el.contains(document.activeElement)) el.focus({ preventScroll: true });
+
+    const onKey = (e: KeyboardEvent) => {
+      if (modals[modals.length - 1] !== id) return;
+      if (e.key === "Escape") {
+        // A terminal inside gets its own Escape (e.g. to leave a prompt).
+        if (e.target instanceof Element && e.target.closest(".xterm")) return;
+        e.preventDefault();
+        e.stopPropagation();
+        close.current();
+      } else if (e.key === "Tab") {
+        const items = [...el.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null || x === document.activeElement);
+        if (!items.length) {
+          e.preventDefault();
+          el.focus();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const at = document.activeElement;
+        if (!el.contains(at)) {
+          e.preventDefault();
+          first.focus();
+        } else if (e.shiftKey && (at === first || at === el)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && at === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      modals.splice(modals.indexOf(id), 1);
+      // Give focus back once it's really gone (not on StrictMode's rehearsal).
+      setTimeout(() => {
+        if (!el.isConnected && opener?.isConnected && !document.activeElement?.closest("[role=dialog]")) opener.focus({ preventScroll: true });
+      }, 0);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-40 grid place-items-center bg-black/50 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-40 grid place-items-center bg-black/50 p-3 text-left backdrop-blur-[2px] sm:p-4"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
-      onKeyDown={(e) => e.key === "Escape" && onClose()}
       role="presentation"
     >
       <div
+        ref={dialog}
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={clsx("max-h-[90dvh] w-full overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-card", wide ? "max-w-2xl" : "max-w-lg")}
+        tabIndex={-1}
+        className={clsx("max-h-[90dvh] w-full overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-card outline-none sm:p-6", wide ? "max-w-2xl" : "max-w-lg")}
       >
         <h2 className="text-[18px] font-semibold tracking-[-0.01em]">{title}</h2>
         <div className="mt-4">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

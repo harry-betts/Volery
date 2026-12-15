@@ -7,7 +7,7 @@ import { Terminal } from "@xterm/xterm";
 import { RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type CoreEvent, core, onCoreEvent } from "../core";
-import { getState, toast } from "../lib/store";
+import { getState, toast, useStore } from "../lib/store";
 import { Button } from "./ui";
 
 const enc = new TextEncoder();
@@ -24,52 +24,182 @@ function fromB64(s: string) {
 
 const key = (device: string, cwd: string) => `volery-term:${device}:${cwd}`;
 
-/** `login`: run that agent's sign-in instead of a shell (a fresh one each time). */
-export function TerminalView({ device, cwd, login, onOutput, onSession }: { device: string; cwd: string; login?: string; onOutput?: (text: string) => void; onSession?: (sid: string, ended: boolean) => void }) {
+// Colours readable on each theme's surface (xterm's defaults assume a dark
+// background: yellow and white vanish on white).
+const PALETTES = {
+  dark: {
+    black: "#2a2f3a",
+    red: "#ff6b6b",
+    green: "#4fd18b",
+    yellow: "#f2c14e",
+    blue: "#7aa2ff",
+    magenta: "#c792ea",
+    cyan: "#5fd4e0",
+    white: "#c4c9d4",
+    brightBlack: "#5f6878",
+    brightRed: "#ff8a8a",
+    brightGreen: "#7be0a8",
+    brightYellow: "#f7d37e",
+    brightBlue: "#9dbbff",
+    brightMagenta: "#dab0f2",
+    brightCyan: "#8ce4ec",
+    brightWhite: "#e8eaef",
+  },
+  light: {
+    black: "#151820",
+    red: "#c93636",
+    green: "#138a4f",
+    yellow: "#8a5d00",
+    blue: "#2f5fe0",
+    magenta: "#9c3fb8",
+    cyan: "#0f7c8a",
+    white: "#5f6878",
+    brightBlack: "#3a4150",
+    brightRed: "#a82a2a",
+    brightGreen: "#0e6e3f",
+    brightYellow: "#6e4a00",
+    brightBlue: "#244bb8",
+    brightMagenta: "#7d2f94",
+    brightCyan: "#0b6370",
+    brightWhite: "#151820",
+  },
+};
+
+function themeNow() {
+  const css = getComputedStyle(document.documentElement);
+  const light = document.documentElement.dataset.theme === "light";
+  const bg = css.getPropertyValue("--surface").trim() || (light ? "#ffffff" : "#161920");
+  const fg = css.getPropertyValue("--fg").trim() || (light ? "#151820" : "#e8eaef");
+  return {
+    ...(light ? PALETTES.light : PALETTES.dark),
+    background: bg,
+    foreground: fg,
+    cursor: fg,
+    cursorAccent: bg,
+    selectionBackground: light ? "rgba(47, 95, 224, 0.22)" : "rgba(122, 162, 255, 0.3)",
+  };
+}
+
+// Starting a session, shared by everyone asking for the same one at once
+// (StrictMode runs the start effect twice; only one shell or sign-in should open).
+type Start = { session: Promise<string>; users: number };
+const starting = new Map<string, Start>();
+
+function closeSession(sid: string) {
+  void core.sendInSession(sid, { type: "session_close" }).catch(() => {});
+}
+
+function start(device: string, cwd: string, login: string | undefined): Start {
+  const k = `${device}\0${cwd}\0${login ?? ""}`;
+  const running = starting.get(k);
+  if (running) return running;
+  const st: Start = {
+    users: 0,
+    session: core
+      .openSession({ device, agent: "terminal", cwd, title: login ? "Sign in" : "Terminal", prompt: login ? `login:${login}` : "" })
+      .then(({ session }) => {
+        // A shell keeps running for when you come back; a sign-in nobody is
+        // looking at any more is ended.
+        if (!login) localStorage.setItem(key(device, cwd), session);
+        else if (st.users === 0) closeSession(session);
+        return session;
+      })
+      .finally(() => starting.delete(k)),
+  };
+  starting.set(k, st);
+  return st;
+}
+
+/** `login`: run that agent's sign-in instead of a shell (a fresh one each time, ended when this closes). */
+export function TerminalView({
+  device,
+  cwd,
+  login,
+  onOutput,
+  onSession,
+}: {
+  device: string;
+  cwd: string;
+  login?: string;
+  onOutput?: (text: string) => void;
+  onSession?: (sid: string, ended: boolean) => void;
+}) {
   const host = useRef<HTMLDivElement>(null);
   const [sid, setSid] = useState<string | null>(() => (login ? null : localStorage.getItem(key(device, cwd))));
   const [ended, setEnded] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const output = useRef(onOutput);
   output.current = onOutput;
+  const endedRef = useRef(ended);
+  endedRef.current = ended;
+  // The device's list of running sessions says when a shell is gone.
+  const gone = useStore((s) => !!sid && s.sessions[sid]?.status === "ended");
+  useEffect(() => {
+    if (gone) setEnded(true);
+  }, [gone]);
 
   useEffect(() => {
     if (sid) onSession?.(sid, ended);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid, ended]);
 
-  // Start (or reattach to) the shell.
+  // Start a shell or sign-in (reattaching to a remembered shell is the effect below).
   useEffect(() => {
-    if (sid && getState().sessions[sid]?.status !== "ended") return;
+    if (sid) {
+      // A remembered shell that has since exited: open a fresh one.
+      if (!login && getState().sessions[sid]?.status === "ended") setSid(null);
+      return;
+    }
     let cancelled = false;
-    void core.openSession({ device, agent: "terminal", cwd, title: login ? "Sign in" : "Terminal", prompt: login ? `login:${login}` : "" }).then(
-      ({ session }) => {
+    const st = start(device, cwd, login);
+    st.users++;
+    setFailed(null);
+    st.session.then(
+      (session) => {
         if (cancelled) return;
-        if (!login) localStorage.setItem(key(device, cwd), session);
         setSid(session);
         setEnded(false);
       },
-      (e) => toast(e instanceof Error ? e.message : String(e), "error"),
+      (e) => {
+        if (cancelled) return;
+        const msg = e instanceof Error ? e.message : String(e);
+        setFailed(msg);
+        toast(msg, "error");
+      },
     );
     return () => {
       cancelled = true;
+      st.users--;
     };
-  }, [sid, device, cwd]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sid, device, cwd, login, attempt]);
+
+  // A sign-in ends with the dialog; it would otherwise wait on the device forever.
+  useEffect(() => {
+    if (!sid || !login) return;
+    return () => {
+      if (!endedRef.current) closeSession(sid);
+    };
+  }, [sid, login]);
 
   useEffect(() => {
     if (!sid || !host.current) return;
-    const css = getComputedStyle(document.documentElement);
     const term = new Terminal({
       fontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
       fontSize: 13.5,
       lineHeight: 1.25,
       cursorBlink: true,
       scrollback: 5000,
-      theme: { background: css.getPropertyValue("--surface").trim() || "#16181d", foreground: css.getPropertyValue("--fg").trim() || "#e6e8ee" },
+      theme: themeNow(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
     fit.fit();
+    // Follow light/dark changes.
+    const mo = new MutationObserver(() => (term.options.theme = themeNow()));
+    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
     // Keystrokes, batched briefly: each message is signed and encrypted.
     let pending = "";
@@ -93,7 +223,15 @@ export function TerminalView({ device, cwd, login, onOutput, onSession }: { devi
 
     // Redraw from the latest snapshot, then follow live output.
     let drewSnapshot = false;
-    void core.loadHistory(sid).catch(() => {});
+    let disposed = false;
+    const dec = new TextDecoder();
+    void core.loadHistory(sid).catch(() => {
+      // A remembered shell that no longer exists (deleted, or purged by
+      // retention): forget it and open a fresh one.
+      if (disposed || login || getState().sessions[sid]) return;
+      if (localStorage.getItem(key(device, cwd)) === sid) localStorage.removeItem(key(device, cwd));
+      setSid(null);
+    });
     const off = onCoreEvent((e) => {
       if (e.type !== "envelope") return;
       const ev: CoreEvent = e.ev;
@@ -102,14 +240,16 @@ export function TerminalView({ device, cwd, login, onOutput, onSession }: { devi
       if (p.type === "terminal_snapshot" && !drewSnapshot) {
         drewSnapshot = true;
         term.reset();
-        term.write(fromB64(p.data));
+        const bytes = fromB64(p.data);
+        term.write(bytes);
+        output.current?.(dec.decode(bytes));
       } else if (p.type === "agent_update" && ev.kind === "live") {
         drewSnapshot = true;
         for (const u of p.updates as { sessionUpdate?: string; data?: string }[])
           if (u.sessionUpdate === "terminal_output" && u.data) {
             const bytes = fromB64(u.data);
             term.write(bytes);
-            output.current?.(new TextDecoder().decode(bytes));
+            output.current?.(dec.decode(bytes, { stream: true }));
           }
       } else if (p.type === "session_end") {
         setEnded(true);
@@ -117,18 +257,29 @@ export function TerminalView({ device, cwd, login, onOutput, onSession }: { devi
     });
     term.focus();
     return () => {
+      disposed = true;
       off();
+      mo.disconnect();
       onData.dispose();
       onResize.dispose();
       ro.disconnect();
       if (timer) flush();
       term.dispose();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sid]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-surface p-2">
+    <div className="relative flex min-h-0 flex-1 flex-col bg-surface p-2 text-left">
       <div ref={host} className="min-h-0 flex-1" />
+      {failed && !sid && (
+        <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-border bg-surface px-4 py-2 text-[13.5px] text-danger">
+          <span className="min-w-0 flex-1">{login ? "Couldn't start the sign-in." : "Couldn't open a terminal."}</span>
+          <Button size="sm" onClick={() => setAttempt((n) => n + 1)}>
+            <RotateCcw className="size-4" /> Try again
+          </Button>
+        </div>
+      )}
       {ended && (
         <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-border bg-surface px-4 py-2 text-[13.5px] text-muted">
           <span className="flex-1">{login ? "Sign-in finished." : "The shell exited."}</span>
