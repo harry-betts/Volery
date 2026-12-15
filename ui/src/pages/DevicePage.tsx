@@ -71,9 +71,11 @@ function choiceLabel(c: { id: string; name: string }, def: string | null | undef
   return c.id === def && !/^default\b/i.test(c.name) ? `${c.name} (default)` : c.name;
 }
 
-/** Model first, then effort, then the rest. */
+/** Model first, then how hard it tries (effort, Claude Code's Ultracode), then the rest. */
 function rank(o: AgentOption) {
-  return o.category === "model" || o.id === "model" ? 0 : o.category === "thought_level" ? 1 : 2;
+  if (o.category === "model" || o.id === "model") return 0;
+  if (o.category === "thought_level" || o.id === "ultracode") return 1;
+  return 2;
 }
 
 function NewChat({ device }: { device: string }) {
