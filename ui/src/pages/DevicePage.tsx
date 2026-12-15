@@ -5,7 +5,7 @@ import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelRight, S
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
-import { ChatItems, Composer, KeepDraft, type Resend } from "../components/Chat";
+import { ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { SignIn } from "../components/SignIn";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
@@ -13,6 +13,7 @@ import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../
 import { core } from "../core";
 import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
 import { DeviceSettings } from "./DeviceSettings";
+import type { NewTaskSeed } from "./Tasks";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
   return info?.agents.find((a) => a.id === id)?.name ?? (id === "mock" ? "Mock agent" : id || "Agent");
@@ -142,7 +143,10 @@ function NewChat({ device }: { device: string }) {
   const info = useStore((s) => s.info[device]);
   const online = useStore((s) => s.online.has(device));
   const name = useStore((s) => s.roster?.endpoints.find((e) => e.id === device)?.name ?? "this device");
-  const seed = (useLocation().state as NewChatSeed | null) ?? {};
+  const location = useLocation();
+  // Read once: the history entry keeps it, and Back or a reload would fill the box
+  // again with a message that was already sent.
+  const [seed] = useState(() => (location.state as NewChatSeed | null) ?? {});
   const [seedFill] = useState(() => {
     const images = seedImages;
     seedImages = [];
@@ -153,6 +157,11 @@ function NewChat({ device }: { device: string }) {
   const [branch, setBranch] = useState("");
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
+  useEffect(() => {
+    if (location.state) navigate(location.pathname, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const agents = info?.agents ?? [];
   // A choice the device doesn't offer (any more) falls back to its first agent.
   const chosen = agents.some((a) => a.id === agent) ? agent : (agents[0]?.id ?? "");
@@ -242,9 +251,9 @@ function NewChat({ device }: { device: string }) {
           {current?.signed_in === false && (
             <div className="mt-6 flex items-center gap-3 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-left text-[14px]">
               <span className="flex-1 text-fg-soft">
-                {current.name} isn't signed in on {name}.
+                {current.name} isn't signed in on {name}.{!admin && " Ask an admin to sign it in."}
               </span>
-              {current.can_sign_in && online && (
+              {admin && current.can_sign_in && online && (
                 <Button size="sm" variant="primary" onClick={() => setSigningIn(true)}>
                   Sign in
                 </Button>
@@ -277,7 +286,15 @@ function NewChat({ device }: { device: string }) {
                   {!hasModel && (current?.signed_in === false || current?.id === "volery-orchestrator" || probeState === "pending") && (
                     <Field label="Model">
                       <select className={inputClass} disabled>
-                        <option>{current?.signed_in === false ? "Sign in first" : current?.id === "volery-orchestrator" ? "Set in device settings" : "Loading models…"}</option>
+                        <option>
+                          {current?.signed_in === false
+                            ? admin
+                              ? "Sign in first"
+                              : "Not signed in"
+                            : current?.id === "volery-orchestrator"
+                              ? "Set in device settings"
+                              : "Loading models…"}
+                        </option>
                       </select>
                     </Field>
                   )}
@@ -364,8 +381,9 @@ function NewChat({ device }: { device: string }) {
             disabled={!chosen}
             placeholder={chosen ? `Ask ${agentName(info, chosen)} on ${name}…` : "No agent available"}
             onSend={async (text, images) => {
-              // Not signed in: sign in first; the message stays in the box.
-              if (current?.signed_in === false && current.can_sign_in && online) {
+              // Not signed in: sign in first; the message stays in the box. (Only admin
+              // browsers can run a sign-in; a member's message goes, and the agent says why it can't answer.)
+              if (current?.signed_in === false && current.can_sign_in && online && admin) {
                 setSigningIn(true);
                 throw new KeepDraft();
               }
@@ -388,10 +406,10 @@ function NewChat({ device }: { device: string }) {
                 })(),
               });
               if (images.length) {
-                // The chat is open either way; if the images don't go, say so (the text can be sent again there).
-                await core
-                  .sendInSession(session, { type: "prompt", text, images })
-                  .catch((e) => toast(`The chat started, but the first message didn't send: ${e instanceof Error ? e.message : String(e)}`, "error"));
+                // The chat is open either way; a message that doesn't go shows there as not sent, to retry.
+                await sendPrompt(session, { type: "prompt", text, images }).catch((e) =>
+                  toast(`The chat started, but the first message didn't send: ${e instanceof Error ? e.message : String(e)}`, "error"),
+                );
               }
               navigate(`/device/${device}/s/${session}`);
             }}
@@ -441,8 +459,14 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   }, [session.id, session.lastActivity]);
 
   const ended = session.status === "ended";
-  /** A new chat on this device, in the same folder with the same agent. */
+  // A task's orchestrator chat: starting over means a new task, not a plain chat with the orchestrator.
+  const task = session.task;
+  /** A new chat on this device, in the same folder with the same agent (or a new task like this one). */
   const newChatHere = (text?: string, images?: Attachment[]) => {
+    if (task) {
+      navigate("/tasks/new", { state: { text, devices: task.devices.map((d) => d.id), host: session.device } satisfies NewTaskSeed });
+      return;
+    }
     seedImages = images ?? [];
     navigate(`/device/${session.device}`, { state: { agent: session.agent, cwd: session.cwd, text } satisfies NewChatSeed });
   };
@@ -563,9 +587,10 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
         ) : ended ? (
           <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
             <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 xl:max-w-4xl">
-              <span className="flex-1 text-[14px] text-muted">This chat has ended.</span>
+              <span className="flex-1 text-[14px] text-muted">{task ? "This task has ended." : "This chat has ended."}</span>
               <Button size="sm" variant="primary" onClick={() => newChatHere()}>
-                <MessageSquarePlus className="size-4" /> {session.cwd ? "New chat in this folder" : "New chat"}
+                {task ? <Sparkles className="size-4" /> : <MessageSquarePlus className="size-4" />}{" "}
+                {task ? "New task with these devices" : session.cwd ? "New chat in this folder" : "New chat"}
               </Button>
             </div>
           </div>
@@ -592,7 +617,8 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
                 }
                 onSend={async (text, images) => {
                   // Omit `images` when empty: an `undefined` field isn't "missing" to the core.
-                  await core.sendInSession(session.id, images.length ? { type: "prompt", text, images } : { type: "prompt", text });
+                  // If it doesn't go, it stays in the chat as not sent (Retry, Discard), so the box clears.
+                  await sendPrompt(session.id, images.length ? { type: "prompt", text, images } : { type: "prompt", text });
                 }}
               />
             </div>

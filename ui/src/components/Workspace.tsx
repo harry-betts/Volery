@@ -6,6 +6,7 @@ import clsx from "clsx";
 import { Archive, CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitCommitHorizontal, MessageSquareText, Play, RefreshCw, Send, Upload, X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { core } from "../core";
+import { sendPrompt } from "./Chat";
 import { TerminalView } from "./TerminalView";
 import { toast } from "../lib/store";
 import { Button, Spinner, inputClass } from "./ui";
@@ -102,9 +103,11 @@ function Review({ device, cwd, session, active }: { device: string; cwd: string;
     const text =
       "Review comments on your changes. Please address each one:\n\n" + comments.map((c) => `- ${c.file}:${c.line} (\`${c.code.trim().slice(0, 80)}\`): ${c.text}`).join("\n");
     try {
-      await core.sendInSession(session, { type: "prompt", text });
+      // One that doesn't go stays in the chat as not sent (Retry there), so it isn't kept here too.
+      const sent = await sendPrompt(session, { type: "prompt", text });
       setComments([]);
-      toast(`Sent ${comments.length} comment${comments.length === 1 ? "" : "s"} to the agent.`);
+      if (sent) toast(`Sent ${comments.length} comment${comments.length === 1 ? "" : "s"} to the agent.`);
+      else toast("The comments didn't send. They're in the chat, marked not sent, to retry from there.", "error");
     } catch (e) {
       toast(errText(e), "error");
     }

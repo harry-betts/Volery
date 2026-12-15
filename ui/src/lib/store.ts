@@ -830,7 +830,8 @@ onCoreEvent((e) => {
       onSendFailed(e.session, e.envelopeId, e.open, e.error);
       break;
     case "link-expired":
-      toast("The link code expired before it was approved. Start linking again for a new code.", "error");
+      // The setup screen shows it next to the code.
+      if (getState().phase !== "setup") toast("The link code expired before it was approved. Start linking again for a new code.", "error");
       break;
     case "fatal":
       if (getState().phase === "loading") setState({ phase: "setup", setup: { error: e.message } });
