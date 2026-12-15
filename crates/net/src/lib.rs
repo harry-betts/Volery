@@ -9,6 +9,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod http;
+
 use std::{
     collections::HashMap,
     sync::{

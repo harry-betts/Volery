@@ -416,8 +416,14 @@ impl Client {
 
     /// Builds the join code for an enrolment token (remembers the pairing secret).
     #[wasm_bindgen(js_name = makeJoinCode)]
-    pub fn make_join_code(&mut self, server: &str, token: &str) -> Result<String, JsError> {
-        let code = JoinCode::new(server, token, self.keyring.fpr).map_err(js)?;
+    pub fn make_join_code(&mut self, server: &str, token: &str, release_key: Option<String>) -> Result<String, JsError> {
+        let mut code = JoinCode::new(server, token, self.keyring.fpr).map_err(js)?;
+        // The device pins the server's advertised release key for verifying updates.
+        if let Some(k) = release_key.filter(|k| !k.is_empty()) {
+            let k = ::hex::decode(&k).map_err(js)?;
+            volery_crypto::sig::VerifyingKey::from_bytes(&k).map_err(|_| JsError::new("the server's release key is malformed"))?;
+            code.release_key = Some(k);
+        }
         let s = code.encode();
         self.join_codes.insert(token.to_owned(), code);
         Ok(s)

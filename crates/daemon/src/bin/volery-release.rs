@@ -14,7 +14,7 @@ use std::{fs, path::Path, process::exit};
 use volery_crypto::sig::{Signature, SigningKey, VerifyingKey};
 use zeroize::Zeroizing;
 
-const PURPOSE: &str = "volery-release-v1";
+use volery_core::release::PURPOSE;
 
 fn die(msg: impl std::fmt::Display) -> ! {
     eprintln!("error: {msg}");

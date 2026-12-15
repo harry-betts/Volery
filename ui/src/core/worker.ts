@@ -14,6 +14,8 @@ const ready = init();
 let client: Client | null = null;
 let link: LinkRequest | null = null;
 let serverUrl = "";
+/** Release signing key the server advertises; join codes pin it for devices. */
+let releaseKey: string | null = null;
 
 // ---------------------------------------------------------------- storage --
 // Secrets live in IndexedDB, sealed with a non-extractable AES-GCM key that is
@@ -278,6 +280,8 @@ async function connect() {
     await request((id) => client!.frameAuth(id, ch.nonce as Uint8Array, ch.serverId as Uint8Array));
     authed = true;
     backoff = 1000;
+    const info = await request((id) => Client.frameSimple(id, "info"));
+    releaseKey = (info.releaseKey as string | null) ?? null;
     await refreshRoster();
     const p = await request((id) => Client.frameSimple(id, "presence"));
     emit({ type: "presence-all", online: p.online as string[] });
@@ -410,7 +414,7 @@ const methods: RpcMethods = {
 
   async createEnrolToken() {
     const r = await request((id) => Client.frameSimple(id, "create_enrol_token"));
-    const code = client!.makeJoinCode(serverUrl, r.token as string);
+    const code = client!.makeJoinCode(serverUrl, r.token as string, releaseKey ?? undefined);
     return { token: r.token as string, code, expiresAt: r.expiresAt as number };
   },
 

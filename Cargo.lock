@@ -2499,11 +2499,13 @@ dependencies = [
  "rustls",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "volery-core",
  "volery-crypto",
  "volery-protocol",
+ "webpki-roots 1.0.12",
 ]
 
 [[package]]

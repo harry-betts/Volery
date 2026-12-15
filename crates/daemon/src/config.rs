@@ -30,6 +30,9 @@ pub struct State {
     #[serde(alias = "ark_fpr")]
     pub account_fpr: String,
     pub name: String,
+    /// Release signing key pinned from the join code (hex); updates must be signed by it.
+    #[serde(default)]
+    pub release_key: Option<String>,
 }
 
 pub struct Paths {

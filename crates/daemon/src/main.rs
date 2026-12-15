@@ -37,7 +37,7 @@ use volery_protocol::{
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  voleryd join <code> [--no-run]\n  voleryd run\n  voleryd status\n  voleryd agents\n  voleryd leave\n  voleryd mock-agent\n  voleryd fleet-mcp   (started by the daemon for orchestrator sessions)"
+        "usage:\n  voleryd join <code> [--no-run]\n  voleryd run\n  voleryd status\n  voleryd agents\n  voleryd leave\n  voleryd update [--check]   (verified with the pinned release key)\n  voleryd mock-agent\n  voleryd fleet-mcp   (started by the daemon for orchestrator sessions)"
     );
     std::process::exit(2)
 }
@@ -86,6 +86,12 @@ async fn main() {
             }
             _ => println!("not joined (state dir {})", paths.dir.display()),
         },
+        Some("update") => {
+            if let Err(e) = update_cmd(&paths, args.iter().any(|a| a == "--check")).await {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
         Some("agents") => {
             for a in config::detect_agents(&paths) {
                 println!("{:<12} {:<12} {}", a.id, a.name, a.command.join(" "));
@@ -148,7 +154,7 @@ async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
         tokio::time::sleep(Duration::from_secs(2)).await;
     };
 
-    // Trust nothing the server says: the roster must chain to the ARK from the code
+    // Trust nothing the server says: the roster must chain to the account fingerprint from the code
     // and contain *our* keys.
     let roster = SignedRoster::verify_chain(&chain, Some(&code.account_fpr())).map_err(|e| format!("approval failed verification: {e}"))?;
     let entry = roster.entry(&me.id).ok_or("approved roster doesn't contain this device")?;
@@ -159,8 +165,49 @@ async fn join_cmd(paths: &Paths, code: &str) -> Result<(), String> {
     paths.save_identity(&me).map_err(|e| e.to_string())?;
     paths.save_roster_chain(&chain).map_err(|e| e.to_string())?;
     paths
-        .save_state(&State { server: code.server.clone(), account: volery_core::id_hex(&account), account_fpr: ::hex::encode(code.account_fpr()), name: hello.hostname })
+        .save_state(&State { server: code.server.clone(), account: volery_core::id_hex(&account), account_fpr: ::hex::encode(code.account_fpr()), name: hello.hostname, release_key: code.release_key.as_ref().map(::hex::encode) })
         .map_err(|e| e.to_string())?;
     eprintln!("  Approved. This machine is now part of your Volery account.");
+    Ok(())
+}
+
+/// Downloads the latest `voleryd` from the server and installs it, but only if
+/// the release checksums are signed by the release key pinned at join time.
+async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), String> {
+    let state = paths.state().ok_or("not joined yet")?;
+    let key = state.release_key.ok_or("no release key is pinned for this device (its server didn't publish one when it joined), so updates can't be verified. Reinstall from the web app instead.")?;
+    let key = ::hex::decode(key).map_err(|e| e.to_string())?;
+    let os = std::env::consts::OS.replace("macos", "darwin");
+    let arch = std::env::consts::ARCH;
+    let name = format!("voleryd-{os}-{arch}");
+    let base = format!("{}/download", state.server.trim_end_matches('/'));
+    let get = |f: String| {
+        let url = format!("{base}/{f}");
+        async move { volery_net::http::get(&url).await.map_err(|e| e.to_string()) }
+    };
+    let sums = get("SHA256SUMS".into()).await?;
+    let sig = get("SHA256SUMS.sig".into()).await.map_err(|e| format!("release signature missing ({e})"))?;
+    volery_core::release::verify_sums(&key, &sums, &String::from_utf8_lossy(&sig)).map_err(|e| format!("refusing update: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let current = std::fs::read(&exe).map_err(|e| e.to_string())?;
+    if volery_core::release::check_file(&sums, &name, &current).is_ok() {
+        println!("voleryd is up to date (signed release).");
+        return Ok(());
+    }
+    if check_only {
+        println!("A signed update is available. Run: voleryd update");
+        return Ok(());
+    }
+    let bin = get(name.clone()).await?;
+    volery_core::release::check_file(&sums, &name, &bin).map_err(|e| format!("refusing update: {e}"))?;
+    let tmp = exe.with_extension("new");
+    std::fs::write(&tmp, &bin).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
+    println!("Installed the signed update to {}. Restart the service (running agents keep going in sessiond).", exe.display());
     Ok(())
 }

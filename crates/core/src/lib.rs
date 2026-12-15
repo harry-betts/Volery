@@ -12,6 +12,7 @@ pub mod account;
 pub mod grant;
 pub mod join;
 pub mod keys;
+pub mod release;
 pub mod session;
 
 pub use volery_protocol::Id;

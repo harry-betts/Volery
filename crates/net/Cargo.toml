@@ -9,7 +9,9 @@ license.workspace = true
 volery-crypto.workspace = true
 volery-protocol.workspace = true
 volery-core.workspace = true
-tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net"] }
+tokio = { version = "1", features = ["rt", "macros", "sync", "time", "net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false }
+webpki-roots = "1"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 # TLS for wss:// servers. aws-lc-rs provider: offers hybrid post-quantum key
 # exchange (X25519MLKEM768), preferred by default (DESIGN.md §6.2 transport row).

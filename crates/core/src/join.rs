@@ -23,12 +23,30 @@ pub struct JoinCode {
     /// Account fingerprint (digest of the genesis roster) the device must pin.
     #[serde(with = "serde_bytes")]
     pub account_fpr: Vec<u8>,
+    /// Release signing public key the device pins for verifying updates.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "opt_bytes")]
+    pub release_key: Option<Vec<u8>>,
+}
+
+mod opt_bytes {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(b) => serde_bytes::serialize(b, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Ok(Option::<serde_bytes::ByteBuf>::deserialize(d)?.map(|b| b.into_vec()))
+    }
 }
 
 impl JoinCode {
     /// New code with a fresh pairing secret.
     pub fn new(server: &str, token: &str, account_fpr: [u8; 32]) -> Result<Self> {
-        Ok(Self { server: server.trim_end_matches('/').to_owned(), token: token.to_owned(), secret: rng::random_array::<32>()?.to_vec(), account_fpr: account_fpr.to_vec() })
+        Ok(Self { server: server.trim_end_matches('/').to_owned(), token: token.to_owned(), secret: rng::random_array::<32>()?.to_vec(), account_fpr: account_fpr.to_vec(), release_key: None })
     }
 
     /// Text form: `v1.` + base64url(CBOR).
@@ -118,5 +136,16 @@ mod tests {
         // Wrong secret (different code) fails.
         let other = JoinCode::new("https://v.example", "tok123", [9; 32]).unwrap();
         assert!(verify_enrolment(&other, &dev.id, &dev.sig_pk(), &dev.kem_pk_bytes(), &req.mac, &req.info_ct).is_err());
+    }
+
+    #[test]
+    fn release_key_round_trips_and_is_optional() {
+        let mut c = JoinCode::new("https://v.example", "tok", [7; 32]).unwrap();
+        let plain = c.encode();
+        assert_eq!(JoinCode::decode(&plain).unwrap().release_key, None);
+        c.release_key = Some(vec![9; 40]);
+        let with = c.encode();
+        assert!(with.len() > plain.len());
+        assert_eq!(JoinCode::decode(&with).unwrap().release_key, Some(vec![9; 40]));
     }
 }
