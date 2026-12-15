@@ -2,31 +2,52 @@
 // for new chats and a view of a coding session's uncommitted changes.
 
 import clsx from "clsx";
-import { ChevronLeft, Folder, FolderGit2, GitBranch, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { ChevronLeft, Folder, FolderGit2, GitBranch, Home, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { type DirListing, type GitDiff, type GitStatus, core } from "../core";
 import { Button, Modal, Spinner } from "./ui";
 
 export function FolderPicker({ device, start, onPick, onClose }: { device: string; start: string; onPick: (path: string) => void; onClose: () => void }) {
   const [listing, setListing] = useState<DirListing | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  // Only the latest request counts (clicks can be faster than the device).
+  const seq = useRef(0);
+  const shown = useRef(false);
 
   const open = useCallback(
-    (path: string) => {
-      setError(null);
+    (path: string, fallback = false) => {
+      const n = ++seq.current;
+      setLoading(true);
       core
         .rpc(device, "fs.list", { path })
-        .then((r) => setListing(r as DirListing))
-        .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+        .then(
+          (r) => {
+            if (n !== seq.current) return;
+            shown.current = true;
+            setListing(r as DirListing);
+            if (!fallback) setError(null);
+          },
+          (e) => {
+            if (n !== seq.current) return;
+            const msg = e instanceof Error ? e.message : String(e);
+            // Nothing to show yet (e.g. a mistyped folder): start from the home folder instead.
+            if (path && !fallback) {
+              setError(`Couldn't open ${path}: ${msg}`);
+              if (!shown.current) open("", true);
+            } else setError(msg);
+          },
+        )
+        .finally(() => n === seq.current && setLoading(false));
     },
     [device],
   );
-  useEffect(() => open(start), [open, start]);
+  useEffect(() => open(start.trim()), [open, start]);
 
   return (
     <Modal title="Choose a folder" onClose={onClose}>
       {error && <p className="mb-3 text-[13.5px] text-danger">{error}</p>}
-      {!listing && !error && (
+      {!listing && loading && (
         <div className="flex justify-center py-8">
           <Spinner />
         </div>
@@ -34,10 +55,14 @@ export function FolderPicker({ device, start, onPick, onClose }: { device: strin
       {listing && (
         <>
           <div className="mb-2 flex items-center gap-2">
-            <Button size="sm" variant="ghost" disabled={!listing.parent} onClick={() => listing.parent && open(listing.parent)} title="Up one folder">
+            <Button size="sm" variant="ghost" disabled={!listing.parent} onClick={() => listing.parent && open(listing.parent)} title="Up one folder" aria-label="Up one folder">
               <ChevronLeft className="size-4" />
             </Button>
+            <Button size="sm" variant="ghost" onClick={() => open("")} title="Home folder" aria-label="Home folder">
+              <Home className="size-4" />
+            </Button>
             <code className="min-w-0 flex-1 truncate text-[13px] text-fg-soft">{listing.path}</code>
+            {loading && <Spinner className="size-3.5" />}
             {listing.git && (
               <span className="flex items-center gap-1 text-[12.5px] text-muted">
                 <FolderGit2 className="size-3.5" /> git
@@ -61,16 +86,21 @@ export function FolderPicker({ device, start, onPick, onClose }: { device: strin
               ))}
           </div>
           {listing.truncated && <p className="mt-2 text-[12.5px] text-muted">Showing the first 500 entries.</p>}
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button variant="primary" onClick={() => onPick(listing.path)}>
-              Use this folder
-            </Button>
-          </div>
         </>
       )}
+      <div className="mt-4 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        {!listing && !loading && (
+          <Button onClick={() => open("")}>
+            <Home className="size-4" /> Home folder
+          </Button>
+        )}
+        <Button variant="primary" disabled={!listing || loading} onClick={() => listing && onPick(listing.path)}>
+          Use this folder
+        </Button>
+      </div>
     </Modal>
   );
 }
