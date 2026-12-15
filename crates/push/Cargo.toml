@@ -1,0 +1,12 @@
+[package]
+name = "volery-push"
+description = "Web Push for Volery: RFC 8291 message encryption (devices) and RFC 8292 VAPID signing (server)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+base64.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

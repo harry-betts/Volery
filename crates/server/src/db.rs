@@ -118,6 +118,12 @@ impl Db {
                  kem_pk BLOB NOT NULL, mac BLOB NOT NULL, account BLOB, wrapped BLOB,
                  created INTEGER NOT NULL);",
         )?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS push_endpoints (
+                 account BLOB NOT NULL, client BLOB NOT NULL, url TEXT NOT NULL, created INTEGER NOT NULL,
+                 PRIMARY KEY (account, url));
+             CREATE TABLE IF NOT EXISTS server_secrets (name TEXT PRIMARY KEY, value BLOB NOT NULL);",
+        )?;
         // Added after v2's first release: ignore "duplicate column" on existing databases.
         let _ = conn.execute("ALTER TABLE accounts ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 0", []);
         Ok(Self { conn: Mutex::new(conn) })
@@ -322,6 +328,38 @@ impl Db {
         let envs: i64 = c.query_row("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM envs WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
         let slots: i64 = c.query_row("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM slots WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
         Ok((envs + slots) as u64)
+    }
+
+    /// A server secret, created with `make` the first time.
+    pub fn secret(&self, name: &str, make: impl FnOnce() -> Vec<u8>) -> DbResult<Vec<u8>> {
+        let c = self.c();
+        if let Some(v) = c.query_row("SELECT value FROM server_secrets WHERE name = ?1", params![name], |r| r.get(0)).optional()? {
+            return Ok(v);
+        }
+        let v = make();
+        c.execute("INSERT INTO server_secrets (name, value) VALUES (?1, ?2)", params![name, v])?;
+        Ok(v)
+    }
+
+    pub fn add_push_endpoint(&self, account: &Id, client: &Id, url: &str) -> DbResult<usize> {
+        let c = self.c();
+        c.execute(
+            "INSERT INTO push_endpoints (account, client, url, created) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account, url) DO UPDATE SET client = excluded.client",
+            params![account.to_vec(), client.to_vec(), url, now_ms()],
+        )?;
+        c.query_row("SELECT COUNT(*) FROM push_endpoints WHERE account = ?1", params![account.to_vec()], |r| r.get::<_, i64>(0)).map(|n| n as usize)
+    }
+
+    pub fn remove_push_endpoint(&self, account: &Id, url: &str) -> DbResult<()> {
+        self.c().execute("DELETE FROM push_endpoints WHERE account = ?1 AND url = ?2", params![account.to_vec(), url])?;
+        Ok(())
+    }
+
+    /// The browser that registered `url` for `account`, if any.
+    pub fn push_endpoint_client(&self, account: &Id, url: &str) -> DbResult<Option<Id>> {
+        let v: Option<Vec<u8>> = self.c().query_row("SELECT client FROM push_endpoints WHERE account = ?1 AND url = ?2", params![account.to_vec(), url], |r| r.get(0)).optional()?;
+        Ok(v.and_then(|b| b.try_into().ok()))
     }
 
     pub fn retention_days(&self, account: &Id) -> DbResult<u32> {

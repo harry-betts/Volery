@@ -50,12 +50,16 @@ pub struct Config {
     pub quota_bytes: u64,
     /// Release signing public key (hex), advertised so join codes can pin it.
     pub release_key: Option<String>,
+    /// VAPID `sub` claim: how push services can reach the operator.
+    pub push_contact: String,
+    /// Tests only: allow `http://` push endpoints (real ones are always https).
+    pub allow_insecure_push: bool,
 }
 
 impl Config {
     /// Unlimited storage: the self-hosting default.
     pub fn new(name: impl Into<String>, signup: Signup) -> Self {
-        Self { name: name.into(), signup, quota_bytes: 0, release_key: None }
+        Self { name: name.into(), signup, quota_bytes: 0, release_key: None, push_contact: "mailto:push@volery.invalid".into(), allow_insecure_push: false }
     }
 }
 
@@ -95,6 +99,10 @@ pub struct AppState {
     online: Mutex<OnlineIndex>,
     /// Stored bytes per account (loaded lazily from the database).
     usage: Mutex<HashMap<Id, u64>>,
+    /// Signs Web Push requests (RFC 8292); `None` if the key couldn't be loaded.
+    pub vapid: Option<volery_push::Vapid>,
+    /// Pushes per device in the current minute.
+    push_rate: Mutex<HashMap<Id, (u64, u32)>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -106,7 +114,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 impl AppState {
     pub fn new(db: Db, config: Config) -> anyhow_like::Result<Shared> {
         let server_id = db.server_id()?;
-        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default() });
+        let vapid = db
+            .secret("vapid", || volery_push::Vapid::generate().unwrap_or_default())
+            .ok()
+            .and_then(|k| volery_push::Vapid::from_pkcs8(&k).map_err(|e| tracing::error!("VAPID key unusable, push disabled: {e}")).ok());
+        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default(), vapid, push_rate: Mutex::default() });
         // Re-verify every stored chain at startup: a tampered database is refused, not trusted.
         for account in s.db.accounts()? {
             let chain = s.db.rosters(&account)?;
@@ -148,6 +160,18 @@ impl AppState {
         }
         u.insert(*account, used + bytes);
         true
+    }
+
+    /// Allows a device another push this minute (30 per minute).
+    pub fn push_allowed(&self, device: &Id) -> bool {
+        let minute = crate::db::now_ms() as u64 / 60_000;
+        let mut m = lock(&self.push_rate);
+        let e = m.entry(*device).or_insert((minute, 0));
+        if e.0 != minute {
+            *e = (minute, 0);
+        }
+        e.1 += 1;
+        e.1 <= 30
     }
 
     /// Deletes sessions past their account's retention. Returns how many.

@@ -12,6 +12,9 @@ path = "src/main.rs"
 [dependencies]
 volery-crypto.workspace = true
 volery-protocol.workspace = true
+volery-push.workspace = true
+# HTTPS client for relaying Web Push.
+volery-net.workspace = true
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio", "query"] }
 tower-http = { version = "0.7", features = ["fs"] }

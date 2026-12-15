@@ -2522,6 +2522,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "volery-push"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "volery-server"
 version = "0.1.0"
 dependencies = [
@@ -2539,6 +2549,7 @@ dependencies = [
  "volery-crypto",
  "volery-net",
  "volery-protocol",
+ "volery-push",
 ]
 
 [[package]]
@@ -2547,6 +2558,7 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol-schema",
  "axum",
+ "base64 0.22.1",
  "hex",
  "serde",
  "serde_json",
@@ -2557,6 +2569,7 @@ dependencies = [
  "volery-crypto",
  "volery-net",
  "volery-protocol",
+ "volery-push",
  "volery-server",
  "zeroize",
 ]

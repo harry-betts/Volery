@@ -153,6 +153,29 @@ pub enum Request {
     GetSlots,
     /// Account settings (clients only).
     GetSettings,
+    /// Allow devices to send Web Push to this endpoint (clients only).
+    RegisterPush {
+        /// The browser's push service URL (`https://…`).
+        endpoint: String,
+    },
+    /// Stop pushes to this endpoint (clients only).
+    UnregisterPush {
+        /// Push service URL.
+        endpoint: String,
+    },
+    /// Relay an end-to-end encrypted notification (devices only). The server
+    /// signs it with its VAPID key; the body is RFC 8291 ciphertext.
+    SendPush {
+        /// A push endpoint registered by one of the account's browsers.
+        endpoint: String,
+        /// `aes128gcm` body.
+        #[serde(with = "serde_bytes")]
+        body: Vec<u8>,
+        /// `high` for approvals, `normal` otherwise.
+        urgency: String,
+        /// Replaces an earlier undelivered push with the same topic.
+        topic: Option<String>,
+    },
     /// Delete sessions with no activity for this many days; 0 keeps everything (admin clients only).
     SetRetention {
         /// Days.
@@ -237,6 +260,9 @@ pub enum Response {
         /// with, if the operator configured one. Join codes pin it.
         #[serde(default)]
         release_key: Option<String>,
+        /// VAPID public key (base64url) for `PushManager.subscribe`, if push is available.
+        #[serde(default)]
+        push_key: Option<String>,
     },
     /// Account settings.
     Settings {

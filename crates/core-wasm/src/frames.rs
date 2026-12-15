@@ -41,7 +41,7 @@ struct JsRecord {
 #[serde(tag = "t", rename_all = "snake_case", rename_all_fields = "camelCase")]
 enum JsResponse {
     Ok,
-    Info { name: String, version: String, signup: String, has_accounts: bool, release_key: Option<String> },
+    Info { name: String, version: String, signup: String, has_accounts: bool, release_key: Option<String>, push_key: Option<String> },
     Settings { retention_days: u32 },
     Backup { account: String, #[serde(with = "serde_bytes")] backup: Vec<u8> },
     Challenge { #[serde(with = "serde_bytes")] nonce: Vec<u8>, #[serde(with = "serde_bytes")] server_id: Vec<u8> },
@@ -103,7 +103,7 @@ pub fn decode_server_frame(data: &[u8]) -> Result<JsValue, JsError> {
             error: None,
             ok: Some(match r {
                 Response::Ok => JsResponse::Ok,
-                Response::Info { name, version, signup, has_accounts, release_key } => JsResponse::Info { name, version, signup, has_accounts, release_key },
+                Response::Info { name, version, signup, has_accounts, release_key, push_key } => JsResponse::Info { name, version, signup, has_accounts, release_key, push_key },
                 Response::Settings { retention_days } => JsResponse::Settings { retention_days },
                 Response::Backup { account, backup } => JsResponse::Backup { account: h(&account), backup },
                 Response::Challenge { nonce, server_id } => JsResponse::Challenge { nonce, server_id: server_id.to_vec() },

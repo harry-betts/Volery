@@ -16,6 +16,16 @@ let link: LinkRequest | null = null;
 let serverUrl = "";
 /** Release signing key the server advertises; join codes pin it for devices. */
 let releaseKey: string | null = null;
+let pushKey: string | null = null;
+type PushSub = { endpoint: string; p256dh: string; auth: string };
+
+/** Registers this browser's push endpoint and (re)sends its subscription to
+ * every current device; done on connect, so devices added later get it too. */
+async function publishPush(sub: PushSub | null, previous?: string) {
+  if (sub) await request((id) => Client.frameRegisterPush(id, sub.endpoint, true));
+  if (previous && previous !== sub?.endpoint) await request((id) => Client.frameRegisterPush(id, previous, false)).catch(() => {});
+  await send(client!.sealPushSlot(sub?.endpoint ?? "", sub?.p256dh ?? "", sub?.auth ?? ""));
+}
 
 // ---------------------------------------------------------------- storage --
 // Secrets live in IndexedDB, sealed with a non-extractable AES-GCM key that is
@@ -340,6 +350,7 @@ async function connect() {
     backoff = 1000;
     const info = await request((id) => Client.frameSimple(id, "info"));
     releaseKey = (info.releaseKey as string | null) ?? null;
+    pushKey = (info.pushKey as string | null) ?? null;
     await refreshRoster();
     const p = await request((id) => Client.frameSimple(id, "presence"));
     emit({ type: "presence-all", online: p.online as string[] });
@@ -355,6 +366,8 @@ async function connect() {
     }
     await request((id) => Client.frameSync(id, lastCursor));
     emit({ type: "connection", state: "online" });
+    const sub = await kvGet<PushSub>("push");
+    if (sub) void publishPush(sub).catch(() => {});
   } catch (e) {
     emit({ type: "connection", state: "offline", error: e instanceof Error ? e.message : String(e) });
     ws?.close();
@@ -488,6 +501,9 @@ const methods: RpcMethods = {
       throw e;
     }
     emit({ type: "roster", roster: client!.commitRoster() });
+    // The new device should know where to send notifications.
+    const sub = await kvGet<PushSub>("push");
+    if (sub) void publishPush(sub).catch(() => {});
     return { ok: true };
   },
 
@@ -520,6 +536,18 @@ const methods: RpcMethods = {
 
   async loadHistory(session, before) {
     await loadHistory(session, before);
+    return { ok: true };
+  },
+
+  async pushKey() {
+    return pushKey;
+  },
+
+  async pushSubscribed(sub) {
+    const prev = await kvGet<PushSub>("push");
+    await publishPush(sub, prev?.endpoint);
+    if (sub) await kvSet("push", sub);
+    else await kvDel("push");
     return { ok: true };
   },
 

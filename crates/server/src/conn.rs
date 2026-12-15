@@ -181,7 +181,26 @@ impl Conn {
                 signup: self.st.config.signup.label().into(),
                 has_accounts: self.st.db.has_accounts().map_err(internal)?,
                 release_key: self.st.config.release_key.clone(),
+                push_key: self.st.vapid.as_ref().map(|v| v.public_key()),
             }),
+            Request::RegisterPush { endpoint: url } => {
+                let (account, client) = self.client()?;
+                let secure = url.starts_with("https://") || (self.st.config.allow_insecure_push && url.starts_with("http://"));
+                if !secure || volery_push::origin(&url).is_none() || url.len() > 2048 {
+                    return Err(err("invalid", "push endpoints must be https:// URLs"));
+                }
+                if self.st.db.add_push_endpoint(&account, &client, &url).map_err(internal)? > 50 {
+                    self.st.db.remove_push_endpoint(&account, &url).map_err(internal)?;
+                    return Err(err("too_many", "too many push subscriptions on this account"));
+                }
+                Ok(Response::Ok)
+            }
+            Request::UnregisterPush { endpoint: url } => {
+                let (account, _) = self.client()?;
+                self.st.db.remove_push_endpoint(&account, &url).map_err(internal)?;
+                Ok(Response::Ok)
+            }
+            Request::SendPush { endpoint: url, body, urgency, topic } => self.send_push(url, body, urgency, topic),
             Request::GetSettings => {
                 let (account, _) = self.client()?;
                 Ok(Response::Settings { retention_days: self.st.db.retention_days(&account).map_err(internal)? })
@@ -374,7 +393,10 @@ impl Conn {
         // Devices get their queued envelopes immediately; clients ask with Sync.
         if role == Role::Device {
             // Latest policy addressed to this device, then queued envelopes.
-            for bytes in self.st.db.slot_from_any(&account, &format!("policy:{}", hex::encode(endpoint))).map_err(internal)? {
+            // Browsers' push subscriptions (slot `push`, wrapped to devices) come too.
+            let mut slots = self.st.db.slot_from_any(&account, &format!("policy:{}", hex::encode(endpoint))).map_err(internal)?;
+            slots.extend(self.st.db.slot_from_any(&account, "push").map_err(internal)?);
+            for bytes in slots {
                 if let Ok(env) = Envelope::from_cbor(&bytes)
                     && env.header.to.endpoints.contains(&endpoint)
                 {
@@ -479,6 +501,47 @@ impl Conn {
             }
         }
         Ok(Response::Sent { cursor: index.unwrap_or(cursor) })
+    }
+
+    /// Relays a device's encrypted notification to a browser's push service.
+    fn send_push(&mut self, url: String, body: Vec<u8>, urgency: String, topic: Option<String>) -> Reply {
+        let (account, device, role) = self.authed()?;
+        if role != Role::Device {
+            return Err(err("forbidden", "only devices send notifications"));
+        }
+        let vapid_ok = self.st.vapid.is_some();
+        // Only to endpoints a current browser of this account registered: no open relay.
+        let client = self.st.db.push_endpoint_client(&account, &url).map_err(internal)?.ok_or_else(|| err("not_found", "unknown push endpoint"))?;
+        let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "no roster"))?;
+        if r.entry(&client).is_none() || !vapid_ok {
+            return Err(err("not_found", "push endpoint no longer valid"));
+        }
+        if body.len() > 4096 || !self.st.push_allowed(&device) {
+            return Err(err("rate_limited", "too many or too large notifications"));
+        }
+        let urgency = if ["very-low", "low", "normal", "high"].contains(&urgency.as_str()) { urgency } else { "normal".into() };
+        let topic = topic.filter(|t| t.len() <= 32 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+        let st = self.st.clone();
+        tokio::spawn(async move {
+            let Some(v) = st.vapid.as_ref() else { return };
+            let exp = crate::db::now() as u64 + 12 * 3600;
+            let Ok(auth) = v.authorization(&url, &st.config.push_contact, exp) else { return };
+            let mut headers = vec![("Authorization", auth.as_str()), ("TTL", "86400"), ("Content-Encoding", "aes128gcm"), ("Content-Type", "application/octet-stream"), ("Urgency", urgency.as_str())];
+            if let Some(t) = &topic {
+                headers.push(("Topic", t.as_str()));
+            }
+            let req = volery_net::http::Req { method: "POST", url: &url, headers: &headers, body: &body };
+            match volery_net::http::request(&req, std::time::Duration::from_secs(30)).await {
+                Ok(r) if r.status == 404 || r.status == 410 => {
+                    // The browser unsubscribed or the subscription expired.
+                    let _ = st.db.remove_push_endpoint(&account, &url);
+                }
+                Ok(r) if r.status >= 300 => tracing::warn!(status = r.status, "push service refused a notification"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("push delivery failed: {e}"),
+            }
+        });
+        Ok(Response::Ok)
     }
 
     fn sync(&mut self, mut after: u64) -> Reply {

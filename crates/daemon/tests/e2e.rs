@@ -40,7 +40,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 async fn start_server() -> String {
-    let st = AppState::new(volery_server::db::Db::open(&tmp("db").join("v.db")).unwrap(), Config::new("e2e", Signup::First)).unwrap();
+    let st = AppState::new(volery_server::db::Db::open(&tmp("db").join("v.db")).unwrap(), Config { allow_insecure_push: true, ..Config::new("e2e", Signup::First) }).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, volery_server::api(st)).await.unwrap() });
@@ -252,12 +252,44 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         _ => unreachable!(),
     }
 
+    // ---- this browser asks for notifications (end-to-end encrypted Web Push) ----
+    let (push_url, pushes) = fake_push_service().await;
+    let (ua_private, p256dh, auth) = volery_push::test_subscription_keys().unwrap();
+    b.conn.request(Request::RegisterPush { endpoint: push_url.clone() }).await.unwrap();
+    let sub = session::seal_slot(
+        b.acct.keyring.account,
+        &b.acct.identity,
+        Recipients { endpoints: vec![nas], clients: false },
+        "push",
+        &session::endpoint_targets(&b.roster, &[nas]).unwrap(),
+        &Payload::PushSubscription { endpoint: push_url.clone(), p256dh, auth: auth.clone() },
+    )
+    .unwrap();
+    b.conn.request(Request::Send { env: sub }).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
     // ---- chat + permission prompt + approval ----------------------------
     let sid = b.open(nas, "mock", "please run the cleanup", None).await;
     let (_, _, req) = b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionRequest { .. })).await;
     let Payload::PermissionRequest { request_id, summary, orchestrated, .. } = req else { unreachable!() };
     assert!(summary.contains("docker image prune"), "{summary}");
     assert!(!orchestrated);
+    // The approval also arrived as a notification only this browser can read.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let (headers, body) = loop {
+        if let Some(p) = pushes.lock().unwrap().first().cloned() {
+            break p;
+        }
+        assert!(Instant::now() < deadline, "no push notification");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(headers.contains("authorization=vapid t=") && headers.contains("content-encoding=aes128gcm") && headers.contains("urgency=high"), "{headers}");
+    use base64::Engine;
+    let auth_raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&auth).unwrap();
+    let note: Value = serde_json::from_slice(&volery_push::decrypt(&ua_private, &auth_raw, &body).unwrap()).unwrap();
+    assert!(note["title"].as_str().unwrap().contains("needs your approval") && note["body"].as_str().unwrap().contains("docker image prune"), "{note}");
+    assert!(!String::from_utf8_lossy(&body).contains("docker"), "the push service only sees ciphertext");
+
     b.say(sid, Payload::PermissionResponse { request_id: request_id.clone(), decision: Decision::Allow, scope: Scope::Once }).await;
     b.until(20, |(s, _, p)| *s == Some(sid) && matches!(p, Payload::PermissionResolved { request_id: r, decision: Decision::Allow, .. } if *r == request_id)).await;
     b.until(20, is_turn_end(sid)).await;
@@ -439,6 +471,28 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
     let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(bsid) && matches!(p, Payload::Error { .. })).await;
     assert!(matches!(e, Payload::Error { message } if message.contains("grant")));
+}
+
+/// A stand-in push service: records each notification's headers and body.
+async fn fake_push_service() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>) {
+    use axum::{body::Bytes, http::HeaderMap, routing::post};
+    let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = got.clone();
+    let app = axum::Router::new().route(
+        "/push/sub1",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let log = log.clone();
+            async move {
+                let h = ["authorization", "content-encoding", "ttl", "urgency"].iter().map(|k| format!("{k}={}", headers.get(*k).and_then(|v| v.to_str().ok()).unwrap_or(""))).collect::<Vec<_>>().join(" ");
+                log.lock().unwrap().push((h, body.to_vec()));
+                axum::http::StatusCode::CREATED
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/push/sub1"), got)
 }
 
 /// A stand-in for the Anthropic Messages API that scripts an orchestration:

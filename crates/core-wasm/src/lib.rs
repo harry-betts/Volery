@@ -256,6 +256,24 @@ impl Client {
         Ok(frame(rid, Request::GetRecords { session: id(session)?, before: before.map(|b| b as u64), limit }))
     }
 
+    #[wasm_bindgen(js_name = frameRegisterPush)]
+    pub fn frame_register_push(rid: u32, endpoint: &str, register: bool) -> Vec<u8> {
+        let endpoint = endpoint.to_owned();
+        frame(rid, if register { Request::RegisterPush { endpoint } } else { Request::UnregisterPush { endpoint } })
+    }
+
+    /// This browser's push subscription for all its devices (slot `push`, wrapped
+    /// to each device's own key). An empty endpoint withdraws it.
+    #[wasm_bindgen(js_name = sealPushSlot)]
+    pub fn seal_push_slot(&self, endpoint: &str, p256dh: &str, auth: &str) -> Result<Vec<u8>, JsError> {
+        let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
+        let devices: Vec<Id> = roster.live(Role::Device).map(|e| e.id).collect();
+        let p = Payload::PushSubscription { endpoint: endpoint.into(), p256dh: p256dh.into(), auth: auth.into() };
+        let to = Recipients { endpoints: devices.clone(), clients: false };
+        let env = session::seal_slot(self.keyring.account, &self.me, to, "push", &session::endpoint_targets(roster, &devices).map_err(js)?, &p).map_err(js)?;
+        Ok(env.to_cbor())
+    }
+
     #[wasm_bindgen(js_name = frameSetRetention)]
     pub fn frame_set_retention(rid: u32, days: u32) -> Vec<u8> {
         frame(rid, Request::SetRetention { days })
@@ -586,6 +604,8 @@ impl Client {
             Kind::Open | Kind::Record | Kind::Rekey => "session",
         };
         let (payload, is_open) = match h.session {
+            // Browsers' push subscriptions are for devices only.
+            None if h.slot.as_deref() == Some("push") => return Ok(JsValue::NULL),
             None if h.slot.as_deref() == Some("keyring") => {
                 // New account keys after another browser was removed: wrapped to us.
                 if !roster.is_admin(&h.from) {

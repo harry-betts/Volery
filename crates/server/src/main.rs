@@ -11,6 +11,7 @@
 //! | `VOLERY_SIGNUP` | `first` | `first` (only the first account), `open`, or `token:<secret>` |
 //! | `VOLERY_NAME` | `Volery` | Name shown to clients |
 //! | `VOLERY_QUOTA_MB` | `0` | Stored megabytes allowed per account (0 = unlimited) |
+//! | `VOLERY_PUSH_CONTACT` | `mailto:push@volery.invalid` | VAPID contact for push services (`mailto:` or `https:`) |
 //! | `VOLERY_RELEASE_PUBKEY` | — | Release signing public key (hex, from `volery-release keygen`); devices pin it |
 //! | `RUST_LOG` | `info` | Log filter |
 
@@ -58,7 +59,7 @@ async fn main() -> state::anyhow_like::Result<()> {
     let listen: SocketAddr = std::env::var("VOLERY_LISTEN").unwrap_or_else(|_| "127.0.0.1:7878".into()).parse()?;
     let db_path = PathBuf::from(std::env::var("VOLERY_DB").unwrap_or_else(|_| "volery.db".into()));
     let quota_mb: u64 = std::env::var("VOLERY_QUOTA_MB").ok().map(|v| v.parse().expect("VOLERY_QUOTA_MB must be a number")).unwrap_or(0);
-    let config = Config { name: std::env::var("VOLERY_NAME").unwrap_or_else(|_| "Volery".into()), signup: signup_from_env(), quota_bytes: quota_mb * 1024 * 1024, release_key: std::env::var("VOLERY_RELEASE_PUBKEY").ok().filter(|k| !k.is_empty()) };
+    let config = Config { name: std::env::var("VOLERY_NAME").unwrap_or_else(|_| "Volery".into()), signup: signup_from_env(), quota_bytes: quota_mb * 1024 * 1024, release_key: std::env::var("VOLERY_RELEASE_PUBKEY").ok().filter(|k| !k.is_empty()), push_contact: std::env::var("VOLERY_PUSH_CONTACT").unwrap_or_else(|_| "mailto:push@volery.invalid".into()), allow_insecure_push: false };
     tracing::info!(signup = config.signup.label(), db = %db_path.display(), "starting");
 
     let st = AppState::new(db::Db::open(&db_path)?, config)?;

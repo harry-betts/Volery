@@ -1,4 +1,4 @@
-import { CheckCircle2, History, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { Bell, CheckCircle2, History, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
 import { type SelfTestResult, core } from "../core";
@@ -19,6 +19,83 @@ const RETENTION = [
   { days: 90, label: "90 days" },
   { days: 365, label: "1 year" },
 ];
+
+function b64ToBytes(s: string): Uint8Array {
+  const b = atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "="));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+
+function NotificationsCard() {
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [serverKey, setServerKey] = useState<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    core.pushKey().then(setServerKey, () => setServerKey(null));
+    if (!supported) return;
+    void navigator.serviceWorker.getRegistration("/sw.js").then(async (r) => setOn(!!(r && (await r.pushManager.getSubscription()))));
+  }, [supported]);
+
+  const enable = async () => {
+    setBusy(true);
+    try {
+      if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked for this site in your browser settings.");
+      const reg = await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(serverKey!) as BufferSource });
+      const j = sub.toJSON();
+      await core.pushSubscribed({ endpoint: sub.endpoint, p256dh: j.keys!.p256dh, auth: j.keys!.auth });
+      setOn(true);
+      toast("Notifications on. Your devices encrypt them for this browser only.");
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disable = async () => {
+    setBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+      await (await reg?.pushManager.getSubscription())?.unsubscribe();
+      await core.pushSubscribed(null);
+      setOn(false);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Notifications" icon={Bell}>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">
+        Get notified when an agent needs your approval or finishes, even with Volery closed. Your devices encrypt each notification for this browser; the server and the push service can't read it.
+      </p>
+      {!supported ? (
+        <p className="text-[14px] text-muted">This browser doesn't support web notifications.</p>
+      ) : serverKey === null ? (
+        <p className="text-[14px] text-muted">This server doesn't offer notifications.</p>
+      ) : on === null || serverKey === undefined ? (
+        <Spinner />
+      ) : on ? (
+        <div className="flex items-center gap-3">
+          <CheckCircle2 className="size-[18px] text-ok" />
+          <span className="flex-1 text-[14.5px]">On for this browser.</span>
+          <Button disabled={busy} onClick={() => void disable()}>
+            Turn off
+          </Button>
+        </div>
+      ) : (
+        <Button variant="primary" disabled={busy} onClick={() => void enable()}>
+          <Bell className="size-4" /> Turn on notifications
+        </Button>
+      )}
+    </Card>
+  );
+}
 
 function HistoryCard({ admin }: { admin: boolean }) {
   const [days, setDays] = useState<number | null>(null);
@@ -171,6 +248,8 @@ export function Settings() {
           ))}
         </div>
       </Card>
+
+      <NotificationsCard />
 
       <HistoryCard admin={admin} />
 

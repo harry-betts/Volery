@@ -37,6 +37,7 @@ volery-crypto = { path = "crates/crypto" }
 volery-protocol = { path = "crates/protocol" }
 volery-core = { path = "crates/core" }
 volery-net = { path = "crates/net" }
+volery-push = { path = "crates/push" }
 base64 = "0.22"
 
 # Keep debug builds small (disk space): line tables for our code, none for deps.

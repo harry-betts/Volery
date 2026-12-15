@@ -145,6 +145,10 @@ export interface RpcMethods {
   sendInSession(session: string, payload: Payload): Promise<{ ok: true }>;
   deleteSession(session: string): Promise<{ ok: true }>;
   getSettings(): Promise<{ retentionDays: number }>;
+  /** The server's VAPID key, or null if it doesn't offer push. */
+  pushKey(): Promise<string | null>;
+  /** Hand this browser's push subscription to its devices (null: stop). */
+  pushSubscribed(sub: { endpoint: string; p256dh: string; auth: string } | null): Promise<{ ok: true }>;
   setRetention(days: number): Promise<{ ok: true }>;
   sendPolicy(device: string, policy: DevicePolicy): Promise<{ ok: true }>;
   /** Encrypted request to a device: `fs.list`, `git.status`, `git.diff`, `agents.list`. */

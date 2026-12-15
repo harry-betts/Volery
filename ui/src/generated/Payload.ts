@@ -61,7 +61,19 @@ config_options: JsonValue | null,
 /**
  * ACP `AvailableCommand`s (`{ name, description, input? }`).
  */
-commands: JsonValue | null, } | { "type": "set_mode", 
+commands: JsonValue | null, } | { "type": "push_subscription", 
+/**
+ * Push service URL.
+ */
+endpoint: string, 
+/**
+ * `keys.p256dh` (base64url).
+ */
+p256dh: string, 
+/**
+ * `keys.auth` (base64url).
+ */
+auth: string, } | { "type": "set_mode", 
 /**
  * Mode id from `SessionControls.modes`.
  */

@@ -46,6 +46,16 @@ pub enum Payload {
         /// ACP `AvailableCommand`s (`{ name, description, input? }`).
         commands: Option<serde_json::Value>,
     },
+    /// Browser → devices (slot `push`): where to send this browser's
+    /// notifications (`PushSubscription`); an empty endpoint means none.
+    PushSubscription {
+        /// Push service URL.
+        endpoint: String,
+        /// `keys.p256dh` (base64url).
+        p256dh: String,
+        /// `keys.auth` (base64url).
+        auth: String,
+    },
     /// Browser → device: switch the agent's mode (ACP `session/set_mode`).
     SetMode {
         /// Mode id from `SessionControls.modes`.

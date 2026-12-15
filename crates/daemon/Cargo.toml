@@ -19,6 +19,7 @@ volery-crypto.workspace = true
 volery-protocol.workspace = true
 volery-core.workspace = true
 volery-net.workspace = true
+volery-push.workspace = true
 agent-client-protocol-schema = { version = "=1.25.0", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "io-std", "fs", "signal", "net"] }
 serde.workspace = true
@@ -29,5 +30,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
 
 [dev-dependencies]
+base64.workspace = true
 volery-server = { path = "../server" }
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }

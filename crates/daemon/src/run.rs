@@ -101,6 +101,8 @@ pub(crate) struct Daemon {
     /// Sessions we knew when we last said Hello to sessiond: only these can be
     /// "lost" (one opened since is simply newer than sessiond's answer).
     known_at_hello: HashSet<Id>,
+    /// Browsers' Web Push subscriptions (from their `push` slots), by browser.
+    push_subs: HashMap<Id, volery_push::Subscription>,
 }
 
 fn allow_key(kind: &str, summary: &str) -> String {
@@ -166,7 +168,9 @@ impl Daemon {
             sessiond: None,
             unacked: None,
             known_at_hello: HashSet::new(),
+            push_subs: HashMap::new(),
         };
+        d.load_push_subs();
         d.restore_sessions();
         Ok((d, ev_rx))
     }
@@ -181,6 +185,50 @@ impl Daemon {
 
     pub(crate) fn client_targets(&self) -> Vec<WrapTarget> {
         session::targets(&self.roster, &[]).unwrap_or_default()
+    }
+
+    // ---- push notifications --------------------------------------------------------
+
+    fn load_push_subs(&mut self) {
+        let Ok(b) = std::fs::read(self.paths.dir.join("push.json")) else { return };
+        let Ok(m) = serde_json::from_slice::<HashMap<String, (String, String, String)>>(&b) else { return };
+        for (client, (endpoint, p256dh, auth)) in m {
+            if let Ok(id) = volery_core::id_from_hex(&client) {
+                self.push_subs.insert(id, volery_push::Subscription { endpoint, p256dh, auth });
+            }
+        }
+    }
+
+    fn save_push_subs(&self) {
+        let m: HashMap<String, (String, String, String)> = self.push_subs.iter().map(|(id, s)| (hex(id), (s.endpoint.clone(), s.p256dh.clone(), s.auth.clone()))).collect();
+        let _ = self.paths.write_secret("push.json", &serde_json::to_vec(&m).unwrap_or_default());
+    }
+
+    /// End-to-end encrypted notification to every browser that asked for them.
+    /// The browser hides it while Volery is open and visible.
+    pub(crate) async fn notify(&mut self, title: &str, body: &str, url: &str, tag: &str, urgent: bool) {
+        let Some(conn) = self.conn.clone() else { return };
+        let msg = serde_json::json!({ "title": title, "body": body.chars().take(300).collect::<String>(), "url": url, "tag": tag }).to_string();
+        let live: Vec<(Id, volery_push::Subscription)> = self.push_subs.iter().filter(|(id, _)| self.roster.entry(id).is_some()).map(|(id, s)| (*id, s.clone())).collect();
+        for (_, sub) in live {
+            match volery_push::encrypt(&sub, msg.as_bytes()) {
+                Ok(body) => {
+                    let req = Request::SendPush { endpoint: sub.endpoint.clone(), body, urgency: if urgent { "high".into() } else { "normal".into() }, topic: Some(tag.chars().filter(|c| c.is_ascii_alphanumeric()).take(32).collect()) };
+                    if let Err(e) = conn.request(req).await {
+                        tracing::debug!("push not sent: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("push encryption failed: {e}"),
+            }
+        }
+    }
+
+    fn device_name(&self) -> String {
+        self.state.name.clone()
+    }
+
+    fn session_url(&self, sid: &Id) -> String {
+        format!("/device/{}/s/{}", hex(&self.me.id), hex(sid))
     }
 
     // ---- persistence ------------------------------------------------------------
@@ -542,6 +590,21 @@ impl Daemon {
                 }
             }
             (Kind::Rpc, None) if sender.role == Role::Client => self.on_rpc(env).await,
+            (Kind::Slot, None) if h.slot.as_deref() == Some("push") && sender.role == Role::Client && h.to.endpoints.contains(&self.me.id) => {
+                let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
+                match session::open_direct(&env, &unwrap, &self.roster) {
+                    Ok((from, Payload::PushSubscription { endpoint, p256dh, auth })) => {
+                        if endpoint.is_empty() {
+                            self.push_subs.remove(&from);
+                        } else {
+                            self.push_subs.insert(from, volery_push::Subscription { endpoint, p256dh, auth });
+                        }
+                        self.save_push_subs();
+                    }
+                    Ok(_) => {}
+                    Err(e) => tracing::debug!("push subscription not for us: {e}"),
+                }
+            }
             _ => {}
         }
     }
@@ -750,6 +813,11 @@ impl Daemon {
             }
             SessEvent::Permission { ask_id, tool_call } => self.on_permission(sid, ask_id, tool_call).await,
             SessEvent::TurnEnd { stop } => {
+                // A person's chat finished a turn: let them know (not for orchestrated children).
+                if stop == "end_turn" && self.sessions.get(&sid).is_some_and(|l| l.orchestrator.is_none()) {
+                    let (title, url) = (format!("{}: reply ready", self.device_name()), self.session_url(&sid));
+                    self.notify(&title, "The agent finished and is waiting for you.", &url, &format!("r{}", &hex(&sid)[..12]), false).await;
+                }
                 self.record(&sid, Payload::TurnEnd { stop_reason: stop }).await;
                 if let Some(l) = self.sessions.get_mut(&sid) {
                     l.state = "idle";
@@ -805,9 +873,11 @@ impl Daemon {
                 self.record(&sid, Payload::PermissionResolved { request_id: ask_id, decision: Decision::Deny, reason }).await;
             }
             None => {
-                self.record(&sid, Payload::PermissionRequest { request_id: ask_id, tool, summary, args: raw, risk, orchestrated }).await;
+                self.record(&sid, Payload::PermissionRequest { request_id: ask_id, tool, summary: summary.clone(), args: raw, risk, orchestrated }).await;
                 self.persist_sessions();
                 self.publish_sessions().await;
+                let (title, url) = (format!("{} needs your approval", self.device_name()), self.session_url(&sid));
+                self.notify(&title, &summary, &url, &format!("a{}", &hex(&sid)[..12]), true).await;
             }
         }
     }
