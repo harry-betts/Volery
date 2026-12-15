@@ -243,8 +243,11 @@ pub struct StartSpec {
 /// session ends.
 #[derive(Default)]
 pub struct Pool {
-    agents: std::sync::Mutex<HashMap<Vec<String>, (Arc<Agent>, usize)>>,
+    /// Agent command -> its process and how many sessions use it.
+    agents: std::sync::Mutex<HashMap<Vec<String>, Shared>>,
 }
+
+type Shared = (Arc<Agent>, usize);
 
 impl Pool {
     /// The running process for `argv`, or a new one started in `cwd`.
