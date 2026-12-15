@@ -10,6 +10,13 @@ use volery_protocol::{Id, roster::SignedRoster};
 
 pub type DbResult<T> = Result<T, rusqlite::Error>;
 
+/// Database totals.
+pub struct Stats {
+    pub accounts: u64,
+    pub sessions: u64,
+    pub bytes: u64,
+}
+
 pub struct Db {
     conn: Mutex<Connection>,
 }
@@ -360,6 +367,23 @@ impl Db {
     pub fn push_endpoint_client(&self, account: &Id, url: &str) -> DbResult<Option<Id>> {
         let v: Option<Vec<u8>> = self.c().query_row("SELECT client FROM push_endpoints WHERE account = ?1 AND url = ?2", params![account.to_vec(), url], |r| r.get(0)).optional()?;
         Ok(v.and_then(|b| b.try_into().ok()))
+    }
+
+    /// Totals for metrics and health checks.
+    pub fn stats(&self) -> DbResult<Stats> {
+        let c = self.c();
+        let n = |q: &str| c.query_row(q, [], |r| r.get::<_, i64>(0)).map(|v| v as u64);
+        Ok(Stats {
+            accounts: n("SELECT COUNT(*) FROM accounts")?,
+            sessions: n("SELECT COUNT(*) FROM sessions")?,
+            bytes: n("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM envs")? + n("SELECT COALESCE(SUM(LENGTH(env)), 0) FROM slots")?,
+        })
+    }
+
+    /// A consistent copy of the database at `dest`, taken while the server runs.
+    pub fn backup_to(&self, dest: &Path) -> DbResult<()> {
+        self.c().execute("VACUUM INTO ?1", params![dest.to_string_lossy()])?;
+        Ok(())
     }
 
     pub fn retention_days(&self, account: &Id) -> DbResult<u32> {

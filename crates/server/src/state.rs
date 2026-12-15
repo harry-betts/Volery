@@ -54,12 +54,14 @@ pub struct Config {
     pub push_contact: String,
     /// Tests only: allow `http://` push endpoints (real ones are always https).
     pub allow_insecure_push: bool,
+    /// Bearer token for `/metrics`; none = metrics off.
+    pub metrics_token: Option<String>,
 }
 
 impl Config {
     /// Unlimited storage: the self-hosting default.
     pub fn new(name: impl Into<String>, signup: Signup) -> Self {
-        Self { name: name.into(), signup, quota_bytes: 0, release_key: None, push_contact: "mailto:push@volery.invalid".into(), allow_insecure_push: false }
+        Self { name: name.into(), signup, quota_bytes: 0, release_key: None, push_contact: "mailto:push@volery.invalid".into(), allow_insecure_push: false, metrics_token: None }
     }
 }
 
@@ -253,6 +255,11 @@ impl AppState {
                 o.kill.notify_one();
             }
         }
+    }
+
+    /// Open connections, for metrics.
+    pub fn online_count(&self) -> usize {
+        lock(&self.online).by_endpoint.values().map(Vec::len).sum()
     }
 
     pub fn online_in(&self, account: &Id) -> Vec<Id> {

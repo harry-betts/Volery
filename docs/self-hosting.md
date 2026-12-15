@@ -30,6 +30,8 @@ VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/downloads VOLERY_DB=/var/lib/vol
 | `VOLERY_NAME` | `Volery` | Name shown on the sign-in screen. |
 | `VOLERY_QUOTA_MB` | `0` | Stored megabytes per account; `0` means unlimited. Live streaming doesn't count. |
 | `VOLERY_RELEASE_PUBKEY` | — | Your release signing public key (from `volery-release keygen`). New devices pin it; `voleryd update` then only installs binaries you signed. |
+| `VOLERY_METRICS_TOKEN` | — | Turns on Prometheus metrics at `/metrics` for `Authorization: Bearer <token>` (at least 16 characters). |
+| `VOLERY_PUSH_CONTACT` | `mailto:push@volery.invalid` | How push services can reach you (VAPID `sub`). Set a real `mailto:` for Safari/iOS. |
 | `RUST_LOG` | `info` | Log level. Logs contain ids, never message content. |
 
 ## 3. TLS
@@ -56,4 +58,4 @@ Replace the binaries and restart. Devices: re-run the install command's download
 
 ## Backups
 
-Back up `VOLERY_DB`. It's useless without your keys: everything sensitive in it is encrypted on your devices.
+Back up `VOLERY_DB` with `VOLERY_DB=… volery-server backup /backups/volery-$(date +%F).db`: it makes a consistent copy while the server runs. `/healthz` answers `ok` while the database does (for load balancers and uptime checks). It's useless without your keys: everything sensitive in it is encrypted on your devices.
