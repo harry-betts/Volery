@@ -1,34 +1,50 @@
 # Volery cloud device: voleryd as an always-on device in a container
-# (DESIGN.md §12, "cloud device"). Agents run inside it with their own tools;
-# git, the GitHub CLI and Node (for npx-based ACP adapters) are included.
+# (DESIGN.md §12, "cloud device"). Agents run inside it with their own tools:
+# git, the GitHub CLI, Node, Python, ripgrep, and the mainstream agent CLIs
+# (Claude Code, Codex, Gemini CLI, OpenCode) with their ACP adapters.
 #
 #   docker build -f deploy/Dockerfile.device -t volery-device .
-#   docker run -d --init --name volery-device \
+#   docker run -d --restart unless-stopped --name volery-device \
 #     -e VOLERY_JOIN_CODE='v1.…'   # from the web app: Add device → "Already have voleryd installed?"
 #     -v volery-device:/home/volery volery-device
 #
 # Approve it in the browser after comparing the safety code printed in
 # `docker logs volery-device`. The code is only needed the first time.
+#
+# More agents: `docker exec -it volery-device npm install -g <package>`
+# installs into the volume (~/.npm-global), so it survives image upgrades.
+# Pick the agents baked into the image with --build-arg AGENT_PACKAGES="…".
 
 FROM rust:1-bookworm AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release -p voleryd
+RUN cargo build --release --locked -p voleryd
 
 FROM node:22-bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git openssh-client curl gnupg tini \
+ && apt-get install -y --no-install-recommends ca-certificates git openssh-client curl gnupg tini python3 ripgrep procps less \
  && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /usr/share/keyrings/githubcli.gpg \
  && echo "deb [signed-by=/usr/share/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
  && apt-get update && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --shell /bin/bash volery
+# Agent CLIs, plus the ACP adapters voleryd talks to (installed, so no npx
+# download at session start). The adapter versions match the ones voleryd
+# pins in crates/daemon/src/config.rs.
+ARG AGENT_PACKAGES="@anthropic-ai/claude-code @openai/codex @google/gemini-cli opencode-ai @agentclientprotocol/claude-agent-acp@0.117.1 @agentclientprotocol/codex-acp@2.15.0"
+RUN if [ -n "$AGENT_PACKAGES" ]; then npm install -g $AGENT_PACKAGES && npm cache clean --force; fi
 COPY --from=build /src/target/release/voleryd /usr/local/bin/voleryd
 COPY deploy/device-entrypoint.sh /usr/local/bin/volery-device
+RUN mkdir -p /home/volery/.npm-global/bin /home/volery/.local/bin /home/volery/.config/volery && chown -R volery:volery /home/volery
 USER volery
 WORKDIR /home/volery
-ENV VOLERY_HOME=/home/volery/.config/volery
+# `npm install -g` as the container user goes to the volume, and comes first
+# on PATH, so an agent you install or update there wins over the image's copy.
+# ~/.local/bin is where native installers (Claude Code, Goose, …) put agents.
+ENV VOLERY_HOME=/home/volery/.config/volery \
+    NPM_CONFIG_PREFIX=/home/volery/.npm-global \
+    PATH=/home/volery/.npm-global/bin:/home/volery/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 VOLUME /home/volery
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/volery-device"]
