@@ -1,6 +1,6 @@
 # Security
 
-What Volery protects, how, and what it doesn't (yet). Details in [DESIGN.md §6–7](../DESIGN.md) and the ADRs.
+What Volery protects, how, and what it doesn't (yet). Details in [DESIGN.md §5 and §13](../DESIGN.md) and the ADRs.
 
 ## In one paragraph
 
