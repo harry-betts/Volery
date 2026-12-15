@@ -233,6 +233,8 @@ function onFrame(bytes: Uint8Array) {
     case "roster":
       try {
         emit({ type: "roster", roster: client!.applyRoster(push.roster as Uint8Array) });
+        // The newest roster seen is kept, so a reload can't be served an older one.
+        void saveClient();
       } catch {
         void refreshRoster();
       }
@@ -336,6 +338,28 @@ async function loadSessions(before: number | null) {
 async function refreshRoster() {
   const r = await request((id) => Client.frameSimple(id, "get_roster"));
   emit({ type: "roster", roster: client!.applyChain(r.chain as Uint8Array[]) });
+  // Keeps the newest roster seen (rollback protection), and keys settled from an interrupted removal.
+  await saveClient();
+  if (client!.handoffPending()) void handoff().catch(() => {});
+}
+
+let handingOff: Promise<void> | null = null;
+
+/** After the account keys rotated (a browser was removed) or a recovery
+ * upgraded the backup: hands the keyring to the other browsers (wrapped to
+ * each one's own key) and re-seals the recovery backup. Until both went
+ * through, the core keeps the flag (saved), and every connect tries again. */
+function handoff(): Promise<void> {
+  return (handingOff ??= (async () => {
+    try {
+      await send(client!.sealKeyringSlot());
+      await request((id) => client!.frameUpdateBackup(id));
+      client!.handoffDone();
+      await saveClient();
+    } finally {
+      handingOff = null;
+    }
+  })());
 }
 
 async function connect() {
@@ -402,6 +426,31 @@ async function send(env: Uint8Array) {
   await request((id) => Client.frameSend(id, env));
 }
 
+/** Removes a browser: the account keys rotate (ADR 0006), so it keeps nothing
+ * that reads new history. The rotated keys are saved *before* the new roster
+ * goes out: if the tab closes or the connection drops midway, the next
+ * connect learns from the server's roster whether the removal happened and
+ * keeps or drops them. Then the handoff delivers them to the other browsers. */
+async function removeBrowser(endpoint: string) {
+  client!.prepareRemoveBrowser(endpoint);
+  await saveClient();
+  try {
+    await request((id) => client!.framePendingRoster(id));
+  } catch (e) {
+    // Lost connection after sending: the server may have taken it; keep the keys
+    // until the roster says. Anything else means nothing changed.
+    if (!(e instanceof ServerError && e.code === "closed")) {
+      client!.discardRoster();
+      await saveClient();
+    }
+    throw e;
+  }
+  emit({ type: "roster", roster: client!.commitRoster() });
+  await saveClient();
+  // If this fails it's retried on every connect until it goes through.
+  await handoff().catch(() => {});
+}
+
 const methods: RpcMethods = {
   async start(server) {
     await ready;
@@ -419,7 +468,8 @@ const methods: RpcMethods = {
       if (old) await kvSet(`client-unreadable-${Date.now()}`, old);
       await kvDel("client");
       client = null;
-      notice = "This browser had keys from an older version of Volery that this version can't read. They were set aside. Recover with your recovery key, or link this browser from another one.";
+      notice =
+        "This browser had keys from an older version of Volery that this version can't read. They were set aside. Recover with your recovery key, or link this browser from another one.";
     }
     try {
       const info = await withSocket(() => request((id) => Client.frameSimple(id, "info")));
@@ -521,6 +571,10 @@ const methods: RpcMethods = {
   async rosterEdit(op, endpoint, name) {
     const view = client!.rosterView() as { endpoints: { id: string; role: string }[] };
     const isBrowser = op === "revoke" && view.endpoints.some((e) => e.id === endpoint && e.role === "client");
+    if (isBrowser) {
+      await removeBrowser(endpoint);
+      return { ok: true };
+    }
     try {
       await request((id) =>
         op === "rename"
@@ -536,13 +590,6 @@ const methods: RpcMethods = {
       throw e;
     }
     emit({ type: "roster", roster: client!.commitRoster() });
-    if (isBrowser) {
-      // The account keys were rotated: keep them, re-seal the recovery backup,
-      // and hand them to the remaining browsers (wrapped to each browser's own key).
-      await saveClient();
-      await request((id) => client!.frameUpdateBackup(id));
-      await send(client!.sealKeyringSlot());
-    }
     return { ok: true };
   },
 

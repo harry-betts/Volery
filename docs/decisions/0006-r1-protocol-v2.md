@@ -22,9 +22,15 @@
 
 ## Keyring v2
 
-`KeyringSecrets { account, akk_seed, ask, old_akk_seeds, backup_key, backup_id }`.
-There's no ARK. `backup_key`/`backup_id` are derived from the recovery secret and kept,
-so any browser can re-seal the backup after a key rotation.
+`KeyringSecrets { account, akk_seed, ask, old_akk_seeds, backup_id }`.
+There's no ARK. `backup_id` (the backup's locator) is derived from the recovery secret.
+The backup is sealed (X-Wing wrap) to a **recovery KEM key**, also derived from the
+recovery secret, whose public half is the recovery entry's `kem_pk` in the roster. Any
+browser can re-seal the backup after a key rotation, but only the kit can open it, so a
+removed browser can't read the rotated keyring out of it. (Accounts created before this
+kept a symmetric `backup_key` in every keyring; the recovery key sets its `kem_pk` once,
+in the roster it signs during a recovery, and the backup is re-sealed then. That is the
+only change to an existing roster entry's keys the rules allow.)
 
 **AKK/ASK rotation when a browser is removed.** The removing browser:
 1. generates a new AKK and ASK, keeping the old AKK in `old_akk_seeds`;
@@ -32,6 +38,12 @@ so any browser can re-seal the backup after a key rotation.
    entry, new `akk_pk`);
 3. sends a `KeyringUpdate` to each remaining client, wrapped to its own KEM key;
 4. updates the backup.
+
+The rotated keyring is saved before the roster is published, and steps 3 and 4 are
+retried on every connect until both went through. Browsers persist the newest roster
+(version and digest) they accepted and refuse a chain that doesn't extend it, and refuse
+a roster naming an account key they already rotated away from. Only a session's opener
+and its device may hand out its epoch keys (`Rekey`), and a session has one `Open`.
 
 New sessions are unreadable to the removed browser. Old history stays readable by the
 remaining browsers (they keep the old AKKs).
