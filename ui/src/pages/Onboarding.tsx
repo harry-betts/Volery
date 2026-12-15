@@ -264,8 +264,8 @@ export function Onboarding() {
                   <CodeBox text={linkCode.code} />
                 </div>
                 <p className="mt-4 text-[14px] leading-relaxed text-muted">
-                  Name it <span className="text-fg">“{name.trim() || defaultBrowserName()}”</span> there, so you can tell your browsers apart. Once linked, that browser lists this
-                  one under Settings → Browsers with the safety code <code className="text-fg">{linkCode.safetyCode}</code>. If it shows a different code, remove it there.
+                  Name it <span className="text-fg">“{name.trim() || defaultBrowserName()}”</span> there, so you can tell your browsers apart. Before approving, that browser shows
+                  a safety code: it should be <code className="text-fg">{linkCode.safetyCode}</code>.
                 </p>
                 <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
                   <Spinner /> Waiting for approval…

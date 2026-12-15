@@ -870,6 +870,9 @@ async function removeBrowser(endpoint: string) {
   await handoff().catch(() => {});
 }
 
+/** Offers fetched by `linkInspect`, by link code, until approved. */
+const linkOffers = new Map<string, Record<string, unknown>>();
+
 const methods: RpcMethods = {
   async start(server) {
     await ready;
@@ -967,8 +970,17 @@ const methods: RpcMethods = {
     return { ok: true };
   },
 
-  async linkApprove(code, name, admin) {
+  async linkInspect(code) {
     const offer = await request((id) => Client.frameLinkGet(id, code));
+    const safetyCode = Client.linkOfferSafetyCode(code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array);
+    linkOffers.set(code, offer);
+    return { safetyCode };
+  },
+
+  async linkApprove(code, name, admin) {
+    // The offer whose safety code was shown (`linkInspect`), so the browser approved is the one checked.
+    const offer = linkOffers.get(code) ?? (await request((id) => Client.frameLinkGet(id, code)));
+    linkOffers.delete(code);
     await rosterChange(() =>
       publishRoster((id) =>
         client!.frameApproveLink(id, code, offer.endpoint as string, offer.sigPk as Uint8Array, offer.kemPk as Uint8Array, offer.mac as Uint8Array, name, admin),

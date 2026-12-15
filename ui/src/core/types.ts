@@ -155,6 +155,8 @@ export interface RpcMethods {
   createAccount(name: string, signupToken?: string): Promise<Me & { recoveryKit: string }>;
   recover(kit: string, name: string): Promise<Me>;
   linkStart(): Promise<{ code: string; safetyCode: string }>;
+  /** Checks a link code against the browser asking to join and returns that browser's safety code. */
+  linkInspect(code: string): Promise<{ safetyCode: string }>;
   linkApprove(code: string, name: string, admin: boolean): Promise<{ ok: true }>;
   createEnrolToken(): Promise<{ token: string; code: string; expiresAt: number }>;
   verifyEnrolment(p: EnrolPending): Promise<{ hostname: string; os: string; safetyCode: string }>;

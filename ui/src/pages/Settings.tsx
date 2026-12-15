@@ -392,50 +392,79 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState(() => `Browser linked ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" })}`);
   const [admin, setAdmin] = useState(true);
   const [busy, setBusy] = useState(false);
+  // Step two: the safety code of the browser that asked with this code, to compare before linking.
+  const [checked, setChecked] = useState<string | null>(null);
+  const fail = (err: unknown) => {
+    toast(err instanceof Error ? err.message : String(err), "error");
+    setBusy(false);
+  };
   return (
     <Modal title="Link a browser" onClose={onClose}>
-      <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser, open Volery and choose “Link this browser”. Paste the code it shows here.</p>
       <form
-        className="mt-4 flex flex-col gap-4"
+        className="flex flex-col gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           setBusy(true);
-          core.linkApprove(code.trim(), name.trim() || "Browser", admin).then(
-            () => {
-              toast("Browser linked.");
-              onClose();
-            },
-            (err) => {
-              toast(err instanceof Error ? err.message : String(err), "error");
+          if (checked === null) {
+            core.linkInspect(code.trim()).then((r) => {
+              setChecked(r.safetyCode);
               setBusy(false);
-            },
-          );
+            }, fail);
+            return;
+          }
+          core.linkApprove(code.trim(), name.trim() || "Browser", admin).then(() => {
+            toast("Browser linked.");
+            onClose();
+          }, fail);
         }}
       >
-        <Field label="Link code">
-          <input className={`${inputClass} font-mono text-[13px]`} value={code} onChange={(e) => setCode(e.target.value)} autoFocus spellCheck={false} />
-        </Field>
-        <Field label="Name it" hint="The new browser suggests one, such as “Firefox on Mac”.">
-          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} />
-        </Field>
-        <label className="flex items-start gap-3 rounded-lg border border-border p-3">
-          <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} className="mt-1 accent-[var(--accent)]" />
-          <span className="text-[14px] leading-relaxed">
-            <span className="font-medium">Admin</span>
-            <span className="block text-[13px] text-muted">
-              Can add and remove devices and browsers, change settings and delete history. Untick for a teammate who should only chat, approve agent requests and work in
-              workspaces.
-            </span>
-          </span>
-        </label>
-        <p className="text-[13px] leading-relaxed text-muted">The new browser gets a copy of your account keys, encrypted so only it can open them: it can read your history.</p>
+        {checked === null ? (
+          <>
+            <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser, open Volery and choose “Link this browser”. Paste the code it shows here.</p>
+            <Field label="Link code">
+              <input className={`${inputClass} font-mono text-[13px]`} value={code} onChange={(e) => setCode(e.target.value)} autoFocus spellCheck={false} />
+            </Field>
+          </>
+        ) : (
+          <>
+            <div className="rounded-lg border border-border bg-surface-2 px-4 py-3">
+              <div className="text-[13px] text-muted">Safety code of the browser asking to join</div>
+              <code className="mt-1 block text-[18px] font-semibold tracking-[0.06em] text-fg">{checked}</code>
+              <p className="mt-2 text-[13.5px] leading-relaxed text-fg-soft">
+                Check that the new browser shows the same code. If it doesn't, cancel: someone else may be trying to join.
+              </p>
+            </div>
+            <Field label="Name it" hint="The new browser suggests one, such as “Firefox on Mac”.">
+              <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} autoFocus />
+            </Field>
+            <label className="flex items-start gap-3 rounded-lg border border-border p-3">
+              <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} className="mt-1 accent-[var(--accent)]" />
+              <span className="text-[14px] leading-relaxed">
+                <span className="font-medium">Admin</span>
+                <span className="block text-[13px] text-muted">
+                  Can add and remove devices and browsers, change settings and delete history. Untick for a teammate who should only chat, approve agent requests and work in
+                  workspaces.
+                </span>
+              </span>
+            </label>
+            <p className="text-[13px] leading-relaxed text-muted">
+              The new browser gets a copy of your account keys, encrypted so only it can open them: it can read your history.
+            </p>
+          </>
+        )}
         <div className="flex justify-end gap-2">
           <Button type="button" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="primary" type="submit" disabled={busy || code.trim().length < 40}>
-            {busy ? <Spinner /> : "Link browser"}
-          </Button>
+          {checked === null ? (
+            <Button variant="primary" type="submit" disabled={busy || code.trim().length < 40}>
+              {busy ? <Spinner /> : "Continue"}
+            </Button>
+          ) : (
+            <Button variant="primary" type="submit" disabled={busy}>
+              {busy ? <Spinner /> : "Codes match, link browser"}
+            </Button>
+          )}
         </div>
       </form>
     </Modal>

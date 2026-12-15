@@ -134,7 +134,10 @@ pub async fn archive(id: &str, force: bool) -> Result<(), String> {
         // The repository is gone: git can't help. Only our own worktree folder is removed, and only when asked.
         if path.exists() {
             let ours = path.canonicalize().ok().zip(config::home().join("worktrees").canonicalize().ok()).is_some_and(|(p, root)| p.starts_with(root));
-            if !force || !ours {
+            if !ours {
+                return Err(format!("the repository {} was deleted, and Volery didn't create the folder {}, so it won't delete it. Delete or move it yourself, then archive again", w.repo, w.path));
+            }
+            if !force {
                 return Err(format!("the repository {} no longer exists. Archive anyway to delete the workspace's folder {}", w.repo, w.path));
             }
             std::fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", w.path))?;

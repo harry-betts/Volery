@@ -931,6 +931,16 @@ impl Client {
         Ok(frame(rid, Request::LinkGet { link_id: c.link_id }))
     }
 
+    /// The safety code of the browser asking to join with `code`, once its
+    /// offer is verified against the code: shown before approving, to compare
+    /// with the code that browser displays.
+    #[wasm_bindgen(js_name = linkOfferSafetyCode)]
+    pub fn link_offer_safety_code(code: &str, endpoint: &str, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8]) -> Result<String, JsError> {
+        let c = LinkCode::decode(code).map_err(js)?;
+        c.verify(&id(endpoint)?, sig_pk, kem_pk, mac).map_err(|_| JsError::new("That code doesn't match the browser asking to join. Get a new code on that browser and try again."))?;
+        Ok(fingerprint::display_code(&fingerprint::fingerprint("sig", sig_pk)))
+    }
+
     /// Verifies the new browser's offer and proposes a roster including it.
     #[wasm_bindgen(js_name = frameApproveLink)]
     #[allow(clippy::too_many_arguments)]

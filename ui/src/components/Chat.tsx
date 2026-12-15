@@ -679,11 +679,6 @@ function Working() {
   );
 }
 
-/** Auto-approved by policy: the tool card already shows it ran. */
-function isQuietResolution(it: Item) {
-  return it.kind === "permission" && it.state === "allowed" && !!it.reason && /^allowed (by device policy|for this session)/.test(it.reason);
-}
-
 function LoadEarlier({ session }: { session: SessionState }) {
   const [busy, setBusy] = useState(false);
   if (session.oldest === null || session.oldest <= 0) return null;
@@ -756,14 +751,12 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
   return (
     <>
       <LoadEarlier session={session} />
-      {top
-        .filter((it) => !isQuietResolution(it))
-        .map((it) => (
-          // Off-screen items skip layout and paint: long chats stay fast.
-          <div key={it.id} className="cv-auto">
-            {renderItem(it)}
-          </div>
-        ))}
+      {top.map((it) => (
+        // Off-screen items skip layout and paint: long chats stay fast.
+        <div key={it.id} className="cv-auto">
+          {renderItem(it)}
+        </div>
+      ))}
       {retry && (
         <div className="ml-[42px]">
           <Button size="sm" onClick={() => onResend!(retry.text, attachments(retry))} title="Puts your last message back in the message box">

@@ -293,7 +293,8 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
   const [pr, setPr] = useState<Pr | null | undefined>(undefined);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<{ changed: number; commits: number }>({ changed: row.changed, commits: row.commits });
-  const [discard, setDiscard] = useState(false);
+  // Archiving was refused: uncommitted changes, or the repository is gone (only the folder is left to delete).
+  const [discard, setDiscard] = useState<null | "changes" | "repo-gone">(null);
 
   const refresh = useCallback(() => {
     listWorkspaces(device).then(
@@ -399,7 +400,9 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
         {discard ? (
           <div className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-soft p-3">
             <p className="text-[13.5px] text-fg-soft">
-              This workspace has uncommitted changes. Archiving deletes them along with the workspace folder; the branch and its commits are kept.
+              {discard === "changes"
+                ? "This workspace has uncommitted changes. Archiving deletes them along with the workspace folder; the branch and its commits are kept."
+                : `The repository this workspace came from no longer exists on the device. Archiving deletes the workspace folder ${row.workspace.path} and anything in it.`}
             </p>
             <div className="flex gap-2">
               <Button
@@ -409,13 +412,13 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
                   void act(
                     "archive",
                     () => core.rpc(device, "workspace.archive", { id: row.workspace.id, force: true }, 70_000).then(onArchived),
-                    "Workspace archived. The branch is kept.",
+                    discard === "changes" ? "Workspace archived. The branch is kept." : "Workspace archived.",
                   )
                 }
               >
-                Discard changes and archive
+                {discard === "changes" ? "Discard changes and archive" : "Delete folder and archive"}
               </Button>
-              <Button variant="ghost" onClick={() => setDiscard(false)}>
+              <Button variant="ghost" onClick={() => setDiscard(null)}>
                 Cancel
               </Button>
             </div>
@@ -431,7 +434,9 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
                 () =>
                   core.rpc(device, "workspace.archive", { id: row.workspace.id }, 70_000).then(onArchived, (e) => {
                     // Ask in place instead of raising an error.
-                    if (/uncommitted/.test(errText(e))) setDiscard(true);
+                    const m = errText(e);
+                    if (/uncommitted/.test(m)) setDiscard("changes");
+                    else if (/no longer exists/.test(m)) setDiscard("repo-gone");
                     else throw e;
                   }),
                 "",
