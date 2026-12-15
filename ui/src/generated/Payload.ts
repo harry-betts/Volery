@@ -12,6 +12,7 @@ import type { PendingApproval } from "./PendingApproval";
 import type { PlanEntry } from "./PlanEntry";
 import type { Risk } from "./Risk";
 import type { Scope } from "./Scope";
+import type { StartChoices } from "./StartChoices";
 import type { TaskOrigin } from "./TaskOrigin";
 import type { TaskSpec } from "./TaskSpec";
 import type { WorkspaceRequest } from "./WorkspaceRequest";
@@ -48,7 +49,11 @@ task: TaskSpec | null,
  * Work in a git worktree of `cwd` (a repository) on its own branch,
  * created by the device, or an existing workspace (DESIGN.md §9).
  */
-workspace?: WorkspaceRequest, } | { "type": "prompt", 
+workspace?: WorkspaceRequest, 
+/**
+ * Mode and model to set before the first message.
+ */
+start?: StartChoices, } | { "type": "prompt", 
 /**
  * Message text.
  */

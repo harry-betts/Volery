@@ -41,6 +41,8 @@ pub(crate) enum Ev {
     Fleet { req: Value, reply: oneshot::Sender<Value> },
     /// An RPC request finished; reply to the browser that asked.
     RpcDone { to: Id, id: String, result: Result<Value, String>, redetect: bool },
+    /// Agents' sign-in status was checked.
+    SignedIn(HashMap<String, bool>),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -64,6 +66,10 @@ pub(crate) struct Live {
     pub(crate) task: Option<crate::orchestrate::TaskState>,
     state: &'static str,
     fleet_token: Option<String>,
+    /// Agent id (for learning its models and modes).
+    agent: String,
+    /// Set for a terminal running an agent's sign-in.
+    login_for: Option<String>,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -103,6 +109,12 @@ pub(crate) struct Daemon {
     known_at_hello: HashSet<Id>,
     /// Browsers' Web Push subscriptions (from their `push` slots), by browser.
     push_subs: HashMap<Id, volery_push::Subscription>,
+    /// Which agents are signed in to their providers.
+    signed_in: HashMap<String, bool>,
+    /// Models and modes each agent offered last time.
+    caps: HashMap<String, config::AgentCaps>,
+    /// Short sessions started only to learn an agent's models: sid -> (agent, started).
+    probes: HashMap<Id, (String, std::time::Instant)>,
 }
 
 fn allow_key(kind: &str, summary: &str) -> String {
@@ -169,6 +181,9 @@ impl Daemon {
             unacked: None,
             known_at_hello: HashSet::new(),
             push_subs: HashMap::new(),
+            signed_in: HashMap::new(),
+            caps: config::load_caps(),
+            probes: HashMap::new(),
         };
         d.load_push_subs();
         d.restore_sessions();
@@ -185,6 +200,75 @@ impl Daemon {
 
     pub(crate) fn client_targets(&self) -> Vec<WrapTarget> {
         session::targets(&self.roster, &[]).unwrap_or_default()
+    }
+
+    // ---- agents: sign-in and capabilities ------------------------------------------
+
+    pub(crate) fn agent_list(&self) -> Vec<volery_protocol::payload::AgentInfo> {
+        config::agent_infos(&self.agents, &self.signed_in, &self.caps)
+    }
+
+    /// Checks each agent's sign-in in the background; the result republishes status.
+    pub(crate) fn refresh_sign_in(&self) {
+        let specs = self.agents.clone();
+        let ev = self.ev_tx.clone();
+        tokio::spawn(async move {
+            let m = config::sign_in_status(&specs).await;
+            let _ = ev.send(Ev::SignedIn(m));
+        });
+    }
+
+    async fn learn_caps(&mut self, agent: &str, modes: Option<&Value>, options: Option<&Value>) {
+        let c = config::caps_from_controls(modes, options);
+        if agent.is_empty() || (c.models.is_empty() && c.modes.is_empty()) {
+            return;
+        }
+        let old = self.caps.get(agent);
+        if old.is_some_and(|o| o.models == c.models && o.modes == c.modes && o.model_option == c.model_option) {
+            return;
+        }
+        self.caps.insert(agent.to_owned(), c);
+        config::save_caps(&self.caps);
+        self.publish_status().await;
+    }
+
+    /// Starts the agent just long enough to learn its models and modes
+    /// (no prompt is sent, so nothing is spent).
+    pub(crate) fn probe(&mut self, agent: &str) -> Result<(), String> {
+        if self.probes.values().any(|(a, _)| a == agent) {
+            return Ok(());
+        }
+        let spec = self.agents.iter().find(|a| a.id == agent).cloned().ok_or("unknown agent")?;
+        if spec.id == crate::byok::AGENT_ID || self.signed_in.get(agent) == Some(&false) {
+            return Err("this agent can't be asked right now".into());
+        }
+        let sd = self.sessiond.as_ref().ok_or("the session supervisor isn't running")?;
+        let sid = volery_core::new_id().map_err(|e| e.to_string())?;
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir), prompt: None, mcp: vec![], resume: None, initial: None } });
+        self.probes.insert(sid, (agent.to_owned(), std::time::Instant::now()));
+        Ok(())
+    }
+
+    async fn on_probe_event(&mut self, sid: Id, ev: SessEvent) {
+        match ev {
+            SessEvent::Record { payload: Payload::SessionControls { modes, config_options, .. } } => {
+                let agent = self.probes.get(&sid).map(|(a, _)| a.clone()).unwrap_or_default();
+                self.learn_caps(&agent, modes.as_ref(), config_options.as_ref()).await;
+                self.to_sessiond(ToSessiond::Close { sid: hex(&sid) });
+            }
+            SessEvent::Failed { .. } | SessEvent::Ended { .. } => {
+                self.probes.remove(&sid);
+            }
+            _ => {}
+        }
+    }
+
+    fn expire_probes(&mut self) {
+        let stale: Vec<Id> = self.probes.iter().filter(|(_, (_, t))| t.elapsed() > Duration::from_secs(90)).map(|(id, _)| *id).collect();
+        for sid in stale {
+            self.probes.remove(&sid);
+            self.to_sessiond(ToSessiond::Close { sid: hex(&sid) });
+        }
     }
 
     // ---- push notifications --------------------------------------------------------
@@ -272,6 +356,8 @@ impl Daemon {
                     task: p.task.map(crate::orchestrate::TaskState::new),
                     state: "idle",
                     fleet_token: p.fleet_token,
+                    agent: String::new(),
+                    login_for: None,
                 },
             );
         }
@@ -355,7 +441,7 @@ impl Daemon {
         let p = Payload::DeviceInfo {
             hostname: config::hostname(),
             os: config::os_name(),
-            agents: config::agent_infos(&self.agents),
+            agents: self.agent_list(),
             version: env!("CARGO_PKG_VERSION").into(),
             load: config::load(),
             policy: self.policy(),
@@ -449,6 +535,7 @@ impl Daemon {
         let mut reconnect_at = tokio::time::Instant::now();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut status_tick = tokio::time::interval(Duration::from_secs(60));
+        let mut status_ticks = 0u64;
 
         self.connect_sessiond().await;
         tracing::info!(device = %hex(&self.me.id), server = %self.state.server, agents = ?self.agents.iter().map(|a| &a.id).collect::<Vec<_>>(), "voleryd running");
@@ -486,11 +573,18 @@ impl Daemon {
                 },
                 Some(ev) = ev_rx.recv() => self.on_event(ev).await,
                 _ = tick.tick() => {
+                    self.expire_probes();
                     self.expire_permissions().await;
                     self.enforce_task_limits().await;
                     self.check_waiters();
                 }
-                _ = status_tick.tick() => if self.conn.is_some() { self.publish_status().await },
+                _ = status_tick.tick() => {
+                    status_ticks += 1;
+                    if status_ticks % 10 == 1 {
+                        self.refresh_sign_in();
+                    }
+                    if self.conn.is_some() { self.publish_status().await }
+                }
                 _ = tokio::signal::ctrl_c() => {
                     tracing::info!("stopping (sessions keep running in sessiond)");
                     self.persist_sessions();
@@ -610,9 +704,9 @@ impl Daemon {
     }
 
     async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
-        self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None });
+        self.sessions.insert(sid, Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None });
 
-        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, .. } = payload else {
+        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, .. } = payload else {
             self.end_with_error(sid, "first message was not a session request".into()).await;
             return;
         };
@@ -645,7 +739,18 @@ impl Daemon {
             self.end_with_error(sid, "only admin browsers can open a terminal".into()).await;
             return;
         }
-        let terminal_spec = terminal.then(|| AgentSpec { id: crate::terminal::AGENT_ID.into(), name: "Terminal".into(), command: vec![] });
+        // A terminal may run an agent's own sign-in instead of a shell.
+        let login_for = prompt.strip_prefix("login:").filter(|_| terminal).map(str::to_owned);
+        let login_cmd = login_for.as_ref().and_then(|a| self.agents.iter().find(|s| &s.id == a)).and_then(|s| s.login.clone());
+        if login_for.is_some() && login_cmd.is_none() {
+            self.end_with_error(sid, "this agent can't be signed in from the web app".into()).await;
+            return;
+        }
+        let terminal_spec = terminal.then(|| AgentSpec { id: crate::terminal::AGENT_ID.into(), name: "Terminal".into(), command: login_cmd.unwrap_or_default(), login: None, status: None });
+        if let Some(l) = self.sessions.get_mut(&sid) {
+            l.agent = agent.clone();
+            l.login_for = login_for;
+        }
         let Some(spec) = terminal_spec.or_else(|| self.agents.iter().find(|a| a.id == agent).cloned()) else {
             self.end_with_error(sid, format!("agent {agent:?} isn't installed on this device")).await;
             return;
@@ -726,7 +831,8 @@ impl Daemon {
             return;
         };
         tracing::info!(session = %hex(&sid), agent = %spec.id, cwd = %cwd.display(), "session opened");
-        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt: Some(prompt), mcp, resume: None } });
+        let prompt = if terminal { None } else { Some(prompt) };
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start } });
         self.persist_sessions();
         self.publish_sessions().await;
     }
@@ -823,6 +929,12 @@ impl Daemon {
                 self.publish_sessions().await;
             }
             Ev::RpcDone { to, id, result, redetect } => self.rpc_reply(to, id, result, redetect).await,
+            Ev::SignedIn(m) => {
+                if m != self.signed_in {
+                    self.signed_in = m;
+                    self.publish_status().await;
+                }
+            }
             Ev::Fleet { req, reply } => match self.on_fleet(req).await {
                 crate::orchestrate::FleetReply::Now(v) => {
                     let _ = reply.send(v);
@@ -836,8 +948,18 @@ impl Daemon {
     }
 
     async fn on_sess_event(&mut self, sid: Id, ev: SessEvent) {
+        if self.probes.contains_key(&sid) {
+            self.on_probe_event(sid, ev).await;
+            return;
+        }
         if !self.sessions.contains_key(&sid) {
             return;
+        }
+        // Learn the agent's models and modes for the new-chat form.
+        if let SessEvent::Record { payload: Payload::SessionControls { modes, config_options, .. } } = &ev
+            && let Some(agent) = self.sessions.get(&sid).map(|l| l.agent.clone())
+        {
+            self.learn_caps(&agent, modes.as_ref(), config_options.as_ref()).await;
         }
         match ev {
             SessEvent::Started { agent_name, .. } => tracing::debug!(session = %hex(&sid), ?agent_name, "agent ready"),
@@ -864,6 +986,10 @@ impl Daemon {
                 self.publish_sessions().await;
             }
             SessEvent::Ended { reason } => {
+                // A sign-in terminal finished: check whether it worked.
+                if self.sessions.get(&sid).is_some_and(|l| l.login_for.is_some()) {
+                    self.refresh_sign_in();
+                }
                 self.record(&sid, Payload::SessionEnd { summary: Some(reason) }).await;
                 self.sessions.remove(&sid);
                 self.fleet_tokens.retain(|_, s| *s != sid);

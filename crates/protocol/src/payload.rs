@@ -10,6 +10,8 @@ use ts_rs::TS;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[ts(export, export_to = "../../../ui/src/generated/")]
+// A message decoded once per envelope: variant sizes don't matter here.
+#[allow(clippy::large_enum_variant)]
 pub enum Payload {
     /// Open a session with an agent on a device (envelope kind `Open`).
     SessionOpen {
@@ -30,6 +32,10 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         workspace: Option<WorkspaceRequest>,
+        /// Mode and model to set before the first message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        start: Option<StartChoices>,
     },
     /// A user (or orchestrator) message to the agent.
     Prompt {
@@ -462,6 +468,46 @@ pub struct AgentInfo {
     pub name: String,
     /// Version string, if known.
     pub version: Option<String>,
+    /// Signed in to its provider? `None`: unknown (no way to check).
+    #[serde(default)]
+    pub signed_in: Option<bool>,
+    /// The device can run this agent's sign-in from the web app.
+    #[serde(default)]
+    pub can_sign_in: bool,
+    /// Models the agent offered last time (empty until learned).
+    #[serde(default)]
+    pub models: Vec<Choice>,
+    /// The config option that picks the model (`SetConfigOption` id).
+    #[serde(default)]
+    pub model_option: Option<String>,
+    /// Modes the agent offered last time.
+    #[serde(default)]
+    pub modes: Vec<Choice>,
+}
+
+/// One choice of a model or mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct Choice {
+    /// Value / id to send back.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Longer description, if any.
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Settings to apply before a session's first message.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct StartChoices {
+    /// ACP mode id.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// `(config option id, value)`, e.g. `("model", "opus")`.
+    #[serde(default)]
+    pub config: Vec<(String, serde_json::Value)>,
 }
 
 /// Load figures in percent.

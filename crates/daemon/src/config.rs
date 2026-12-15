@@ -140,6 +140,12 @@ pub struct AgentSpec {
     pub id: String,
     pub name: String,
     pub command: Vec<String>,
+    /// Signs the agent in to its provider (run in a terminal from the web app).
+    #[serde(default)]
+    pub login: Option<Vec<String>>,
+    /// Exits 0 (or prints `"loggedIn": true`) when signed in.
+    #[serde(default)]
+    pub status: Option<Vec<String>>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -156,7 +162,16 @@ pub fn which(prog: &str) -> Option<PathBuf> {
 }
 
 fn spec(id: &str, name: &str, cmd: &[&str]) -> AgentSpec {
-    AgentSpec { id: id.into(), name: name.into(), command: cmd.iter().map(|s| s.to_string()).collect() }
+    let v = |a: &[&str]| Some(a.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    // How each provider's CLI signs in and reports it (run on the device).
+    let (login, status) = match id {
+        "claude-code" if which("claude").is_some() => (v(&["claude", "auth", "login"]), v(&["claude", "auth", "status"])),
+        "codex" if which("codex").is_some() => (v(&["codex", "login", "--device-auth"]), v(&["codex", "login", "status"])),
+        "opencode" => (v(&["opencode", "auth", "login"]), None),
+        "gemini" => (v(&["gemini"]), None),
+        _ => (None, None),
+    };
+    AgentSpec { id: id.into(), name: name.into(), command: cmd.iter().map(|s| s.to_string()).collect(), login, status }
 }
 
 /// Agents available on this machine: built-in detection, then `agents.json`
@@ -192,11 +207,18 @@ pub fn detect_agents(paths: &Paths) -> Vec<AgentSpec> {
     // The built-in orchestrator, once a model is configured (Device settings → Orchestrator).
     if let Some(c) = crate::byok::load_config() {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "voleryd".into());
-        v.push(AgentSpec { id: crate::byok::AGENT_ID.into(), name: format!("Volery orchestrator ({})", c.model), command: vec![exe, "orchestrator-agent".into()] });
+        v.push(AgentSpec { id: crate::byok::AGENT_ID.into(), name: format!("Volery orchestrator ({})", c.model), command: vec![exe, "orchestrator-agent".into()], login: None, status: None });
     }
     if std::env::var("VOLERY_MOCK_AGENT").is_ok_and(|v| v == "1") {
         let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "voleryd".into());
-        v.push(AgentSpec { id: "mock".into(), name: "Mock agent".into(), command: vec![exe, "mock-agent".into()] });
+        v.push(AgentSpec {
+            id: "mock".into(),
+            name: "Mock agent".into(),
+            command: vec![exe.clone(), "mock-agent".into()],
+            // A pretend sign-in (link + pasted code) for tests and demos.
+            login: Some(vec![exe.clone(), "mock-login".into()]),
+            status: Some(vec![exe, "mock-login".into(), "--status".into()]),
+        });
     }
     if let Ok(b) = std::fs::read(paths.agents_file()) {
         match serde_json::from_slice::<AgentsFile>(&b) {
@@ -213,8 +235,88 @@ pub fn detect_agents(paths: &Paths) -> Vec<AgentSpec> {
     v
 }
 
-pub fn agent_infos(specs: &[AgentSpec]) -> Vec<AgentInfo> {
-    specs.iter().map(|s| AgentInfo { id: s.id.clone(), name: s.name.clone(), version: None }).collect()
+/// What the agent offered last time (models, modes), learned from its sessions.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct AgentCaps {
+    pub models: Vec<volery_protocol::payload::Choice>,
+    pub model_option: Option<String>,
+    pub modes: Vec<volery_protocol::payload::Choice>,
+}
+
+fn caps_file() -> PathBuf {
+    home().join("agent-caps.json")
+}
+
+pub fn load_caps() -> std::collections::HashMap<String, AgentCaps> {
+    std::fs::read(caps_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_caps(caps: &std::collections::HashMap<String, AgentCaps>) {
+    let _ = std::fs::write(caps_file(), serde_json::to_vec_pretty(caps).unwrap_or_default());
+}
+
+/// Models and modes from an ACP `SessionControls` record.
+pub fn caps_from_controls(modes: Option<&serde_json::Value>, options: Option<&serde_json::Value>) -> AgentCaps {
+    use volery_protocol::payload::Choice;
+    let s = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_str).map(str::to_owned);
+    let modes = modes
+        .and_then(|m| m.get("availableModes"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some(Choice { id: s(m, "id")?, name: s(m, "name")?, description: s(m, "description") }))
+        .collect();
+    let model = options.and_then(serde_json::Value::as_array).into_iter().flatten().find(|o| o.get("category").and_then(serde_json::Value::as_str) == Some("model") || o.get("id").and_then(serde_json::Value::as_str) == Some("model"));
+    let models = model
+        .and_then(|o| o.get("options"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|c| match c.get("options").and_then(serde_json::Value::as_array) {
+            Some(group) => group.clone(),
+            None => vec![c.clone()],
+        })
+        .filter_map(|c| Some(Choice { id: s(&c, "value")?, name: s(&c, "name")?, description: s(&c, "description") }))
+        .collect();
+    AgentCaps { models, model_option: model.and_then(|o| s(o, "id")), modes }
+}
+
+pub fn agent_infos(specs: &[AgentSpec], signed_in: &std::collections::HashMap<String, bool>, caps: &std::collections::HashMap<String, AgentCaps>) -> Vec<AgentInfo> {
+    specs
+        .iter()
+        .map(|s| {
+            let c = caps.get(&s.id).cloned().unwrap_or_default();
+            AgentInfo {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                version: None,
+                signed_in: signed_in.get(&s.id).copied(),
+                can_sign_in: s.login.is_some(),
+                models: c.models,
+                model_option: c.model_option,
+                modes: c.modes,
+            }
+        })
+        .collect()
+}
+
+/// Runs each agent's status command (timeout 20 s each).
+pub async fn sign_in_status(specs: &[AgentSpec]) -> std::collections::HashMap<String, bool> {
+    let mut out = std::collections::HashMap::new();
+    for s in specs {
+        let Some(cmd) = &s.status else { continue };
+        let Some((prog, args)) = cmd.split_first() else { continue };
+        let run = tokio::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true).output();
+        let Ok(Ok(o)) = tokio::time::timeout(std::time::Duration::from_secs(20), run).await else { continue };
+        let text = String::from_utf8_lossy(&o.stdout);
+        // `claude auth status` prints JSON with `loggedIn`; others signal with the exit code.
+        let ok = match serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| v.get("loggedIn").and_then(serde_json::Value::as_bool)) {
+            Some(b) => b,
+            None => o.status.success(),
+        };
+        out.insert(s.id.clone(), ok);
+    }
+    out
 }
 
 // ---- host facts ------------------------------------------------------------

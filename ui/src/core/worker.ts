@@ -604,7 +604,7 @@ const methods: RpcMethods = {
   },
 
   async openSession(p) {
-    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null, p.workspace ?? null) as {
+    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null, p.workspace ?? null, p.start ?? null) as {
       session: string;
       envelope: Uint8Array;
       task: TaskSpec | null;

@@ -274,6 +274,7 @@ impl Daemon {
             origin: Some(TaskOrigin { task_id: spec.task_id.clone(), orchestrator_session: volery_core::id_hex(&osid), grant: spec.grant.clone() }),
             task: None,
             // Coding: work on its own branch in a fresh worktree of the repository at `cwd`.
+            start: None,
             workspace: args.get("branch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(|b| volery_protocol::payload::WorkspaceRequest { id: String::new(), branch: b.to_owned(), base: None }),
         };
         let targets = match session::targets(&self.roster, &[dev_id]) {

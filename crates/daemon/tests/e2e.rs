@@ -203,9 +203,13 @@ impl Browser {
     }
 
     async fn open(&mut self, device: Id, agent: &str, prompt: &str, task: Option<TaskSpec>) -> Id {
+        self.open_with(device, agent, prompt, task, None).await
+    }
+
+    async fn open_with(&mut self, device: Id, agent: &str, prompt: &str, task: Option<TaskSpec>, start: Option<volery_protocol::payload::StartChoices>) -> Id {
         let sid = volery_core::new_id().unwrap();
         let mut s = Session::create(self.acct.keyring.account, sid, Recipients::endpoint_and_clients(device)).unwrap();
-        let p = Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None };
+        let p = Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start };
         let env = s.seal_open(&self.acct.identity, &p, &session::targets(&self.roster, &[device]).unwrap()).unwrap();
         self.conn.request(Request::Send { env }).await.unwrap();
         self.sessions.insert(sid, s);
@@ -393,6 +397,44 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         b.say(tid, Payload::SessionClose).await;
         b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::SessionEnd { .. })).await;
     }
+
+    // ---- signing an agent in from the web app (mock provider) ---------------
+    {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mock_signed_in = |p: &Payload| matches!(p, Payload::DeviceInfo { agents, .. } if agents.iter().any(|a| a.id == "mock" && a.can_sign_in && a.signed_in == Some(true)));
+        let tid = b.open(nas, "terminal", "login:mock", None).await;
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut seen = String::new();
+        while !seen.contains("Paste the code") {
+            assert!(Instant::now() < deadline, "sign-in output: {seen:?}");
+            if let (_, _, Payload::AgentUpdate { updates }) = b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::AgentUpdate { .. })).await {
+                for u in updates {
+                    if let Some(d) = u["data"].as_str() {
+                        seen.push_str(&String::from_utf8_lossy(&b64.decode(d).unwrap()));
+                    }
+                }
+            }
+        }
+        assert!(seen.contains("https://example.invalid/mock/login"), "{seen}");
+        b.say(tid, Payload::TerminalInput { data: b64.encode("CODE-123\r") }).await;
+        b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::SessionEnd { .. })).await;
+        b.until(30, |(s, f, p)| s.is_none() && *f == nas && mock_signed_in(p)).await;
+    }
+
+    // ---- choosing the model and mode before the first message ------------------
+    b.rpc(nas, "agents.probe", serde_json::json!({ "agent": "mock" })).await.expect("probe starts");
+    // Models and modes are learned from any session of the agent (earlier chats
+    // here already taught the device), or from the probe.
+    let knows = |p: &Payload| matches!(p, Payload::DeviceInfo { agents, .. } if agents.iter().any(|a| a.id == "mock" && a.models.iter().any(|m| m.id == "mock-large") && a.modes.iter().any(|m| m.id == "plan") && a.model_option.as_deref() == Some("model")));
+    let latest_known = b.log.iter().rev().find(|(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { .. })).is_some_and(|(_, _, p)| knows(p));
+    if !latest_known {
+        b.until(30, |(s, f, p)| s.is_none() && *f == nas && knows(p)).await;
+    }
+    let start = volery_protocol::payload::StartChoices { mode: Some("plan".into()), config: vec![("model".into(), serde_json::json!("mock-large"))] };
+    let sid3 = b.open_with(nas, "mock", "first message", None, Some(start)).await;
+    b.until(20, is_turn_end(sid3)).await;
+    assert!(b.text_of(sid3).contains("[mode: plan, model: mock-large]"), "{}", b.text_of(sid3));
 
     // ---- paging the stored history --------------------------------------
     match b.conn.request(Request::GetRecords { session: sid, before: None, limit: 500 }).await.unwrap() {

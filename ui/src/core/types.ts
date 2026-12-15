@@ -107,6 +107,8 @@ export interface OpenSessionArgs {
   task?: TaskSpec | null;
   /** Work in a new git worktree of the repository at `cwd` on `branch`, or an existing workspace. */
   workspace?: { id: string; branch: string; base?: string | null } | null;
+  /** Mode and model to set before the first message. */
+  start?: { mode?: string | null; config: [string, string | boolean][] } | null;
 }
 
 export interface DirEntry {

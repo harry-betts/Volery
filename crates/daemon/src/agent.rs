@@ -297,6 +297,9 @@ pub struct StartSpec {
     pub mcp: Vec<McpServer>,
     /// ACP session id to resume.
     pub resume: Option<String>,
+    /// Mode and model to set before the first message.
+    #[serde(default)]
+    pub initial: Option<volery_protocol::payload::StartChoices>,
 }
 
 /// Agent processes shared by sessions that use the same agent command (ACP
@@ -374,6 +377,24 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             let _ = ev.send(SessEvent::Started { agent_name: st.name, acp_session: st.id.to_string() });
             controls.modes = st.modes;
             controls.config_options = st.config_options;
+            // The person's choices from the new-chat form, before the first prompt.
+            if let Some(init) = &start.initial {
+                if let Some(m) = &init.mode
+                    && agent.set_mode(&st.id, m).await.is_ok()
+                    && let Some(o) = controls.modes.as_mut().and_then(Value::as_object_mut)
+                {
+                    o.insert("currentModeId".into(), Value::String(m.clone()));
+                }
+                for (id, value) in &init.config {
+                    match agent.set_config_option(&st.id, id, value).await {
+                        Ok(Some(opts)) => controls.config_options = Some(opts),
+                        Ok(None) => controls.set_value(id, value),
+                        Err(e) => {
+                            let _ = ev.send(SessEvent::Record { payload: Payload::Error { message: format!("couldn't set {id}: {e}") } });
+                        }
+                    }
+                }
+            }
             if let Some(p) = controls.payload() {
                 let _ = ev.send(SessEvent::Record { payload: p });
             }

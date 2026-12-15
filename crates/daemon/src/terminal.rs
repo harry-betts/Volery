@@ -50,9 +50,21 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
         }
     };
     set_size(&master, 100, 30);
+    // A login shell, or a given command (an agent's sign-in).
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/sh".into());
-    let mut cmd = std::process::Command::new(&shell);
-    cmd.arg("-l").current_dir(&start.cwd).env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+    let mut cmd = match start.spec.command.split_first() {
+        Some((prog, args)) => {
+            let mut c = std::process::Command::new(prog);
+            c.args(args);
+            c
+        }
+        None => {
+            let mut c = std::process::Command::new(&shell);
+            c.arg("-l");
+            c
+        }
+    };
+    cmd.current_dir(&start.cwd).env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
     let (Ok(i), Ok(o), Ok(e)) = (slave.try_clone(), slave.try_clone(), slave.try_clone()) else {
         let _ = ev.send(SessEvent::Failed { error: "couldn't set up the terminal".into() });
         return;
@@ -79,6 +91,9 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
             return;
         }
     };
+    // The Command still holds the PTY's child side: close every copy, or the
+    // master never sees end-of-file when the program exits.
+    drop(cmd);
     drop(slave);
     let _ = ev.send(SessEvent::Started { agent_name: Some("Terminal".into()), acp_session: String::new() });
 
@@ -142,6 +157,13 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                 }
             },
             _ = flush.tick() => {
+                // Backstop: the program may exit while something still holds the PTY open.
+                if let Ok(Some(st)) = child.try_wait() {
+                    if !pending.is_empty() {
+                        let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": B64.encode(std::mem::take(&mut pending)) })] });
+                    }
+                    break match st.code() { Some(0) | None => "the program exited".to_owned(), Some(c) => format!("the program exited with code {c}") };
+                }
                 if !pending.is_empty() {
                     let data = B64.encode(std::mem::take(&mut pending));
                     let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": data })] });

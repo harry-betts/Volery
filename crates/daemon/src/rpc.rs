@@ -30,9 +30,21 @@ impl Daemon {
             }
         };
         let Payload::RpcRequest { id, method, params } = payload else { return };
+        // Learning an agent's models needs the supervisor: answered here.
+        if method == "agents.refresh" {
+            self.refresh_sign_in();
+            self.rpc_reply(from, id, Ok(json!({})), false).await;
+            return;
+        }
+        if method == "agents.probe" {
+            let agent = params.get("agent").and_then(Value::as_str).unwrap_or_default().to_owned();
+            let result = self.probe(&agent).map(|_| json!({ "probing": true }));
+            self.rpc_reply(from, id, result, false).await;
+            return;
+        }
         let allowed = self.policy().allowed_cwds;
         let admin = self.roster.is_admin(&from);
-        let agents = config::agent_infos(&self.agents);
+        let agents = self.agent_list();
         let ev = self.ev_tx.clone();
         // Work happens off the main loop; the reply comes back as an event.
         tokio::spawn(async move {

@@ -2,6 +2,7 @@ import { ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Field, Modal, Spinner, inputClass } from "../components/ui";
+import { SignIn } from "../components/SignIn";
 import { core } from "../core";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { PermissionDefault } from "../generated/PermissionDefault";
@@ -152,6 +153,33 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
       <p className="text-[13px] leading-relaxed text-muted">
         {p.label === "Ollama on this device" ? "Runs on this device; nothing leaves it." : "Calls go from this device to the provider with your key; you pay the provider directly."} The orchestrator only gets the fleet tools for a task's granted devices, and can't approve anything.
       </p>
+    </div>
+  );
+}
+
+function AgentsList({ id, online }: { id: string; online: boolean }) {
+  const agents = useStore((s) => s.info[id]?.agents ?? []);
+  const [signing, setSigning] = useState<string | null>(null);
+  if (!agents.length) return <p className="text-[14px] text-muted">No agents found on this device.</p>;
+  return (
+    <div className="divide-y divide-border">
+      {agents.map((a) => (
+        <div key={a.id} className="flex items-center gap-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="text-[14.5px]">{a.name}</div>
+            <div className="text-[12.5px] text-muted">
+              {a.signed_in === true ? "Signed in" : a.signed_in === false ? "Not signed in" : "Sign-in status unknown"}
+              {a.models.length > 0 && ` · ${a.models.length} model${a.models.length === 1 ? "" : "s"}`}
+            </div>
+          </div>
+          {a.can_sign_in && (
+            <Button size="sm" variant={a.signed_in === false ? "primary" : "ghost"} disabled={!online} onClick={() => setSigning(a.id)}>
+              {a.signed_in === true ? "Sign in again" : "Sign in"}
+            </Button>
+          )}
+        </div>
+      ))}
+      {signing && <SignIn device={id} agent={signing} onClose={() => setSigning(null)} />}
     </div>
   );
 }
@@ -315,10 +343,14 @@ export function DeviceSettings({ id }: { id: string }) {
               <code>{d.safetyCode}</code>
             </dd>
           </dl>
-          <Field label="Notes for the orchestrator" hint="What this machine is for, where things live. Shown to the orchestrator in tasks. Stored in this browser.">
+          <Field label="Notes for the orchestrator" hint="What this machine is for, where things live. Shown to the orchestrator in tasks. Synced, encrypted, between your browsers.">
             <textarea className={`${inputClass} h-20 resize-y py-2`} value={note} onChange={(e) => setNote(id, e.target.value)} placeholder="e.g. Media + backups. ZFS pool at /mnt/tank." />
           </Field>
         </div>
+      </Section>
+
+      <Section title="Agents" hint="AI agents installed on this device. Sign them in to their providers from here; the credentials stay on the device.">
+        <AgentsList id={id} online={online} />
       </Section>
 
       <Section title="Permissions" hint="What the agents on this device may do without asking.">

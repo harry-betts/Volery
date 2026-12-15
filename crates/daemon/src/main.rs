@@ -59,6 +59,8 @@ async fn main() {
     match args.first().map(String::as_str) {
         Some("mock-agent") => mock::main().await,
         Some("orchestrator-agent") => byok::main().await,
+        // Pretend provider sign-in for the mock agent (tests and demos).
+        Some("mock-login") => mock_login(args.get(1).map(String::as_str) == Some("--status")),
         Some("fleet-mcp") => fleet::mcp_main(&args[1..]).await,
         Some("join") => {
             init_logs();
@@ -214,4 +216,24 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
     std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
     println!("Installed the signed update to {}. Restart the service (running agents keep going in sessiond).", exe.display());
     Ok(())
+}
+
+/// `voleryd mock-login [--status]`: a stand-in for a provider's CLI sign-in:
+/// prints a link, reads a pasted code, remembers being signed in.
+fn mock_login(status: bool) {
+    let marker = config::home().join("mock-signed-in");
+    if status {
+        std::process::exit(if marker.exists() { 0 } else { 1 });
+    }
+    println!("To sign in to the mock provider, open:\n\n  https://example.invalid/mock/login?device=demo\n");
+    print!("Paste the code shown after signing in: ");
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let mut code = String::new();
+    let _ = std::io::stdin().read_line(&mut code);
+    if code.trim().is_empty() {
+        eprintln!("No code entered.");
+        std::process::exit(1);
+    }
+    let _ = std::fs::write(&marker, "ok");
+    println!("Signed in.");
 }

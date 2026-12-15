@@ -24,19 +24,27 @@ function fromB64(s: string) {
 
 const key = (device: string, cwd: string) => `volery-term:${device}:${cwd}`;
 
-export function TerminalView({ device, cwd }: { device: string; cwd: string }) {
+/** `login`: run that agent's sign-in instead of a shell (a fresh one each time). */
+export function TerminalView({ device, cwd, login, onOutput, onSession }: { device: string; cwd: string; login?: string; onOutput?: (text: string) => void; onSession?: (sid: string, ended: boolean) => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const [sid, setSid] = useState<string | null>(() => localStorage.getItem(key(device, cwd)));
+  const [sid, setSid] = useState<string | null>(() => (login ? null : localStorage.getItem(key(device, cwd))));
   const [ended, setEnded] = useState(false);
+  const output = useRef(onOutput);
+  output.current = onOutput;
+
+  useEffect(() => {
+    if (sid) onSession?.(sid, ended);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sid, ended]);
 
   // Start (or reattach to) the shell.
   useEffect(() => {
     if (sid && getState().sessions[sid]?.status !== "ended") return;
     let cancelled = false;
-    void core.openSession({ device, agent: "terminal", cwd, title: "Terminal", prompt: "" }).then(
+    void core.openSession({ device, agent: "terminal", cwd, title: login ? "Sign in" : "Terminal", prompt: login ? `login:${login}` : "" }).then(
       ({ session }) => {
         if (cancelled) return;
-        localStorage.setItem(key(device, cwd), session);
+        if (!login) localStorage.setItem(key(device, cwd), session);
         setSid(session);
         setEnded(false);
       },
@@ -97,7 +105,12 @@ export function TerminalView({ device, cwd }: { device: string; cwd: string }) {
         term.write(fromB64(p.data));
       } else if (p.type === "agent_update" && ev.kind === "live") {
         drewSnapshot = true;
-        for (const u of p.updates as { sessionUpdate?: string; data?: string }[]) if (u.sessionUpdate === "terminal_output" && u.data) term.write(fromB64(u.data));
+        for (const u of p.updates as { sessionUpdate?: string; data?: string }[])
+          if (u.sessionUpdate === "terminal_output" && u.data) {
+            const bytes = fromB64(u.data);
+            term.write(bytes);
+            output.current?.(new TextDecoder().decode(bytes));
+          }
       } else if (p.type === "session_end") {
         setEnded(true);
       }
@@ -118,10 +131,12 @@ export function TerminalView({ device, cwd }: { device: string; cwd: string }) {
       <div ref={host} className="min-h-0 flex-1" />
       {ended && (
         <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-border bg-surface px-4 py-2 text-[13.5px] text-muted">
-          <span className="flex-1">The shell exited.</span>
-          <Button size="sm" onClick={() => setSid(null)}>
-            <RotateCcw className="size-4" /> New terminal
-          </Button>
+          <span className="flex-1">{login ? "Sign-in finished." : "The shell exited."}</span>
+          {!login && (
+            <Button size="sm" onClick={() => setSid(null)}>
+              <RotateCcw className="size-4" /> New terminal
+            </Button>
+          )}
         </div>
       )}
     </div>

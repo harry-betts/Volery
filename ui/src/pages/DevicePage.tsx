@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ChatItems, Composer } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
+import { SignIn } from "../components/SignIn";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
@@ -71,6 +72,18 @@ function NewChat({ device }: { device: string }) {
   const navigate = useNavigate();
   const agents = info?.agents ?? [];
   const chosen = agent || agents[0]?.id || "";
+  const current = agents.find((a) => a.id === chosen);
+  const [model, setModel] = useState("");
+  const [mode, setMode] = useState("");
+  const [signingIn, setSigningIn] = useState(false);
+  const probed = useRef(new Set<string>());
+  // The device learns an agent's models the first time (no prompt, nothing spent).
+  useEffect(() => {
+    if (!online || !current || current.models.length || current.modes.length || current.signed_in === false || current.id === "volery-orchestrator") return;
+    if (probed.current.has(current.id)) return;
+    probed.current.add(current.id);
+    void core.rpc(device, "agents.probe", { agent: current.id }).catch(() => {});
+  }, [online, current, device]);
 
   return (
     <div className="flex h-full flex-col">
@@ -84,10 +97,31 @@ function NewChat({ device }: { device: string }) {
                 ? "The agent runs on that machine with its own tools. Anything risky asks you first."
                 : "No agents were found on this device. Install Claude Code, Hermes, Codex or another ACP agent there."}
           </p>
+          {current?.signed_in === false && (
+            <div className="mx-auto mt-6 flex max-w-xl items-center gap-3 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-left text-[14px]">
+              <span className="flex-1 text-fg-soft">
+                {current.name} isn't signed in on {name}.
+              </span>
+              {current.can_sign_in && online && (
+                <Button size="sm" variant="primary" onClick={() => setSigningIn(true)}>
+                  Sign in
+                </Button>
+              )}
+            </div>
+          )}
+          {signingIn && current && <SignIn device={device} agent={current.id} onClose={() => setSigningIn(false)} />}
           {agents.length > 0 && (
             <div className="mx-auto mt-8 grid max-w-xl grid-cols-1 gap-4 text-left sm:grid-cols-2">
               <Field label="Agent">
-                <select className={inputClass} value={chosen} onChange={(e) => setAgent(e.target.value)}>
+                <select
+                  className={inputClass}
+                  value={chosen}
+                  onChange={(e) => {
+                    setAgent(e.target.value);
+                    setModel("");
+                    setMode("");
+                  }}
+                >
                   {agents.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -95,6 +129,28 @@ function NewChat({ device }: { device: string }) {
                   ))}
                 </select>
               </Field>
+              <Field label="Model">
+                <select className={inputClass} value={model} onChange={(e) => setModel(e.target.value)} disabled={!current?.models.length}>
+                  <option value="">{current?.models.length ? "Agent's default" : current?.signed_in === false ? "Sign in first" : "Loading models…"}</option>
+                  {current?.models.map((m) => (
+                    <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {current && current.modes.length > 1 && (
+                <Field label="Mode">
+                  <select className={inputClass} value={mode} onChange={(e) => setMode(e.target.value)}>
+                    <option value="">Agent's default</option>
+                    {current.modes.map((m) => (
+                      <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              )}
               <Field label="Folder" hint="Leave empty for the home folder.">
                 <div className="flex gap-2">
                   <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
@@ -139,6 +195,7 @@ function NewChat({ device }: { device: string }) {
                 title: null,
                 prompt: text,
                 workspace: b ? { id: "", branch: b } : null,
+                start: model || mode ? { mode: mode || null, config: model && current?.model_option ? [[current.model_option, model]] : [] } : null,
               });
               navigate(`/device/${device}/s/${session}`);
             }}

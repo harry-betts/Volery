@@ -490,7 +490,8 @@ impl Client {
     /// Opens a session on `device`. Returns `{session, envelope}`.
     #[wasm_bindgen(js_name = openSession)]
     #[allow(clippy::too_many_arguments)]
-    pub fn open_session(&mut self, device: &str, agent: &str, cwd: &str, title: Option<String>, prompt: &str, task: JsValue, workspace: JsValue) -> Result<JsValue, JsError> {
+    pub fn open_session(&mut self, device: &str, agent: &str, cwd: &str, title: Option<String>, prompt: &str, task: JsValue, workspace: JsValue, start: JsValue) -> Result<JsValue, JsError> {
+        let start: Option<volery_protocol::payload::StartChoices> = if start.is_null() || start.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(start)?) };
         let workspace: Option<volery_protocol::payload::WorkspaceRequest> = if workspace.is_null() || workspace.is_undefined() { None } else { Some(serde_wasm_bindgen::from_value(workspace)?) };
         let roster = self.roster.as_ref().ok_or_else(|| JsError::new("no roster"))?;
         let dev = id(device)?;
@@ -507,7 +508,7 @@ impl Client {
         }
         let sid = volery_core::new_id().map_err(js)?;
         let mut s = Session::create(self.keyring.account, sid, Recipients::endpoint_and_clients(dev)).map_err(js)?;
-        let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task, workspace };
+        let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task, workspace, start };
         let env = s.seal_open(&self.me, &p, &session::targets(roster, &[dev]).map_err(js)?).map_err(js)?;
         self.sessions.insert(sid, s);
         #[derive(Serialize)]
