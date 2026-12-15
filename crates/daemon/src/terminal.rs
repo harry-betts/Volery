@@ -316,7 +316,7 @@ mod tests {
         // `set -m`: the job gets its own process group, like in an interactive shell.
         let script = "set -m; sleep 300 & echo $! > job.pid; sleep 300";
         let spec = AgentSpec { id: AGENT_ID.into(), name: "Terminal".into(), command: vec!["/bin/sh".into(), "-c".into(), script.into()], login: None, status: None };
-        let start = StartSpec { spec, cwd: dir.clone(), prompt: None, mcp: vec![], resume: None, initial: None };
+        let start = StartSpec { spec, cwd: dir.clone(), prompt: None, mcp: vec![], resume: None, initial: None, probe: false };
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
         let task = tokio::spawn(run(start, cmd_rx, ev_tx));
