@@ -32,11 +32,38 @@ impl Stream {
     }
 }
 
+/// Where the socket for `path` really lives. Socket paths are limited to
+/// about 100 bytes (104 on macOS): a longer one (a deep `VOLERY_HOME`, macOS's
+/// temporary folders) moves to a private per-user folder in `/tmp`, under a
+/// name derived from `path`, so two state folders still never share one.
+#[cfg(unix)]
+fn socket_path(path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::os::unix::{ffi::OsStrExt, fs::DirBuilderExt, fs::MetadataExt};
+    if path.as_os_str().as_bytes().len() <= 100 {
+        return Ok(path.to_path_buf());
+    }
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    let dir = std::path::PathBuf::from(format!("/tmp/volery-{uid}"));
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    // Only a folder of ours that nobody else can enter.
+    let m = std::fs::symlink_metadata(&dir)?;
+    if !m.is_dir() || m.uid() != uid || m.mode() & 0o077 != 0 {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} isn't a private folder of this user", dir.display())));
+    }
+    let h = volery_crypto::hash::digest32("volery-socket", path.as_os_str().as_bytes());
+    Ok(dir.join(format!("{}.sock", hex::encode(&h[..12]))))
+}
+
 /// Connects to the listener at `path`.
 pub async fn connect(path: &Path) -> io::Result<Stream> {
     #[cfg(unix)]
     {
-        Ok(Stream(tokio::net::UnixStream::connect(path).await?))
+        Ok(Stream(tokio::net::UnixStream::connect(socket_path(path)?).await?))
     }
     #[cfg(windows)]
     {
@@ -71,10 +98,11 @@ impl Listener {
     pub fn bind(path: &Path) -> io::Result<Listener> {
         #[cfg(unix)]
         {
-            let _ = std::fs::remove_file(path);
-            let inner = tokio::net::UnixListener::bind(path)?;
+            let path = socket_path(path)?;
+            let _ = std::fs::remove_file(&path);
+            let inner = tokio::net::UnixListener::bind(&path)?;
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
             Ok(Listener { inner })
         }
         #[cfg(windows)]
@@ -217,6 +245,24 @@ mod tests {
             w.write_all(format!("hi{i}\n").as_bytes()).await.unwrap();
             assert_eq!(BufReader::new(r).lines().next_line().await.unwrap().unwrap(), format!("echo hi{i}"));
         }
+        server.await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A state folder deeper than a socket path may be (macOS's temporary
+    /// folders, a long VOLERY_HOME) still works.
+    #[tokio::test]
+    async fn long_paths_work() {
+        let dir = std::env::temp_dir().join(format!("volery-ipc-long-{}-{}", std::process::id(), "x".repeat(90)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sessiond.sock");
+        let mut l = Listener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (_, mut w) = l.accept().await.unwrap().into_split();
+            w.write_all(b"ok\n").await.unwrap();
+        });
+        let (r, _w) = connect(&path).await.unwrap().into_split();
+        assert_eq!(BufReader::new(r).lines().next_line().await.unwrap().unwrap(), "ok");
         server.await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
