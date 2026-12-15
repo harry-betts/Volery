@@ -357,25 +357,27 @@ impl Agent {
         Ok(i)
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
-        self.request_opt(method, params, None).await
-    }
-
     async fn request_within(&self, method: &str, params: Value, limit: Duration) -> Result<Value, String> {
         self.request_opt(method, params, Some(limit)).await
     }
 
-    async fn request_opt(&self, method: &str, params: Value, limit: Option<Duration>) -> Result<Value, String> {
+    /// Writes a request; the receiver gets its answer.
+    async fn send_request(&self, method: &str, params: Value) -> Result<(u64, oneshot::Receiver<Result<Value, String>>), String> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.waiters.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        if let Err(e) = write_line(&self.stdin, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await {
+            self.waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            return Err(with_tail(&format!("couldn't talk to the agent: {e}"), &self.stderr));
+        }
+        Ok((id, rx))
+    }
+
+    async fn request_opt(&self, method: &str, params: Value, limit: Option<Duration>) -> Result<Value, String> {
+        let (id, rx) = self.send_request(method, params).await?;
         let forget = || {
             self.waiters.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         };
-        if let Err(e) = write_line(&self.stdin, &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await {
-            forget();
-            return Err(with_tail(&format!("couldn't talk to the agent: {e}"), &self.stderr));
-        }
         let answer = match limit {
             None => rx.await,
             Some(d) => match tokio::time::timeout(d, rx).await {
@@ -457,7 +459,15 @@ impl Agent {
     }
 
     /// `session/prompt`; resolves when the turn ends. Returns the stop reason.
-    pub async fn prompt(&self, session: &SessionId, text: &str, images: &[volery_protocol::payload::Attachment]) -> Result<String, String> {
+    /// Sends `session/prompt` and returns the wait for its stop reason. Once
+    /// this returns, the agent has the prompt: a `session/cancel` sent after
+    /// it can't overtake it (and leave the turn running to the end).
+    pub async fn start_prompt(
+        &self,
+        session: &SessionId,
+        text: &str,
+        images: &[volery_protocol::payload::Attachment],
+    ) -> Result<impl std::future::Future<Output = Result<String, String>> + Send + 'static, String> {
         let mut blocks = vec![ContentBlock::Text(TextContent::new(text))];
         if !images.is_empty() {
             if !self.initialize().await?.images {
@@ -466,9 +476,13 @@ impl Agent {
             blocks.extend(images.iter().map(|i| ContentBlock::Image(ImageContent::new(i.data.clone(), i.mime_type.clone()))));
         }
         let req = PromptRequest::new(session.clone(), blocks);
-        let resp = self.request("session/prompt", serde_json::to_value(req).map_err(|e| e.to_string())?).await?;
-        let r: PromptResponse = serde_json::from_value(resp).map_err(|e| format!("the agent's reply couldn't be read: {e}"))?;
-        Ok(serde_json::to_value(r.stop_reason).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "end_turn".into()))
+        let (_, rx) = self.send_request("session/prompt", serde_json::to_value(req).map_err(|e| e.to_string())?).await?;
+        let tail = self.stderr.clone();
+        Ok(async move {
+            let resp = rx.await.map_err(|_| with_tail("the agent exited", &tail))??;
+            let r: PromptResponse = serde_json::from_value(resp).map_err(|e| format!("the agent's reply couldn't be read: {e}"))?;
+            Ok(serde_json::to_value(r.stop_reason).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "end_turn".into()))
+        })
     }
 
     /// `session/cancel` notification.

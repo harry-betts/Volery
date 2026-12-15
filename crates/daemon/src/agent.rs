@@ -683,10 +683,19 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         {
             busy = true;
             stopped = false;
-            let (agent, sid, tx) = (agent.clone(), acp_sid.clone(), turn_tx.clone());
-            tokio::spawn(async move {
-                let _ = tx.send(agent.prompt(&sid, &text, &images).await);
-            });
+            // The prompt is written before anything else is handled, so a Stop
+            // right after it reaches the agent after it, not before.
+            match agent.start_prompt(&acp_sid, &text, &images).await {
+                Ok(done) => {
+                    let tx = turn_tx.clone();
+                    tokio::spawn(async move {
+                        let _ = tx.send(done.await);
+                    });
+                }
+                Err(e) => {
+                    let _ = turn_tx.send(Err(e));
+                }
+            }
         }
         let next_cmd = async {
             match early.pop_front() {

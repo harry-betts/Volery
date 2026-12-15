@@ -48,4 +48,5 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 base64.workspace = true
 volery-server = { path = "../server" }
+sha2.workspace = true
 axum = { version = "0.8", default-features = false, features = ["ws", "http1", "tokio"] }

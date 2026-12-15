@@ -103,10 +103,19 @@ fn tmp(name: &str) -> std::path::PathBuf {
 }
 
 async fn start_server() -> String {
+    start_server_with(None).await
+}
+
+/// A server; with `downloads`, it also serves that folder at `/download/` (the installer's source).
+async fn start_server_with(downloads: Option<std::path::PathBuf>) -> String {
     let st = AppState::new(volery_server::db::Db::open(&tmp("db").join("v.db")).unwrap(), Config { allow_insecure_push: true, ..Config::new("e2e", Signup::First) }).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, volery_server::api(st)).await.unwrap() });
+    let app = match downloads {
+        Some(d) => volery_server::app(st, None, Some(d)),
+        None => volery_server::api(st),
+    };
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("http://{addr}")
 }
 
@@ -143,11 +152,7 @@ impl Browser {
 
     /// Enrols a new `voleryd` process (mock agent enabled) and approves it.
     async fn add_device(&mut self, server: &str, name: &str) -> (Id, Child, std::path::PathBuf) {
-        let token = match self.conn.request(Request::CreateEnrolToken).await.unwrap() {
-            Response::EnrolToken { token, .. } => token,
-            r => panic!("{r:?}"),
-        };
-        let code = JoinCode::new(server, &token, self.fpr()).unwrap();
+        let (token, code) = self.join_code(server).await;
         let home = tmp(name);
         LOGS.lock().unwrap().push(home.clone());
         let child = Command::new(voleryd_bin())
@@ -162,16 +167,34 @@ impl Browser {
             .spawn()
             .unwrap();
         eprintln!("{name} home: {}", home.display());
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let endpoint = self.approve(&token, &code, name).await;
+        (endpoint, child, home)
+    }
+
+    /// A one-time join code, as Devices → Add device makes.
+    async fn join_code(&mut self, server: &str) -> (String, JoinCode) {
+        let token = match self.conn.request(Request::CreateEnrolToken).await.unwrap() {
+            Response::EnrolToken { token, .. } => token,
+            r => panic!("{r:?}"),
+        };
+        let code = JoinCode::new(server, &token, self.fpr()).unwrap();
+        (token, code)
+    }
+
+    /// Waits for the device using `token` to ask to join, checks its pairing
+    /// proof and adds it to the account, like "Codes match, add device".
+    async fn approve(&mut self, token: &str, code: &JoinCode, name: &str) -> Id {
+        let deadline = Instant::now() + Duration::from_secs(120);
         loop {
-            let p = tokio::time::timeout(deadline - Instant::now(), self.rx.recv()).await.expect("enrol request").unwrap();
+            let left = deadline.checked_duration_since(Instant::now()).unwrap_or_default();
+            let p = tokio::time::timeout(left, self.rx.recv()).await.unwrap_or_else(|_| panic!("no join request; device logs: {}", device_logs())).unwrap();
             if let Push::EnrolPending { token: t, endpoint, sig_pk, kem_pk, mac, info_ct } = p
                 && t == token
             {
-                join::verify_enrolment(&code, &endpoint, &sig_pk, &kem_pk, &mac, &info_ct).expect("pairing MAC verifies");
+                join::verify_enrolment(code, &endpoint, &sig_pk, &kem_pk, &mac, &info_ct).expect("pairing MAC verifies");
                 let e = account::entry_for(&self.acct.keyring, Role::Device, endpoint, sig_pk, kem_pk, name).unwrap();
                 self.publish(|r| r.entries.push(e)).await;
-                return (endpoint, child, home);
+                return endpoint;
             }
         }
     }
@@ -785,3 +808,73 @@ impl Drop for SessiondGuard {
     }
 }
 
+/// The real install command, as Devices → Add device shows it: `install.sh`
+/// (Linux, macOS) or `install.ps1` (Windows) downloads voleryd from the
+/// server, checks it, asks to join, and (Windows) registers the logon task and
+/// starts voleryd. The device is approved like a browser does, then comes online.
+#[tokio::test]
+async fn the_install_command_adds_a_device() {
+    use sha2::Digest;
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // The server's downloads: this build of voleryd, named as the installer asks.
+    let downloads = tmp("downloads");
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        o => o,
+    };
+    let name = format!("voleryd-{os}-{}{}", std::env::consts::ARCH, std::env::consts::EXE_SUFFIX);
+    let bin = std::fs::read(voleryd_bin()).unwrap();
+    std::fs::write(downloads.join(&name), &bin).unwrap();
+    std::fs::write(downloads.join("SHA256SUMS"), format!("{}  {name}\n", hex::encode(sha2::Sha256::digest(&bin)))).unwrap();
+    let server = start_server_with(Some(downloads)).await;
+    let mut b = Browser::new(&server).await;
+    let (token, code) = b.join_code(&server).await;
+    let home = tmp("installed");
+    let prefix = home.join("bin");
+    LOGS.lock().unwrap().push(home.clone());
+
+    let mut cmd = if cfg!(windows) {
+        let mut c = Command::new("powershell");
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(repo.join("deploy/install.ps1")).args(["-Server", &server, "-Code", &code.encode()]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.arg(repo.join("deploy/install.sh")).arg(code.encode()).env("VOLERY_SERVER", &server).env("VOLERY_NO_SERVICE", "1");
+        c
+    };
+    let log = std::fs::File::create(home.join("install.log")).unwrap();
+    let install = cmd
+        .env("VOLERY_HOME", &home)
+        .env("VOLERY_PREFIX", &prefix)
+        .env("VOLERY_MOCK_AGENT", "1")
+        .stdin(Stdio::null())
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let device = b.approve(&token, &code, "installed").await;
+    let out = tokio::time::timeout(Duration::from_secs(120), install.wait_with_output()).await.expect("the installer finished").unwrap();
+    let log = std::fs::read_to_string(home.join("install.log")).unwrap_or_default();
+    assert!(out.status.success(), "the installer failed: {log}");
+    let installed = prefix.join(format!("voleryd{}", std::env::consts::EXE_SUFFIX));
+    assert!(installed.exists(), "voleryd installed in the chosen folder: {log}");
+
+    // Windows: the installer started voleryd itself. Elsewhere (no service here): start it the same way.
+    if !cfg!(windows) {
+        let st = Command::new(&installed).args(["run", "--background", "--home"]).arg(&home).env("VOLERY_MOCK_AGENT", "1").status().await.unwrap();
+        assert!(st.success(), "voleryd run --background");
+    }
+    b.until(60, |(s, f, p)| s.is_none() && *f == device && matches!(p, Payload::DeviceInfo { .. })).await;
+
+    // Stop it again (and on Windows remove the logon task the installer registered).
+    let st = Command::new(&installed).args(["stop", "--home"]).arg(&home).status().await.unwrap();
+    assert!(st.success(), "voleryd stop");
+    if cfg!(windows) {
+        assert!(log.contains("Volery"), "{log}");
+        let _ = Command::new("powershell").args(["-NoProfile", "-Command", "Unregister-ScheduledTask -TaskName Volery -Confirm:$false"]).status().await;
+    }
+    if let Ok(pid) = std::fs::read_to_string(home.join("sessiond.pid")) {
+        kill_pid(pid.trim(), false);
+    }
+}
