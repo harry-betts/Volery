@@ -70,7 +70,7 @@ Running agents in our cloud by default (the cloud device is opt-in and enrolled 
                                      of cipher- │
                                      text)      └── Cloud device (optional, hosted, enrolled like any device)
 
- Optional direct mode: browser ↔ device over a tailnet, same protocol, no server storage (R4+).
+ Optional direct mode (R5): browser ↔ device over a tailnet, same protocol, no server storage.
 ```
 
 - **Server** (`volery-server`): authenticates endpoints by key, routes envelopes, stores durable records and slots, keeps the per-session index, relays encrypted push, enforces quotas. Never parses payloads.
@@ -231,7 +231,7 @@ Sysadmin work uses plain-folder workspaces and gets the same terminal, diff (for
 ## 14. Decisions for the owner
 1. ~~Per-message PQ signatures~~ **Decided:** full post-quantum composite signatures on everything (§5.4).
 2. ~~Positioning~~ **Decided:** both, first-class for fleet/sysadmin and for coding, on shared foundations (§1.3).
-3. **Direct mode over a tailnet** (browser ↔ device without server storage). Recommended: yes, as an optional transport after R2.
+3. ~~Direct mode over a tailnet~~ **Decided:** yes, later (R5), as an optional transport. Same protocol and encryption; the browser connects straight to a device over Tailscale/Headscale, nothing is stored on the server for that connection, and the server stays the default path and the source of history.
 4. **Cloud device as the main paid feature.** Recommended: yes.
 
 ## 15. Roadmap
