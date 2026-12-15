@@ -1,7 +1,8 @@
 //! On-disk state, agent detection and host facts.
 //!
 //! State directory: `$VOLERY_HOME`, else `$XDG_CONFIG_HOME/volery`, else
-//! `~/.config/volery`. Secrets are written with mode 0600.
+//! `~/.config/volery` (Windows: `%APPDATA%\Volery`). Secrets are written with
+//! mode 0600 (on Windows the user's profile folder keeps them private).
 
 use std::{io::Write, path::PathBuf};
 
@@ -16,10 +17,34 @@ pub fn home() -> PathBuf {
     if let Ok(h) = std::env::var("VOLERY_HOME") {
         return PathBuf::from(h);
     }
+    #[cfg(windows)]
+    if let Some(a) = std::env::var_os("APPDATA") {
+        return PathBuf::from(a).join("Volery");
+    }
     let base = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| {
         PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())).join(".config")
     });
     base.join("volery")
+}
+
+/// The user's home folder: `$HOME`, or `%USERPROFILE%` on Windows.
+pub fn user_home() -> PathBuf {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// A canonical path without Windows' `\\?\` prefix where it isn't needed
+/// (`cmd.exe` and some tools can't use such a folder as their current one).
+pub fn plain_path(p: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = p.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    p
 }
 
 /// Joined-account state (non-secret).
@@ -290,14 +315,22 @@ const KNOWN: &[Known] = &[
     Known { id: "openclaw", name: "OpenClaw", acp: &[&["openclaw", "acp"]], npm: None, login: NONE, status: NONE },
 ];
 
-/// The program's full path, if it is an executable file on `PATH`.
+/// The program's full path, if it is an executable file on `PATH`. On
+/// Windows the `PATHEXT` extensions are tried too (`npx` is `npx.cmd`).
 pub fn which(prog: &str) -> Option<PathBuf> {
-    if prog.contains('/') {
-        let p = PathBuf::from(prog);
-        return is_executable(&p).then_some(p);
+    let candidates = |p: PathBuf| -> Vec<PathBuf> {
+        #[cfg(windows)]
+        if p.extension().is_none() {
+            let exts = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+            return exts.split(';').filter(|e| !e.is_empty()).map(|e| p.with_extension(e.trim_start_matches('.').to_ascii_lowercase())).collect();
+        }
+        vec![p]
+    };
+    if prog.contains('/') || (cfg!(windows) && prog.contains('\\')) {
+        return candidates(PathBuf::from(prog)).into_iter().find(|p| is_executable(p));
     }
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(prog)).find(|p| is_executable(p))
+    std::env::split_paths(&path).flat_map(|d| candidates(d.join(prog))).find(|p| is_executable(p))
 }
 
 fn is_executable(p: &std::path::Path) -> bool {
@@ -338,6 +371,17 @@ fn extra_bin_dirs(home: &std::path::Path) -> Vec<PathBuf> {
     nvm.sort_by_key(|p| std::cmp::Reverse(version(p)));
     v.extend(nvm.into_iter().map(|p| p.join("bin")));
     v.extend(["/usr/local/bin", "/opt/homebrew/bin", "/home/linuxbrew/.linuxbrew/bin", "/snap/bin"].map(PathBuf::from));
+    // Windows: npm's global folder, per-user installers, Scoop and WinGet.
+    #[cfg(windows)]
+    {
+        if let Some(a) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            v.push(a.join("npm"));
+        }
+        if let Some(l) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            v.extend([l.join("pnpm"), l.join("Volta").join("bin"), l.join("Microsoft").join("WinGet").join("Links"), l.join("Programs").join("Volery")]);
+        }
+        v.push(home.join("scoop").join("shims"));
+    }
     v
 }
 
@@ -357,8 +401,8 @@ fn augmented_path(current: Option<&std::ffi::OsStr>, home: &std::path::Path) -> 
 /// per user are found under a service manager and their own children (`node`)
 /// resolve. Call first thing in `main`, before any thread exists.
 pub fn augment_path() {
-    let Some(home) = std::env::var_os("HOME") else { return };
-    let path = augmented_path(std::env::var_os("PATH").as_deref(), std::path::Path::new(&home));
+    let home = user_home();
+    let path = augmented_path(std::env::var_os("PATH").as_deref(), &home);
     // SAFETY: called at the very start of `main`, before any other thread is
     // started, so nothing can read the environment concurrently.
     unsafe { std::env::set_var("PATH", path) };
@@ -567,8 +611,7 @@ fn credentials_present(items: &[String], home: &std::path::Path) -> Option<bool>
 async fn check_one(cmd: Vec<String>) -> Option<Option<bool>> {
     let (prog, args) = cmd.split_first()?;
     if prog == CREDENTIALS {
-        let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-        return Some(credentials_present(args, &home));
+        return Some(credentials_present(args, &user_home()));
     }
     let run = tokio::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).output();
     // The output may contain account details: it is only parsed, never logged.
@@ -611,6 +654,10 @@ pub async fn sign_in_status(specs: &[AgentSpec]) -> std::collections::HashMap<St
 // ---- host facts ------------------------------------------------------------
 
 pub fn hostname() -> String {
+    #[cfg(windows)]
+    if let Ok(n) = std::env::var("COMPUTERNAME") {
+        return n;
+    }
     std::fs::read_to_string("/etc/hostname")
         .ok()
         .map(|s| s.trim().to_owned())
@@ -628,7 +675,11 @@ pub fn os_name() -> String {
             }
         }
     }
-    std::env::consts::OS.to_owned()
+    match std::env::consts::OS {
+        "windows" => "Windows".into(),
+        "macos" => "macOS".into(),
+        os => os.to_owned(),
+    }
 }
 
 pub fn load() -> Option<Load> {
@@ -649,7 +700,7 @@ pub fn load() -> Option<Load> {
 /// Resolves a requested working directory against policy. `allowed` empty means
 /// "the home directory and below".
 pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, String> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".into()));
+    let home = user_home();
     let want = if requested.trim().is_empty() {
         home.clone()
     } else if let Some(rest) = requested.strip_prefix("~/") {
@@ -659,13 +710,13 @@ pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, Strin
     } else {
         PathBuf::from(requested)
     };
-    let want = want.canonicalize().map_err(|e| format!("{}: {e}", want.display()))?;
+    let want = plain_path(want.canonicalize().map_err(|e| format!("{}: {e}", want.display()))?);
     let roots: Vec<PathBuf> = if allowed.is_empty() {
         vec![home]
     } else {
-        allowed.iter().map(|a| if let Some(r) = a.strip_prefix("~/") { PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(r) } else { PathBuf::from(a) }).collect()
+        allowed.iter().map(|a| if let Some(r) = a.strip_prefix("~/") { user_home().join(r) } else { PathBuf::from(a) }).collect()
     };
-    if roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| want.starts_with(&r)) {
+    if roots.iter().filter_map(|r| r.canonicalize().ok()).map(plain_path).any(|r| want.starts_with(&r)) {
         Ok(want)
     } else {
         Err(format!("{} is outside the folders this device allows", want.display()))

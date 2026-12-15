@@ -2572,6 +2572,7 @@ dependencies = [
  "volery-protocol",
  "volery-push",
  "volery-server",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

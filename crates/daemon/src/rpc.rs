@@ -228,10 +228,30 @@ fn text(params: &Value, key: &str, max: usize) -> Result<String, String> {
 }
 
 async fn run_in(dir: &Path, prog: &str, args: &[&str], secs: u64) -> Result<(i32, String), String> {
-    let out = tokio::time::timeout(
-        Duration::from_secs(secs),
-        tokio::process::Command::new(prog).current_dir(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).kill_on_drop(true).output(),
-    )
+    let mut cmd = tokio::process::Command::new(prog);
+    cmd.current_dir(dir).args(args);
+    run_cmd(cmd, prog, secs).await
+}
+
+/// A command line typed by the person, run by the device's shell: `sh -c`,
+/// or `cmd /C` on Windows (where `&&` works; Windows PowerShell's doesn't).
+async fn run_shell(dir: &Path, line: &str, secs: u64) -> Result<(i32, String), String> {
+    #[cfg(windows)]
+    {
+        let mut cmd = tokio::process::Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
+        // As typed: cmd.exe doesn't follow the usual argument quoting.
+        cmd.current_dir(dir).raw_arg("/d /s /c \"").raw_arg(line).raw_arg("\"");
+        run_cmd(cmd, "cmd", secs).await
+    }
+    #[cfg(not(windows))]
+    {
+        run_in(dir, "sh", &["-c", line], secs).await
+    }
+}
+
+async fn run_cmd(mut cmd: tokio::process::Command, prog: &str, secs: u64) -> Result<(i32, String), String> {
+    crate::procs::own_group(&mut cmd);
+    let out = tokio::time::timeout(Duration::from_secs(secs), cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).kill_on_drop(true).output())
     .await
     .map_err(|_| format!("{prog} took longer than {secs}s"))?
     .map_err(|e| format!("{prog}: {e}"))?;
@@ -306,7 +326,7 @@ async fn shell_run(params: &Value, allowed: &[String]) -> Result<Value, String> 
     let cmd = text(params, "command", 4000)?;
     let secs = params.get("timeoutSecs").and_then(Value::as_u64).unwrap_or(120).clamp(1, 600);
     let started = std::time::Instant::now();
-    let (code, out) = run_in(&dir, "sh", &["-c", &cmd], secs).await?;
+    let (code, out) = run_shell(&dir, &cmd, secs).await?;
     Ok(json!({ "exitCode": code, "output": out, "ms": started.elapsed().as_millis() as u64 }))
 }
 

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! voleryd join <code> [--name NAME] [--no-run]   enrol this machine (code from the web app)
-//! voleryd run                                    run (what the service unit starts)
+//! voleryd run [--background]                     run (what the service starts)
+//! voleryd stop                                   stop a voleryd started with --background
 //! voleryd status                                 show account, server and agents
 //! voleryd agents                                 list detected agents
 //! voleryd update [--check]                       install a signed update
@@ -10,16 +11,19 @@
 //! voleryd mock-agent                             scripted ACP agent for testing
 //! ```
 //!
-//! Set `VOLERY_MOCK_AGENT=1` to offer the mock agent, `VOLERY_HOME` to change
-//! the state directory, `RUST_LOG=debug` for verbose logs.
+//! Set `VOLERY_MOCK_AGENT=1` to offer the mock agent, `VOLERY_HOME` (or
+//! `--home <dir>`) to change the state directory, `RUST_LOG=debug` for verbose logs.
 
 mod acp;
 mod agent;
 mod byok;
 mod config;
 mod fleet;
+mod ipc;
 mod mock;
 mod orchestrate;
+mod procs;
+mod pty;
 mod rpc;
 mod run;
 mod sessiond;
@@ -48,14 +52,16 @@ usage:
         Devices -> Add device. --name proposes a device name (you can change it
         when you approve); --no-run stops after joining instead of running.
   voleryd run              Run the daemon (what the service starts).
+  voleryd run --background Start it in the background (no window) and return.
+  voleryd stop             Stop a voleryd started in the background.
   voleryd status           Show the account, server and detected agents.
   voleryd agents           List the agents found on this machine.
   voleryd update [--check] Install a signed update from your server.
   voleryd leave            Forget this machine's keys.
   voleryd help             Show this help.
 
-Environment: VOLERY_HOME (state folder), VOLERY_MOCK_AGENT=1 (a free test agent),
-RUST_LOG=debug (verbose logs).
+Options: --home <dir> (state folder; or the VOLERY_HOME variable).
+Environment: VOLERY_MOCK_AGENT=1 (a free test agent), RUST_LOG=debug (verbose logs).
 ";
 
 fn usage(code: i32) -> ! {
@@ -107,16 +113,32 @@ fn init_logs() {
 }
 
 fn main() {
+    // `--home <dir>` anywhere: the state folder (a Windows logon task can't set
+    // environment variables). Set before any thread starts.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--home") {
+        match args.get(i + 1) {
+            // SAFETY: nothing else runs yet, so nothing reads the environment concurrently.
+            Some(dir) => unsafe { std::env::set_var("VOLERY_HOME", dir) },
+            None => {
+                eprintln!("error: --home needs a folder");
+                std::process::exit(2);
+            }
+        }
+    }
     // Agents installed per user live outside a service manager's PATH.
     config::augment_path();
     tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime").block_on(cli());
 }
 
 async fn cli() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(i) = args.iter().position(|a| a == "--home") {
+        args.drain(i..(i + 2).min(args.len()));
+    }
     let paths = Paths::new(config::home());
     let cmd = args.first().map(String::as_str);
-    let user_facing = matches!(cmd, Some("join" | "run" | "status" | "agents" | "update" | "leave"));
+    let user_facing = matches!(cmd, Some("join" | "run" | "stop" | "status" | "agents" | "update" | "leave"));
     if matches!(cmd, Some("-h" | "--help" | "help")) || (user_facing && wants_help(&args[1..])) {
         usage(0);
     }
@@ -147,10 +169,14 @@ async fn cli() {
             init_logs();
             sessiond::main().await
         }
+        Some("run") if args.iter().any(|a| a == "--background") => background_cmd().await,
         Some("run") => {
             init_logs();
             run_cmd(paths).await;
         }
+        Some("stop") => stop_cmd().await,
+        // Started by `run --background`: keeps `voleryd run` going, like a service manager.
+        Some("supervise") => supervise_cmd().await,
         Some("status") => match (paths.state(), paths.identity()) {
             (Some(s), Some(id)) => {
                 println!("server:       {}", s.server);
@@ -194,9 +220,129 @@ async fn run_cmd(paths: Paths) {
             std::process::exit(1);
         }
     };
+    // For `voleryd stop`.
+    let _ = std::fs::write(config::home().join(PID_FILE), std::process::id().to_string());
     d.fleet_mcp = Some(fleet::provider());
     fleet::serve_local(&d).await;
     d.run(ev_rx).await;
+}
+
+const PID_FILE: &str = "voleryd.pid";
+const SUPERVISOR_PID_FILE: &str = "voleryd-supervisor.pid";
+
+/// `voleryd run --background`: starts a detached supervisor (no console
+/// window on Windows) that runs `voleryd run` and restarts it if it stops
+/// while this machine is still joined, and returns. Its log is in the state folder.
+async fn background_cmd() {
+    let home = config::home();
+    if daemon_running().await {
+        println!("voleryd is already running for {}.", home.display());
+        return;
+    }
+    if Paths::new(home.clone()).state().is_none() {
+        eprintln!("error: this machine hasn't joined a Volery account yet (state folder {}). Run `voleryd join <code>` first.", home.display());
+        std::process::exit(1);
+    }
+    let _ = std::fs::create_dir_all(&home);
+    let log_path = home.join("voleryd.log");
+    let (exe, log) = match (std::env::current_exe(), std::fs::OpenOptions::new().create(true).append(true).open(&log_path)) {
+        (Ok(e), Ok(l)) => (e, l),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("error: couldn't start voleryd: {e}");
+            std::process::exit(1);
+        }
+    };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("supervise").env("VOLERY_HOME", &home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(log);
+    procs::detach(&mut cmd);
+    if let Err(e) = cmd.spawn() {
+        eprintln!("error: couldn't start voleryd: {e}");
+        std::process::exit(1);
+    }
+    for _ in 0..50 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if daemon_running().await {
+            println!("voleryd is running in the background. Its log is {}.", log_path.display());
+            return;
+        }
+    }
+    eprintln!("error: voleryd didn't start. See its log: {}", log_path.display());
+    std::process::exit(1);
+}
+
+/// `voleryd supervise`: runs `voleryd run` and starts it again (after 5 s,
+/// doubling up to a minute) whenever it stops while this machine still has
+/// its account; a removed device deletes its keys before exiting, which ends this.
+async fn supervise_cmd() {
+    let home = config::home();
+    let _ = std::fs::write(home.join(SUPERVISOR_PID_FILE), std::process::id().to_string());
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut wait = Duration::from_secs(5);
+    loop {
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(home.join("voleryd.log"));
+        let mut cmd = tokio::process::Command::new(&exe);
+        cmd.arg("run").env("VOLERY_HOME", &home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        if let Ok(l) = log {
+            cmd.stderr(l);
+        }
+        let started = std::time::Instant::now();
+        let status = match cmd.spawn() {
+            Ok(mut child) => child.wait().await.ok(),
+            Err(e) => {
+                eprintln!("voleryd supervise: couldn't start voleryd: {e}");
+                None
+            }
+        };
+        if Paths::new(home.clone()).state().is_none() {
+            break;
+        }
+        // A run that lasted a while was healthy: start again soon.
+        if started.elapsed() > Duration::from_secs(600) {
+            wait = Duration::from_secs(5);
+        }
+        eprintln!("voleryd stopped ({}); starting it again in {}s", status.map(|s| s.to_string()).unwrap_or_else(|| "didn't start".into()), wait.as_secs());
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+    let _ = std::fs::remove_file(home.join(SUPERVISOR_PID_FILE));
+}
+
+/// `voleryd stop`: stops the voleryd serving this state folder (not sessiond,
+/// so open chats keep running and are picked up again on the next start).
+async fn stop_cmd() {
+    if !daemon_running().await {
+        println!("voleryd isn't running for {}.", config::home().display());
+        return;
+    }
+    if stop_daemon().await {
+        println!("Stopped voleryd.");
+    } else {
+        eprintln!("error: couldn't stop voleryd. Its process id is in {}.", config::home().join(PID_FILE).display());
+        std::process::exit(1);
+    }
+}
+
+/// Stops the `voleryd run` recorded in the pid file, if it's really ours
+/// (its supervisor first, so it isn't started again).
+async fn stop_daemon() -> bool {
+    let sup = std::fs::read_to_string(config::home().join(SUPERVISOR_PID_FILE)).ok().and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1);
+    if let Some(sup) = sup.filter(|p| procs::is_voleryd(*p, "supervise")) {
+        procs::stop(sup, true);
+    }
+    let _ = std::fs::remove_file(config::home().join(SUPERVISOR_PID_FILE));
+    let pid = std::fs::read_to_string(config::home().join(PID_FILE)).ok().and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1);
+    let Some(pid) = pid.filter(|p| procs::is_voleryd(*p, "run") || procs::is_voleryd(*p, "join")) else { return false };
+    for (force, wait) in [(false, 50), (true, 20)] {
+        procs::stop(pid, force);
+        for _ in 0..wait {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if !daemon_running().await {
+                let _ = std::fs::remove_file(config::home().join(PID_FILE));
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// `voleryd leave`: ends this machine's agent sessions (nobody could watch or
@@ -206,7 +352,7 @@ async fn leave_cmd(paths: &Paths) {
     // the keys it holds in memory: stop it first.
     let mut stopped_service = false;
     if daemon_running().await {
-        stop_service();
+        stop_service().await;
         for _ in 0..50 {
             if !daemon_running().await {
                 break;
@@ -214,7 +360,8 @@ async fn leave_cmd(paths: &Paths) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         if daemon_running().await {
-            eprintln!("error: voleryd is still running on this machine. Stop it first (systemctl --user stop voleryd, or Ctrl-C where `voleryd run` runs), then run `voleryd leave` again.");
+            let how = if cfg!(windows) { "voleryd stop" } else { "systemctl --user stop voleryd" };
+            eprintln!("error: voleryd is still running on this machine. Stop it first ({how}, or Ctrl-C where `voleryd run` runs), then run `voleryd leave` again.");
             std::process::exit(1);
         }
         stopped_service = true;
@@ -229,7 +376,9 @@ async fn leave_cmd(paths: &Paths) {
     paths.forget_account();
     println!("Ended this machine's sessions and removed its Volery keys. Also remove it in the web app (Device → Remove).");
     if stopped_service {
-        if cfg!(target_os = "macos") {
+        if cfg!(windows) {
+            println!("voleryd is stopped. To keep it from starting at sign-in, run in PowerShell: Unregister-ScheduledTask -TaskName Volery -Confirm:$false");
+        } else if cfg!(target_os = "macos") {
             println!("The voleryd service is stopped. To keep it from starting at login, delete ~/Library/LaunchAgents/dev.volery.voleryd.plist.");
         } else {
             println!("The voleryd service is stopped. To keep it from starting again: systemctl --user disable voleryd");
@@ -239,12 +388,17 @@ async fn leave_cmd(paths: &Paths) {
 
 /// Whether a `voleryd run` serves this state folder (it listens on the fleet socket).
 async fn daemon_running() -> bool {
-    tokio::net::UnixStream::connect(fleet::socket_path()).await.is_ok()
+    ipc::connect(&fleet::socket_path()).await.is_ok()
 }
 
 /// Asks the service manager to stop the voleryd service (installed by
 /// deploy/install.sh), if that service uses this state folder.
-fn stop_service() {
+async fn stop_service() {
+    if cfg!(windows) {
+        // A logon task starts `voleryd run --background`, which detaches: stop that process.
+        stop_daemon().await;
+        return;
+    }
     let home = config::home();
     let quiet = |c: &mut std::process::Command| {
         let _ = c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
@@ -379,7 +533,7 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
     let key = ::hex::decode(key).map_err(|e| e.to_string())?;
     let os = std::env::consts::OS.replace("macos", "darwin");
     let arch = std::env::consts::ARCH;
-    let name = format!("voleryd-{os}-{arch}");
+    let name = format!("voleryd-{os}-{arch}{}", std::env::consts::EXE_SUFFIX);
     let base = format!("{}/download", state.server.trim_end_matches('/'));
     let get = |f: String| {
         let url = format!("{base}/{f}");
@@ -407,6 +561,13 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
     }
+    // Windows won't replace a running program's file, but lets it be renamed.
+    #[cfg(windows)]
+    {
+        let old = exe.with_extension("old.exe");
+        let _ = std::fs::remove_file(&old);
+        std::fs::rename(&exe, &old).map_err(|e| e.to_string())?;
+    }
     std::fs::rename(&tmp, &exe).map_err(|e| e.to_string())?;
     println!("Installed the signed update to {}.", exe.display());
     // The installer restarts the service and sessiond itself, and says so.
@@ -420,6 +581,19 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
 /// `voleryd`: agents run in sessiond, which outlives it (so open chats keep
 /// going) and keeps running the previous version until it restarts too.
 fn after_update_note(dir: &std::path::Path) -> String {
+    if cfg!(windows) {
+        let pid_file = dir.join("sessiond.pid");
+        let full = format!("voleryd stop; Stop-Process -Id (Get-Content '{}'); voleryd run --background", pid_file.display());
+        return match (sessiond::running_pid().is_some(), sessiond::has_open_sessions()) {
+            (false, _) => "Restart voleryd to use it: voleryd stop; voleryd run --background".into(),
+            (true, true) => format!(
+                "Restart voleryd to use it: voleryd stop; voleryd run --background\n\
+                 Chats open on this device keep running in the agent supervisor (sessiond), so they use the previous version until it restarts. \
+                 When they're done, restart both (in PowerShell): {full}"
+            ),
+            (true, false) => format!("Restart voleryd and its agent supervisor (sessiond) to use it; no chats are open, so nothing is interrupted (in PowerShell): {full}"),
+        };
+    }
     let (restart, stop, start) = if cfg!(target_os = "macos") {
         let plist = "~/Library/LaunchAgents/dev.volery.voleryd.plist";
         (format!("launchctl unload {plist} && launchctl load {plist}"), format!("launchctl unload {plist}"), format!("launchctl load {plist}"))

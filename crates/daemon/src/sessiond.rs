@@ -12,7 +12,6 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    net::{UnixListener, UnixStream},
     sync::{Mutex, mpsc},
 };
 
@@ -201,23 +200,17 @@ fn start_session(shared: &Arc<Mutex<Shared>>, sid: String, start: StartSpec, me:
 /// Runs the supervisor until killed.
 pub async fn main() {
     let path = socket_path();
-    if UnixStream::connect(&path).await.is_ok() {
+    if crate::ipc::connect(&path).await.is_ok() {
         eprintln!("sessiond is already running");
         return;
     }
-    let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let mut listener = match crate::ipc::Listener::bind(&path) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("sessiond: {}: {e}", path.display());
             std::process::exit(1);
         }
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
     let _ = std::fs::write(crate::config::home().join("sessiond.pid"), std::process::id().to_string());
     let shared = Arc::new(Mutex::new(Shared { pool: Arc::default(), sessions: HashMap::new(), open_asks: vec![], buffer: vec![], next_seq: 1, out: None }));
 
@@ -245,13 +238,16 @@ pub async fn main() {
     }
 
     loop {
-        let Ok((stream, _)) = listener.accept().await else { continue };
+        let Ok(stream) = listener.accept().await else {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
         let sh = shared.clone();
         tokio::spawn(async move { serve(stream, sh).await });
     }
 }
 
-async fn serve(stream: UnixStream, shared: Arc<Mutex<Shared>>) {
+async fn serve(stream: crate::ipc::Stream, shared: Arc<Mutex<Shared>>) {
     let (r, mut w) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<FromSessiond>();
     let writer = tokio::spawn(async move {
@@ -338,7 +334,7 @@ fn forget_files() {
 /// False if a sessiond is still running (its files are then kept, so it can
 /// still be reached and stopped).
 pub async fn shutdown_running() -> bool {
-    if let Ok(mut s) = UnixStream::connect(socket_path()).await {
+    if let Ok(mut s) = crate::ipc::connect(&socket_path()).await {
         let mut line = serde_json::to_vec(&ToSessiond::Shutdown).unwrap_or_default();
         line.push(b'\n');
         if s.write_all(&line).await.is_ok() {
@@ -380,12 +376,8 @@ async fn stop_by_pid() -> bool {
         forget_files();
         return true;
     };
-    #[cfg(unix)]
-    for (sig, wait) in [(libc::SIGTERM, 50), (libc::SIGKILL, 20)] {
-        // SAFETY: only sends a signal, to a process checked to be our sessiond.
-        unsafe {
-            libc::kill(pid, sig);
-        }
+    for (force, wait) in [(false, 50), (true, 20)] {
+        crate::procs::stop(pid, force);
         for _ in 0..wait {
             tokio::time::sleep(Duration::from_millis(100)).await;
             if !is_sessiond(pid) {
@@ -399,20 +391,7 @@ async fn stop_by_pid() -> bool {
 
 /// Whether `pid` runs `voleryd sessiond`.
 fn is_sessiond(pid: i32) -> bool {
-    let args: Vec<String> = match std::fs::read(format!("/proc/{pid}/cmdline")) {
-        Ok(b) => b.split(|c| *c == 0).map(|a| String::from_utf8_lossy(a).into_owned()).collect(),
-        // No /proc (macOS): ask ps.
-        Err(_) => match std::process::Command::new("ps").args(["-o", "command=", "-p", &pid.to_string()]).output() {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).split_whitespace().map(str::to_owned).collect(),
-            _ => return false,
-        },
-    };
-    is_sessiond_cmdline(&args)
-}
-
-fn is_sessiond_cmdline(args: &[String]) -> bool {
-    let exe = args.first().and_then(|a| std::path::Path::new(a).file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    exe.starts_with("voleryd") && args.get(1).is_some_and(|a| a == "sessiond")
+    crate::procs::is_voleryd(pid, "sessiond")
 }
 
 fn send(me: &Shared, sid: &str, cmd: Cmd) {
@@ -433,23 +412,19 @@ pub struct Client {
 impl Client {
     /// Starts sessiond as a separate process group if it isn't running, so it
     /// survives `voleryd` restarts (the service unit must not kill the whole group).
-    async fn ensure_running() -> Result<UnixStream, String> {
-        if let Ok(s) = UnixStream::connect(socket_path()).await {
+    async fn ensure_running() -> Result<crate::ipc::Stream, String> {
+        if let Ok(s) = crate::ipc::connect(&socket_path()).await {
             return Ok(s);
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut cmd = std::process::Command::new(exe);
         let log = std::fs::OpenOptions::new().create(true).append(true).open(crate::config::home().join("sessiond.log")).map_err(|e| format!("sessiond log: {e}"))?;
         cmd.arg("sessiond").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(log);
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            cmd.process_group(0);
-        }
+        crate::procs::detach(&mut cmd);
         cmd.spawn().map_err(|e| format!("start sessiond: {e}"))?;
         for _ in 0..50 {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(s) = UnixStream::connect(socket_path()).await {
+            if let Ok(s) = crate::ipc::connect(&socket_path()).await {
                 return Ok(s);
             }
         }
@@ -559,11 +534,11 @@ mod tests {
     #[test]
     fn only_a_voleryd_sessiond_is_signalled() {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(is_sessiond_cmdline(&a(&["/home/me/.local/bin/voleryd", "sessiond"])));
-        assert!(is_sessiond_cmdline(&a(&["voleryd", "sessiond"])));
-        assert!(!is_sessiond_cmdline(&a(&["/usr/bin/voleryd", "run"])));
-        assert!(!is_sessiond_cmdline(&a(&["/usr/bin/postgres", "sessiond"])));
-        assert!(!is_sessiond_cmdline(&a(&[])));
+        assert!(crate::procs::is_voleryd_cmdline(&a(&["/home/me/.local/bin/voleryd", "sessiond"]), "sessiond"));
+        assert!(crate::procs::is_voleryd_cmdline(&a(&["voleryd", "sessiond"]), "sessiond"));
+        assert!(!crate::procs::is_voleryd_cmdline(&a(&["/usr/bin/voleryd", "run"]), "sessiond"));
+        assert!(!crate::procs::is_voleryd_cmdline(&a(&["/usr/bin/postgres", "sessiond"]), "sessiond"));
+        assert!(!crate::procs::is_voleryd_cmdline(&a(&[]), "sessiond"));
         // This test's own process isn't one.
         assert!(!is_sessiond(std::process::id() as i32));
     }

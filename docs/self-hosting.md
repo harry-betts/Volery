@@ -20,11 +20,11 @@ This runs the published image, `ghcr.io/harry-betts/volery` (amd64 and arm64). P
 
 Put `VOLERY_DOMAIN=…` in `deploy/.env` so later `docker compose` commands don't need it. Only the first account may sign up (`VOLERY_SIGNUP=first`), so create yours before sharing the address. To build just the image: `docker build -f deploy/Dockerfile -t volery .`.
 
-The image serves `voleryd` for Linux devices of the server's own CPU architecture. It's a static (musl) build, so it runs on any Linux distribution, old or new, and comes with `SHA256SUMS` for the installer to check. For any other platform (a Mac, or an arm64 device with an x86_64 server), the installer downloads `voleryd` from the [GitHub release](https://github.com/harry-betts/Volery/releases) of your server's version and checks it against that release's `SHA256SUMS`. See also [Devices on other platforms](#devices-on-other-platforms).
+The image serves `voleryd` for Linux devices of the server's own CPU architecture. It's a static (musl) build, so it runs on any Linux distribution, old or new, and comes with `SHA256SUMS` for the installer to check. For any other platform (a Mac, a Windows PC, or an arm64 device with an x86_64 server), the installer downloads `voleryd` from the [GitHub release](https://github.com/harry-betts/Volery/releases) of your server's version and checks it against that release's `SHA256SUMS`. See also [Devices on other platforms](#devices-on-other-platforms).
 
 ### From a release
 
-Each [release](https://github.com/harry-betts/Volery/releases) has `volery-server` for Linux (static, x86_64 and arm64), the web app (`volery-ui.tar.gz`), `voleryd` for Linux and macOS, `install.sh` and `SHA256SUMS`. For the systemd setup below: save `volery-server-linux-<arch>` as `/opt/volery/volery-server` (and `chmod +x` it), unpack the web app into `/opt/volery/ui` (`sudo mkdir -p /opt/volery/ui && sudo tar -xzf volery-ui.tar.gz -C /opt/volery/ui`), and put the `voleryd-*` files, `install.sh` and `SHA256SUMS` in `/opt/volery/downloads` so your server hands them to devices. Then continue with [Run](#2-run), skipping its first `cp` line.
+Each [release](https://github.com/harry-betts/Volery/releases) has `volery-server` for Linux (static, x86_64 and arm64), the web app (`volery-ui.tar.gz`), `voleryd` for Linux, macOS and Windows, `install.sh`, `install.ps1` (the Windows installer) and `SHA256SUMS`. For the systemd setup below: save `volery-server-linux-<arch>` as `/opt/volery/volery-server` (and `chmod +x` it), unpack the web app into `/opt/volery/ui` (`sudo mkdir -p /opt/volery/ui && sudo tar -xzf volery-ui.tar.gz -C /opt/volery/ui`), and put the `voleryd-*` files, `install.sh`, `install.ps1` and `SHA256SUMS` in `/opt/volery/downloads` so your server hands them to devices. Then continue with [Run](#2-run), skipping its first `cp` line.
 
 ### From source
 
@@ -33,7 +33,7 @@ git clone https://github.com/harry-betts/Volery && cd Volery
 scripts/build-release.sh
 ```
 
-That produces `dist/` with the server binary, the web app, `install.sh`, a `voleryd` binary for the build machine's platform and `SHA256SUMS`.
+That produces `dist/` with the server binary, the web app, `install.sh`, `install.ps1`, a `voleryd` binary for the build machine's platform and `SHA256SUMS`.
 
 Requirements: Rust ≥ 1.90 with `wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.130 (must match the crate), Node ≥ 22, cmake and a C compiler (for the TLS library).
 
@@ -53,8 +53,9 @@ Set `TARGETS` when building, for example:
 | Linux x86_64 and Raspberry Pi / arm64 | `x86_64-unknown-linux-gnu.2.28 aarch64-unknown-linux-gnu.2.28` | cargo-zigbuild |
 | Linux, static | `x86_64-unknown-linux-musl` | `rustup target add …` and musl-gcc (`musl-tools`) |
 | macOS | `aarch64-apple-darwin x86_64-apple-darwin` | building on a Mac |
+| Windows | `x86_64-pc-windows-msvc` | building on Windows (run the script from Git Bash; Rust with the MSVC build tools) |
 
-macOS binaries can only be built on a Mac: build there and copy `dist/downloads/voleryd-darwin-*` into the server's downloads directory, then rebuild `SHA256SUMS` there (`sha256sum voleryd-* install.sh > SHA256SUMS`, or `shasum -a 256` on a Mac). With Docker, mount such a directory over the image's: `-v ./downloads:/srv/downloads:ro` (or a `volumes:` entry in the compose file). A device whose platform the server lacks gets `voleryd` from the GitHub release of the server's version instead; if that release has none either, the installer says so.
+macOS binaries can only be built on a Mac, and Windows ones on Windows: build there and copy `dist/downloads/voleryd-darwin-*` or `dist/downloads/voleryd-windows-*.exe` into the server's downloads directory, then rebuild `SHA256SUMS` there (`sha256sum voleryd-* install.sh install.ps1 > SHA256SUMS`, or `shasum -a 256` on a Mac). With Docker, mount such a directory over the image's: `-v ./downloads:/srv/downloads:ro` (or a `volumes:` entry in the compose file). A device whose platform the server lacks gets `voleryd` from the GitHub release of the server's version instead; if that release has none either, the installer says so.
 
 ## 2. Run
 
@@ -78,7 +79,7 @@ mkdir -p /tmp/volery && VOLERY_UI_DIR=dist/ui VOLERY_DOWNLOADS_DIR=dist/download
 | `VOLERY_LISTEN` | `127.0.0.1:7878` | Listen address. Keep it on localhost behind a TLS proxy. |
 | `VOLERY_DB` | `volery.db` | SQLite database (back it up; it's all ciphertext). Its directory must exist. |
 | `VOLERY_UI_DIR` | — | Built web app to serve. |
-| `VOLERY_DOWNLOADS_DIR` | — | Serves `install.sh`, `SHA256SUMS` and `voleryd-<os>-<arch>` at `/download/`. |
+| `VOLERY_DOWNLOADS_DIR` | — | Serves `install.sh`, `install.ps1`, `SHA256SUMS` and `voleryd-<os>-<arch>` (`voleryd-windows-<arch>.exe` for Windows) at `/download/`. |
 | `VOLERY_SIGNUP` | `first` | `first`: only the first account can sign up. `open`: anyone. `token:<secret>`: needs the code. |
 | `VOLERY_NAME` | `Volery` | Name shown on the sign-in screen. |
 | `VOLERY_QUOTA_MB` | `0` | Stored megabytes per account; `0` means unlimited. Live streaming doesn't count. |
@@ -110,7 +111,7 @@ With a reverse proxy on the same machine, the server takes the client's address 
 ## 4. First use
 
 1. Open the site, create your account, save the recovery key.
-2. Devices → Add device. Run the command it shows on the machine. Compare the safety code in the terminal with the browser and approve.
+2. Devices → Add device. Pick the machine's system (Linux & macOS, or Windows) and run the command it shows on the machine. Compare the safety code in the terminal with the browser and approve.
 3. Pick an always-on device and make it the orchestrator host (device settings) to use multi-device tasks.
 
 The installer sets up a user service (systemd on Linux, launchd on macOS) that starts at boot. Useful options, set before `sh` in the install command: `VOLERY_PREFIX` (where the binary goes, default `~/.local/bin`), `VOLERY_HOME` (where the device keeps its keys, default `~/.config/volery`; the service uses the same directory), `VOLERY_NO_SERVICE=1` (no service; run `voleryd run` yourself).
@@ -124,6 +125,37 @@ sudo -iu volery-agent sh -c 'curl -fsSL https://raw.githubusercontent.com/harry-
 ```
 
 If the installer can't reach that user's systemd session (common under `sudo -u` or `su`), it still finishes joining and prints the two commands that start the service.
+
+### Windows devices
+
+On Windows (64-bit Windows 10 or 11; ARM PCs run the x86_64 build through Windows 11's emulation), Add device → **Windows** shows a PowerShell command. Paste it into PowerShell (Windows PowerShell 5.1 or PowerShell 7, not Command Prompt). It looks like this:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.ps1))) -Server https://YOUR-SERVER -Code <join-code>
+```
+
+It does what `install.sh` does: downloads `voleryd-windows-x86_64.exe` from your server (or, if the server has none, as the Docker image doesn't, from the GitHub release of the server's version), checks it against `SHA256SUMS`, joins (compare the safety code), and starts voleryd. No administrator rights are needed. Your server also serves the script at `https://YOUR-SERVER/download/install.ps1`.
+
+| What | Where |
+|---|---|
+| The program | `%LOCALAPPDATA%\Programs\Volery\voleryd.exe` (added to your `PATH`; set `VOLERY_PREFIX` to change the folder) |
+| Keys and state | `%APPDATA%\Volery` (set `VOLERY_HOME` to change it) |
+| Starting at sign-in | a scheduled task named `Volery` (Task Scheduler), which runs `voleryd.exe run --background --home "<state folder>"` when you sign in. `VOLERY_NO_SERVICE=1` skips it. |
+
+Set options as environment variables before the command, for example `$env:VOLERY_HOME = "D:\Volery"; & ([scriptblock]::Create(…)) …`. voleryd runs only while you're signed in to Windows (the task starts it at sign-in); for an always-on device, use Linux or the [cloud device](#a-cloud-device-always-on-agents-in-a-container).
+
+Day to day, in PowerShell: `voleryd status` shows whether it's connected, `voleryd stop` stops it, `voleryd run --background` (or signing out and in) starts it again, and `voleryd run` runs it in the window, with its log, until you press Ctrl-C.
+
+To **remove** Volery from a Windows PC:
+
+```powershell
+voleryd stop                                               # stops voleryd
+voleryd leave                                              # ends its chats and forgets the device's keys
+Unregister-ScheduledTask -TaskName Volery -Confirm:$false  # no more starting at sign-in
+Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Volery", "$env:APPDATA\Volery"
+```
+
+Then remove the device in the web app (Device → Remove), and, if you like, its folder from your `PATH` (Settings → System → About → Advanced system settings → Environment Variables).
 
 ## Agents on devices
 
@@ -141,9 +173,17 @@ curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/inst
 
 Your server serves the same script at `https://YOUR-SERVER/download/install.sh`, if you'd rather not fetch it from GitHub.
 
-Pasting the original install command again does the same on a device that's already joined. The installer finds where the first install put `voleryd` and the device's state from the existing service, so custom `VOLERY_PREFIX` and `VOLERY_HOME` don't need repeating.
+On Windows, in PowerShell (it upgrades to the version of the server the device joined; add `-Server https://YOUR-SERVER` to name another):
 
-- **With signed releases** (the server sets `VOLERY_RELEASE_PUBKEY`, and the downloads include `SHA256SUMS.sig`): devices pin the release key when they join. On such a device the installer runs `voleryd update`, which installs the new binary only if the pinned key signed it, and it never falls back to an unsigned download. If the server's release isn't signed, the upgrade stops and changes nothing. `voleryd update` on the device does the same; restart the service afterwards (`systemctl --user restart voleryd`, or on a Mac `launchctl unload ~/Library/LaunchAgents/dev.volery.voleryd.plist && launchctl load ~/Library/LaunchAgents/dev.volery.voleryd.plist`). It prints the exact command, including how to restart `sessiond` too (see below).
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.ps1))) -Upgrade
+```
+
+It stops voleryd, swaps in the new `voleryd.exe` (a copy still in use is renamed `voleryd.exe.old` and removed by the next upgrade) and starts it again.
+
+Pasting the original install command again does the same on a device that's already joined. The installer finds where the first install put `voleryd` and the device's state from the existing service (on Windows, the `Volery` scheduled task), so custom `VOLERY_PREFIX` and `VOLERY_HOME` don't need repeating.
+
+- **With signed releases** (the server sets `VOLERY_RELEASE_PUBKEY`, and the downloads include `SHA256SUMS.sig`): devices pin the release key when they join. On such a device the installer runs `voleryd update`, which installs the new binary only if the pinned key signed it, and it never falls back to an unsigned download. If the server's release isn't signed, the upgrade stops and changes nothing. `voleryd update` on the device does the same; restart the service afterwards (`systemctl --user restart voleryd`, on a Mac `launchctl unload ~/Library/LaunchAgents/dev.volery.voleryd.plist && launchctl load ~/Library/LaunchAgents/dev.volery.voleryd.plist`, on Windows `voleryd stop; voleryd run --background`). It prints the exact command, including how to restart `sessiond` too (see below).
 - **Without a pinned key**, the installer downloads the new `voleryd` and checks it only against `SHA256SUMS` from the same server, and says so.
 
 The Docker image's and GitHub releases' checksums aren't signed (the release key stays offline and never touches CI): to use signed upgrades with Docker, sign `SHA256SUMS` with `volery-release` and mount that downloads directory over `/srv/downloads`.

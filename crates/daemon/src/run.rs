@@ -325,7 +325,7 @@ impl Daemon {
         }
         let sd = self.sessiond.as_ref().ok_or("The device can't start agents right now (its background process isn't running). Restart voleryd on the device.")?;
         let sid = volery_core::new_id().map_err(|e| e.to_string())?;
-        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir), prompt: None, mcp: vec![], resume: None, initial: None, probe: true } });
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: crate::config::user_home(), prompt: None, mcp: vec![], resume: None, initial: None, probe: true } });
         self.probes.insert(sid, (agent.to_owned(), std::time::Instant::now()));
         Ok(())
     }

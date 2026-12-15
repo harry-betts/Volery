@@ -1,5 +1,6 @@
 #!/bin/sh
-# Volery device installer.
+# Volery device installer for Linux and macOS (Windows: deploy/install.ps1,
+# run from PowerShell; the web app's Add device shows its command).
 #
 # Project: https://github.com/harry-betts/Volery
 #

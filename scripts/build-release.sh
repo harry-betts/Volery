@@ -2,9 +2,10 @@
 # Builds everything a self-hosted server needs into dist/:
 #   dist/volery-server            the server binary
 #   dist/ui/                      the web app (served by the server)
-#   dist/downloads/install.sh     device installer
-#   dist/downloads/voleryd-<os>-<arch>   daemon for devices
-#   dist/downloads/SHA256SUMS     checksums install.sh checks downloads against
+#   dist/downloads/install.sh     device installer (Linux, macOS)
+#   dist/downloads/install.ps1    device installer (Windows)
+#   dist/downloads/voleryd-<os>-<arch>   daemon for devices (voleryd-windows-<arch>.exe on Windows)
+#   dist/downloads/SHA256SUMS     checksums the installers check downloads against
 #
 # Device binaries (voleryd) must run on every device, so on Linux they should
 # not need a newer C library (glibc) than the oldest device has:
@@ -18,6 +19,7 @@
 #   TARGETS="x86_64-unknown-linux-gnu.2.28 aarch64-unknown-linux-gnu.2.28"   (cargo-zigbuild)
 #   TARGETS="x86_64-unknown-linux-musl"   (static; needs the musl target and musl-gcc)
 #   TARGETS="aarch64-apple-darwin x86_64-apple-darwin"   (on a Mac)
+#   TARGETS="x86_64-pc-windows-msvc"   (on Windows, from Git Bash)
 # A target with a glibc suffix (.2.28) is built with cargo-zigbuild; others
 # with plain cargo, which needs the target and its linker installed.
 # Signing: set VOLERY_RELEASE_KEY=/path/to/offline/release.key to write
@@ -40,9 +42,12 @@ glibc_needed() {
   fi
 }
 
-# Download name for a Rust target (install.sh asks for voleryd-<os>-<arch>).
+# Download name for a Rust target (install.sh asks for voleryd-<os>-<arch>,
+# install.ps1 for voleryd-windows-<arch>.exe).
 name_for() {
   case "$1" in
+    x86_64-pc-windows-*) echo voleryd-windows-x86_64.exe ;;
+    aarch64-pc-windows-*) echo voleryd-windows-aarch64.exe ;;
     x86_64-*linux*) echo voleryd-linux-x86_64 ;;
     aarch64-*linux*) echo voleryd-linux-aarch64 ;;
     x86_64-apple-*) echo voleryd-darwin-x86_64 ;;
@@ -57,6 +62,8 @@ cp target/release/volery-server "$OUT/"
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m)
 case "$arch" in arm64) arch=aarch64 ;; amd64) arch=x86_64 ;; esac
+# Git Bash, MSYS2 or Cygwin on Windows.
+case "$os" in mingw*|msys*|cygwin*) os=windows ;; esac
 
 # This machine's platform first, then TARGETS (a TARGETS entry for the same
 # platform replaces it).
@@ -64,7 +71,11 @@ if [ "$os" = linux ] && have_zigbuild; then
   targets="$arch-unknown-linux-gnu.2.28 ${TARGETS:-}"
 else
   cargo build --release --locked -p voleryd
-  cp target/release/voleryd "$OUT/downloads/voleryd-$os-$arch"
+  if [ "$os" = windows ]; then
+    cp target/release/voleryd.exe "$OUT/downloads/voleryd-windows-$arch.exe"
+  else
+    cp target/release/voleryd "$OUT/downloads/voleryd-$os-$arch"
+  fi
   targets="${TARGETS:-}"
 fi
 for t in $targets; do
@@ -79,7 +90,8 @@ for t in $targets; do
       dir=$t
       ;;
   esac
-  cp "target/$dir/release/voleryd" "$OUT/downloads/$(name_for "$t")"
+  case "$t" in *-windows-*) exe=voleryd.exe ;; *) exe=voleryd ;; esac
+  cp "target/$dir/release/$exe" "$OUT/downloads/$(name_for "$t")"
 done
 
 # Say what the Linux device binaries need, so nobody finds out on a device.
@@ -91,8 +103,8 @@ for f in "$OUT"/downloads/voleryd-linux-*; do
   fi
 done
 
-cp deploy/install.sh "$OUT/downloads/"
-( cd "$OUT/downloads" && sha voleryd-* install.sh > SHA256SUMS )
+cp deploy/install.sh deploy/install.ps1 "$OUT/downloads/"
+( cd "$OUT/downloads" && sha voleryd-* install.sh install.ps1 > SHA256SUMS )
 if [ -n "${VOLERY_RELEASE_KEY:-}" ]; then
   cargo run -q --release --locked -p voleryd --bin volery-release -- sign "$VOLERY_RELEASE_KEY" "$OUT/downloads/SHA256SUMS"
 else

@@ -1,7 +1,7 @@
 # Publishes a release when a version tag is pushed (git tag v0.1.0 && git push origin v0.1.0):
-#   - a GitHub Release with voleryd for Linux (static, x86_64 and arm64) and
-#     macOS (arm64 and x86_64), the server for Linux, the web app, install.sh
-#     and SHA256SUMS. The device installer falls back to these when a server
+#   - a GitHub Release with voleryd for Linux (static, x86_64 and arm64),
+#     macOS (arm64 and x86_64) and Windows (x86_64), the server for Linux, the
+#     web app, install.sh, install.ps1 and SHA256SUMS. The device installer falls back to these when a server
 #     has no voleryd for a device's platform, always the release of the
 #     server's own version.
 #   - the server image ghcr.io/harry-betts/volery:<version> and :latest
@@ -95,6 +95,30 @@ jobs:
           name: darwin-${{ matrix.arch }}
           path: out/*
 
+  windows:
+    name: Windows x86_64
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build voleryd
+        run: |
+          cargo build --release --locked -p voleryd --target x86_64-pc-windows-msvc
+          mkdir -p out
+          cp target/x86_64-pc-windows-msvc/release/voleryd.exe out/voleryd-windows-x86_64.exe
+          out/voleryd-windows-x86_64.exe help >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: out/*
+
   ui:
     name: Web app
     needs: version
@@ -123,7 +147,7 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [version, linux, macos, ui]
+    needs: [version, linux, macos, windows, ui]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -135,10 +159,10 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: |
-          cp deploy/install.sh artifacts/
+          cp deploy/install.sh deploy/install.ps1 artifacts/
           cd artifacts
           chmod 755 voleryd-* volery-server-*
-          sha256sum voleryd-* volery-server-* volery-ui.tar.gz install.sh > SHA256SUMS
+          sha256sum voleryd-* volery-server-* volery-ui.tar.gz install.sh install.ps1 > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         if: github.ref_type == 'tag'

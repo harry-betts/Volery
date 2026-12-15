@@ -31,7 +31,13 @@ Open `https://volery.example.com` and create your account straight away (only th
 curl -fsSL https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.sh | VOLERY_SERVER=https://volery.example.com sh -s -- <join-code>
 ```
 
-The installer downloads `voleryd` from your server (or, for platforms your server has no build for, the matching [release](https://github.com/harry-betts/Volery/releases) from GitHub), asks to join your account and sets up a service. Compare the safety code in the terminal with the browser, approve, and the device's agents show up.
+On Windows, pick **Windows** there and paste the command into PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.ps1))) -Server https://volery.example.com -Code <join-code>
+```
+
+The installer downloads `voleryd` from your server (or, for platforms your server has no build for, the matching [release](https://github.com/harry-betts/Volery/releases) from GitHub), asks to join your account and sets up a service (on Windows, a scheduled task that starts it when you sign in). Compare the safety code in the terminal with the browser, approve, and the device's agents show up.
 
 Prebuilt binaries and the web app for each version are on the [releases page](https://github.com/harry-betts/Volery/releases); the server image is `ghcr.io/harry-betts/volery`.
 
@@ -56,7 +62,7 @@ crates/net         async client for the server protocol (TLS with hybrid PQ key 
 crates/server      volery-server: routing, storage (SQLite), never sees plaintext
 crates/daemon      voleryd: agents over ACP, policy, approvals, orchestrator (fleet MCP), mock agent
 ui/                React web app (future Tauri frontend)
-deploy/            install.sh, Dockerfile, Caddyfile, docker-compose.yml
+deploy/            install.sh, install.ps1 (Windows), Dockerfile, Caddyfile, docker-compose.yml
 docs/              self-hosting, security, agents, decisions (ADRs)
 ```
 

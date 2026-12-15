@@ -136,8 +136,8 @@ impl Started {
 /// A running agent process (possibly shared by several sessions).
 pub struct Agent {
     child: Mutex<Child>,
-    /// Process group of the agent and everything it started.
-    pgid: Option<i32>,
+    /// The agent and everything it started (a process group, or a Windows job).
+    tree: crate::procs::Tree,
     killed: AtomicBool,
     stdin: Stdin,
     waiters: Waiters,
@@ -209,13 +209,9 @@ impl Agent {
         let (prog, args) = argv.split_first().ok_or_else(|| std::io::Error::other("empty agent command"))?;
         let mut cmd = Command::new(prog);
         cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        #[cfg(unix)]
-        cmd.process_group(0);
+        crate::procs::own_group(&mut cmd);
         let mut child = cmd.spawn()?;
-        #[cfg(unix)]
-        let pgid = child.id().and_then(|p| i32::try_from(p).ok());
-        #[cfg(not(unix))]
-        let pgid = None;
+        let tree = crate::procs::Tree::of(&child);
         let stdin: Stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = child.stdout.take().expect("piped");
         let stderr = child.stderr.take().expect("piped");
@@ -277,7 +273,7 @@ impl Agent {
 
         Ok(Self {
             child: Mutex::new(child),
-            pgid,
+            tree,
             killed: AtomicBool::new(false),
             stdin,
             waiters,
@@ -499,21 +495,10 @@ impl Agent {
     }
 
     fn signal_group(&self, sig: Signal) {
-        #[cfg(unix)]
-        if let Some(pg) = self.pgid
-            && pg > 1
-        {
-            let s = match sig {
-                Signal::Term => libc::SIGTERM,
-                Signal::Kill => libc::SIGKILL,
-            };
-            // SAFETY: killpg only sends a signal; `pg` is the group this agent leads.
-            unsafe {
-                libc::killpg(pg, s);
-            }
+        match sig {
+            Signal::Term => self.tree.terminate(),
+            Signal::Kill => self.tree.kill(),
         }
-        #[cfg(not(unix))]
-        let _ = (sig, self.pgid);
     }
 }
 

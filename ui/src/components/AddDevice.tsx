@@ -1,7 +1,8 @@
 import { CheckCircle2, RefreshCw, ShieldCheck } from "lucide-react";
+import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { core } from "../core";
-import { INSTALL_SCRIPT_URL } from "../lib/project";
+import { INSTALL_PS1_URL, INSTALL_SCRIPT_URL } from "../lib/project";
 import { setState, toast, useStore } from "../lib/store";
 import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "./ui";
 
@@ -17,6 +18,14 @@ function deadline(expiresAt: number) {
   return t > now && t <= now + 2 * CODE_TTL_MS ? t : now + CODE_TTL_MS;
 }
 
+type Platform = "unix" | "windows";
+
+/** Which install command to show first: this browser's own OS, if it's Windows. */
+function guessPlatform(): Platform {
+  const ua = navigator.userAgent;
+  return /Windows/i.test(ua) && !/Windows Phone/i.test(ua) ? "windows" : "unix";
+}
+
 function errText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
@@ -30,6 +39,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [platform, setPlatform] = useState<Platform>(guessPlatform);
   const pending = useStore((s) => (code ? s.enrolPending.find((p) => p.token === code.token) : undefined));
 
   const newCode = useCallback(() => {
@@ -70,7 +80,8 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
     () =>
       code
         ? {
-            install: `curl -fsSL ${INSTALL_SCRIPT_URL} | VOLERY_SERVER=${origin} sh -s -- ${code.code}`,
+            unix: `curl -fsSL ${INSTALL_SCRIPT_URL} | VOLERY_SERVER=${origin} sh -s -- ${code.code}`,
+            windows: `& ([scriptblock]::Create((irm ${INSTALL_PS1_URL}))) -Server ${origin} -Code ${code.code}`,
             manual: `voleryd join ${code.code}`,
           }
         : null,
@@ -134,7 +145,28 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
           </p>
           {commands && !expired ? (
             <>
-              <CodeBox label="Install and join (Linux or macOS)" text={commands.install} />
+              <div role="group" aria-label="Operating system" className="flex self-start rounded-lg border border-border bg-surface-2 p-0.5">
+                {(
+                  [
+                    ["unix", "Linux & macOS"],
+                    ["windows", "Windows"],
+                  ] as const
+                ).map(([p, label]) => (
+                  <button
+                    key={p}
+                    aria-pressed={platform === p}
+                    onClick={() => setPlatform(p)}
+                    className={clsx("rounded-md px-3 py-1 text-[13px] transition-colors", platform === p ? "bg-surface-3 font-medium text-fg" : "text-muted hover:text-fg-soft")}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {platform === "windows" ? (
+                <CodeBox label="Install and join (run in PowerShell)" text={commands.windows} />
+              ) : (
+                <CodeBox label="Install and join (run in a terminal)" text={commands.unix} />
+              )}
               <CodeBox label="Already have voleryd installed?" text={commands.manual} />
             </>
           ) : (

@@ -49,24 +49,18 @@ pub fn provider() -> McpProvider {
 /// Starts the local socket the MCP helper connects to.
 pub async fn serve_local(d: &Daemon) {
     let path = socket_path();
-    let _ = std::fs::remove_file(&path);
-    let listener = match tokio::net::UnixListener::bind(&path) {
+    let mut listener = match crate::ipc::Listener::bind(&path) {
         Ok(l) => l,
         Err(e) => {
             tracing::warn!("fleet socket {}: {e} (orchestration disabled)", path.display());
             return;
         }
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
     let ev = d.events();
     tokio::spawn(async move {
         loop {
             let stream = match listener.accept().await {
-                Ok((s, _)) => s,
+                Ok(s) => s,
                 Err(e) => {
                     // E.g. out of file descriptors: don't spin, try again shortly.
                     tracing::warn!("fleet socket: {e}");
@@ -81,7 +75,7 @@ pub async fn serve_local(d: &Daemon) {
 
 /// One helper connection: requests one at a time. If the helper goes away
 /// while a request waits (a cancelled `fleet_wait`), the request is dropped.
-async fn serve_conn(stream: tokio::net::UnixStream, ev: tokio::sync::mpsc::UnboundedSender<Ev>) {
+async fn serve_conn(stream: crate::ipc::Stream, ev: tokio::sync::mpsc::UnboundedSender<Ev>) {
     let (r, mut w) = stream.into_split();
     let mut lines = BufReader::new(r).lines();
     let mut queued = std::collections::VecDeque::new();
@@ -169,7 +163,7 @@ pub async fn mcp_main(args: &[String]) {
         eprintln!("usage: {FLEET_TOKEN_ENV}=<token> voleryd fleet-mcp --socket <path> (started by voleryd for orchestrator sessions)");
         std::process::exit(2);
     };
-    if let Err(e) = tokio::net::UnixStream::connect(&socket).await {
+    if let Err(e) = crate::ipc::connect(std::path::Path::new(&socket)).await {
         eprintln!("fleet-mcp: cannot reach voleryd at {socket}: {e}");
         std::process::exit(1);
     }
@@ -234,7 +228,7 @@ pub async fn mcp_main(args: &[String]) {
 /// One request to the daemon over a fresh connection.
 async fn ask_daemon(socket: &str, req: &Value) -> Value {
     let gone = || json!({"error": "daemon closed the connection"});
-    let Ok(stream) = tokio::net::UnixStream::connect(socket).await else { return json!({"error": "voleryd isn't running"}) };
+    let Ok(stream) = crate::ipc::connect(std::path::Path::new(socket)).await else { return json!({"error": "voleryd isn't running"}) };
     let (r, mut w) = stream.into_split();
     let mut out = serde_json::to_vec(req).unwrap_or_default();
     out.push(b'\n');
@@ -276,11 +270,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("volery-fleet-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("f.sock");
-        let _ = std::fs::remove_file(&sock);
-        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let mut listener = crate::ipc::Listener::bind(&sock).unwrap();
         let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            while let Ok((s, _)) = listener.accept().await {
+            while let Ok(s) = listener.accept().await {
                 tokio::spawn(serve_conn(s, ev_tx.clone()));
             }
         });
