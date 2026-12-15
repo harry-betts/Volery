@@ -1,4 +1,5 @@
 import type { AgentOption } from "../generated/AgentOption";
+import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
 import { FileDiff, FolderOpen, GitBranch, Lock, MessageSquarePlus, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -62,22 +63,6 @@ function SessionList({ device, active }: { device: string; active?: string }) {
   );
 }
 
-/** "Default (recommended)" is only an alias when we know what the default is. */
-function visibleChoices(o: AgentOption) {
-  return o.choices.filter((c) => c.id === o.default || !(o.default && /^default\b/i.test(c.name)));
-}
-
-function choiceLabel(c: { id: string; name: string }, def: string | null | undefined) {
-  return c.id === def && !/^default\b/i.test(c.name) ? `${c.name} (default)` : c.name;
-}
-
-/** Model first, then how hard it tries (effort, Claude Code's Ultracode), then the rest. */
-function rank(o: AgentOption) {
-  if (o.category === "model" || o.id === "model") return 0;
-  if (o.category === "thought_level" || o.id === "ultracode") return 1;
-  return 2;
-}
-
 function NewChat({ device }: { device: string }) {
   const info = useStore((s) => s.info[device]);
   const online = useStore((s) => s.online.has(device));
@@ -109,16 +94,16 @@ function NewChat({ device }: { device: string }) {
       ? [{ id: current.model_option, name: "Model", category: "model", choices: current.models, default: current.default_model }]
       : [];
   const hasModel = settings.some((o) => o.category === "model" || o.id === "model");
-  const primary = settings.filter((o) => rank(o) < 2);
-  const extra = settings.filter((o) => rank(o) >= 2);
+  const primary = settings.filter((o) => rank(o) < 3);
+  const extra = settings.filter((o) => rank(o) >= 3);
   const [more, setMore] = useState(false);
   const optionField = (o: AgentOption) => (
-    <Field key={o.id} label={o.name}>
+    <Field key={o.id} label={optionName(o.id, o.name, current?.id)}>
       <select className={inputClass} value={picked[o.id] ?? o.default ?? ""} onChange={(e) => setPicked((p) => ({ ...p, [o.id]: e.target.value }))}>
-        {!o.default && <option value="">Agent's default</option>}
-        {visibleChoices(o).map((c) => (
+        {!o.default && <option value="">Agent decides</option>}
+        {labelChoices(o.choices, o.default, picked[o.id] ?? o.default).map((c) => (
           <option key={c.id} value={c.id} title={c.description ?? undefined}>
-            {choiceLabel(c, o.default)}
+            {c.label}
           </option>
         ))}
       </select>
@@ -180,10 +165,10 @@ function NewChat({ device }: { device: string }) {
               {current && current.modes.length > 1 && (
                 <Field label="Mode">
                   <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => setMode(e.target.value)}>
-                    {!current.default_mode && <option value="">Agent's default</option>}
-                    {current.modes.map((m) => (
+                    {!current.default_mode && <option value="">Agent decides</option>}
+                    {labelChoices(current.modes, current.default_mode, mode || current.default_mode).map((m) => (
                       <option key={m.id} value={m.id} title={m.description ?? undefined}>
-                        {choiceLabel(m, current.default_mode)}
+                        {m.label}
                       </option>
                     ))}
                   </select>
@@ -206,7 +191,7 @@ function NewChat({ device }: { device: string }) {
               {extra.length > 0 && !more && (
                 <div className="sm:col-span-2">
                   <button type="button" className="text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(true)}>
-                    More options ({extra.map((o) => o.name).join(", ")})
+                    More options ({extra.map((o) => optionName(o.id, o.name, current?.id)).join(", ")})
                   </button>
                 </div>
               )}
@@ -227,7 +212,7 @@ function NewChat({ device }: { device: string }) {
         </div>
       </div>
       <div className="shrink-0 px-6 pb-6">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-3xl xl:max-w-4xl">
           <Composer
             autoFocus
             disabled={!chosen}
@@ -262,6 +247,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   const bottom = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const scroller = useRef<HTMLDivElement>(null);
+  const agentInfo = useStore((st) => st.info[session.device]?.agents.find((a) => a.id === session.agent));
   const name = agentName(info, session.agent);
   const online = useStore((s) => s.online.has(session.device));
   const [changes, setChanges] = useState(false);
@@ -378,7 +364,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
         >
-          <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5", embedded ? "px-4 py-4" : "px-6 py-8")}>
+          <div className={clsx("mx-auto flex max-w-3xl flex-col gap-5 xl:max-w-4xl", embedded ? "px-4 py-4" : "px-6 py-8")}>
             <ChatItems session={session} agentName={name} />
             <div ref={bottom} />
           </div>
@@ -391,13 +377,14 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
           </div>
         ) : (
           <div className="shrink-0 px-6 pb-6">
-            <div className="mx-auto max-w-3xl">
+            <div className="mx-auto max-w-3xl xl:max-w-4xl">
               <Composer
                 disabled={ended}
                 working={session.status === "working"}
                 onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
                 placeholder={ended ? "This chat has ended. Start a new one." : `Message ${name} on ${deviceName}…`}
                 controls={session.controls}
+                agent={agentInfo}
                 allowImages
                 onSetMode={(mode_id) => void core.sendInSession(session.id, { type: "set_mode", mode_id }).catch((e) => toast(String(e), "error"))}
                 onSetConfig={(config_id, value) =>

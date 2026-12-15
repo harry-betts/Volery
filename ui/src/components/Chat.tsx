@@ -1,5 +1,7 @@
 import clsx from "clsx";
-import { ArrowUp, Brain, Check, ChevronRight, FileDiff, ImagePlus, ListChecks, LoaderCircle, Lock, ShieldAlert, Square, Terminal, X } from "lucide-react";
+import { ArrowUp, Brain, Check, ChevronRight, FileDiff, ImagePlus, ListChecks, LoaderCircle, Lock, MoreHorizontal, ShieldAlert, Square, Terminal, X } from "lucide-react";
+import type { AgentInfo } from "../generated/AgentInfo";
+import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Attachment } from "../generated/Attachment";
 import { lineDiff } from "../lib/diff";
@@ -80,7 +82,7 @@ function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>;
 function Thought({ it }: { it: Extract<Item, { kind: "thought" }> }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="ml-[42px] max-w-[72ch]">
+    <div className="ml-[42px] max-w-[80ch]">
       <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5 text-[13px] text-muted hover:text-fg-soft" aria-expanded={open}>
         <Brain className="size-3.5" /> Thinking <ChevronRight className={clsx("size-3.5 transition-transform", open && "rotate-90")} />
       </button>
@@ -105,7 +107,7 @@ function Tool({ it }: { it: Extract<Item, { kind: "tool" }> }) {
   const hasBody = !!it.output || it.diffs.length > 0;
   const Icon = it.diffs.length ? FileDiff : Terminal;
   return (
-    <div className="ml-[42px] max-w-[72ch] overflow-hidden rounded-lg border border-border bg-surface">
+    <div className="ml-[42px] max-w-[80ch] overflow-hidden rounded-lg border border-border bg-surface">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-2" aria-expanded={open} disabled={!hasBody}>
         <ChevronRight className={clsx("size-4 shrink-0 text-muted transition-transform", open && "rotate-90", !hasBody && "opacity-0")} />
         <Icon className="size-4 shrink-0 text-muted" />
@@ -164,7 +166,7 @@ function Diff({ path, oldText, newText }: { path: string; oldText: string | null
 
 function Plan({ it }: { it: Extract<Item, { kind: "plan" }> }) {
   return (
-    <div className="ml-[42px] max-w-[72ch] rounded-lg border border-border bg-surface px-4 py-3">
+    <div className="ml-[42px] max-w-[80ch] rounded-lg border border-border bg-surface px-4 py-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-fg">
         <ListChecks className="size-4 text-muted" /> Plan
       </div>
@@ -194,7 +196,7 @@ export function PermissionCard({ it, session, compact }: { it: Extract<Item, { k
   if (it.state !== "pending") {
     const allowed = it.state === "allowed";
     return (
-      <div className={clsx("flex max-w-[72ch] items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
+      <div className={clsx("flex max-w-[80ch] items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
         {allowed ? <Check className="size-4 shrink-0 text-ok" /> : <X className="size-4 shrink-0 text-danger" />}
         <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{it.summary}</code>
         <span className="shrink-0 text-muted">{it.reason ?? (allowed ? "Allowed" : "Denied")}</span>
@@ -213,7 +215,7 @@ export function PermissionCard({ it, session, compact }: { it: Extract<Item, { k
   };
 
   return (
-    <div className={clsx("max-w-[72ch] rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
+    <div className={clsx("max-w-[80ch] rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
       <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
         <ShieldAlert className="size-[18px] text-warn" />
         {it.orchestrated ? "The orchestrator's agent wants to run this" : "Approval needed"}
@@ -333,6 +335,17 @@ type ConfigOption = {
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024;
 
+function LabelledSelect({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: React.ReactNode }) {
+  return (
+    <label className="flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 pl-2 text-[12px] text-muted hover:border-border-strong">
+      {label}
+      <select className="h-full max-w-[12rem] truncate bg-transparent pr-1 text-[12.5px] text-fg-soft outline-none" value={value} onChange={(e) => onChange(e.target.value)}>
+        {children}
+      </select>
+    </label>
+  );
+}
+
 function choices(o: ConfigOption): SelectChoice[] {
   return (o.options ?? []).flatMap((c) => ("options" in c ? c.options : [c]));
 }
@@ -344,7 +357,6 @@ async function toAttachment(f: File): Promise<Attachment> {
   return { mime_type: f.type || "image/png", data: btoa(bin), name: f.name || null };
 }
 
-const selectClass = "h-7 max-w-[11rem] truncate rounded-md border border-border bg-surface-2 px-1.5 text-[12.5px] text-fg-soft outline-none hover:border-border-strong";
 
 export function Composer({
   onSend,
@@ -357,6 +369,7 @@ export function Composer({
   onSetMode,
   onSetConfig,
   allowImages,
+  agent,
 }: {
   onSend: (text: string, images: Attachment[]) => Promise<void> | void;
   disabled?: boolean;
@@ -368,6 +381,8 @@ export function Composer({
   onSetMode?: (id: string) => void;
   onSetConfig?: (id: string, value: string | boolean) => void;
   allowImages?: boolean;
+  /** What the device knows about this agent (its defaults). */
+  agent?: AgentInfo;
 }) {
   const [text, setText] = useState("");
   const [images, setImages] = useState<Attachment[]>([]);
@@ -435,7 +450,29 @@ export function Composer({
   };
 
   const modes = controls?.modes?.availableModes ?? [];
-  const selects = (controls?.configOptions ?? []).filter((o) => o.type === "select" && choices(o).length > 1);
+  const selects = (controls?.configOptions ?? [])
+    .filter((o) => o.type === "select" && choices(o).length > 1)
+    // The mode has its own picker.
+    .filter((o) => !(modes.length > 1 && o.category === "mode"))
+    .sort((a, b) => rank(a) - rank(b));
+  const mainSelects = selects.filter((o) => rank(o) < 3);
+  const moreSelects = selects.filter((o) => rank(o) >= 3);
+  const optSelect = (o: ConfigOption) => {
+    const def = agent?.options.find((x) => x.id === o.id)?.default;
+    return (
+      <LabelledSelect key={o.id} label={optionName(o.id, o.name, agent?.id)} value={String(o.currentValue)} onChange={(v) => onSetConfig?.(o.id, v)}>
+        {labelChoices(
+          choices(o).map((c) => ({ id: c.value, name: c.name, description: c.description })),
+          def,
+          String(o.currentValue),
+        ).map((c) => (
+          <option key={c.id} value={c.id} title={c.description ?? undefined}>
+            {c.label}
+          </option>
+        ))}
+      </LabelledSelect>
+    );
+  };
   const hasText = !!text.trim() || images.length > 0;
 
   return (
@@ -523,32 +560,32 @@ export function Composer({
             </Button>
           </>
         )}
-        {modes.length > 1 && onSetMode && (
-          <select className={selectClass} value={controls?.modes?.currentModeId ?? ""} onChange={(e) => onSetMode(e.target.value)} title="Agent mode" aria-label="Agent mode">
-            {modes.map((m) => (
-              <option key={m.id} value={m.id} title={m.description}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        )}
-        {onSetConfig &&
-          selects.map((o) => (
-            <select key={o.id} className={selectClass} value={String(o.currentValue)} onChange={(e) => onSetConfig(o.id, e.target.value)} title={o.name} aria-label={o.name}>
-              {choices(o).map((c) => (
-                <option key={c.value} value={c.value} title={c.description}>
-                  {c.name}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          {modes.length > 1 && onSetMode && (
+            <LabelledSelect label="Mode" value={controls?.modes?.currentModeId ?? ""} onChange={onSetMode}>
+              {labelChoices(modes, agent?.default_mode, controls?.modes?.currentModeId).map((m) => (
+                <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                  {m.label}
                 </option>
               ))}
-            </select>
-          ))}
-        {!modes.length && !selects.length && (
-          <span className="flex items-center gap-1.5 text-[12px] text-muted">
-            <Lock className="size-3.5" /> End-to-end encrypted
-          </span>
-        )}
-        <span className="flex-1" />
-        <span className={clsx("hidden text-[12px] text-muted", modes.length || selects.length ? "2xl:inline" : "md:inline")}>
+            </LabelledSelect>
+          )}
+          {onSetConfig && mainSelects.map(optSelect)}
+          {onSetConfig && moreSelects.length > 0 && (
+            <details className="relative">
+              <summary className="flex h-7 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-[12.5px] text-muted hover:bg-surface-2 hover:text-fg" title="More settings">
+                <MoreHorizontal className="size-4" /> More
+              </summary>
+              <div className="absolute bottom-full left-0 z-20 mb-2 flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">{moreSelects.map(optSelect)}</div>
+            </details>
+          )}
+          {!modes.length && !selects.length && (
+            <span className="flex items-center gap-1.5 text-[12px] text-muted">
+              <Lock className="size-3.5" /> End-to-end encrypted
+            </span>
+          )}
+        </div>
+        <span className={clsx("hidden shrink-0 text-[12px] text-muted", working || !(modes.length || selects.length) ? "md:inline" : "")}>
           {working ? (hasText ? "Enter: send after this turn · Alt+Enter: stop and send" : "The agent is working") : "Enter to send · Shift+Enter for a new line"}
         </span>
         {working && onStop && (
