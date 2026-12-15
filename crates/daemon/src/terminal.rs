@@ -5,9 +5,13 @@
 //! so a reloaded browser can redraw it.
 
 use std::{
-    io::{Read, Write},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    io::{ErrorKind, Read, Write},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,6 +27,82 @@ pub const AGENT_ID: &str = "terminal";
 /// Scrollback kept for snapshots.
 const KEEP: usize = 128 * 1024;
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
+/// How often the PTY threads look at the stop flag.
+const POLL_MS: i32 = 250;
+/// How long the shell gets to pass the hangup on to its jobs before it is killed.
+const HANGUP_GRACE: Duration = Duration::from_secs(2);
+
+/// Waits until the descriptor is ready for `events` (or has hung up), at most `ms`.
+fn wait_fd(fd: RawFd, events: libc::c_short, ms: i32) -> bool {
+    let mut p = libc::pollfd { fd, events, revents: 0 };
+    // SAFETY: one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut p, 1, ms) > 0 }
+}
+
+fn set_nonblocking(fd: &OwnedFd) -> std::io::Result<()> {
+    // SAFETY: fcntl on a descriptor we own; only O_NONBLOCK is added.
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        if flags < 0 || libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// Writes everything, waiting while the program isn't reading its input, until `stop`.
+fn write_all(f: &mut std::fs::File, mut data: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
+    while !data.is_empty() {
+        if stop.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        match f.write(data) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                wait_fd(f.as_raw_fd(), libc::POLLOUT, POLL_MS);
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Processes in the terminal's session (Linux; elsewhere none are found).
+fn session_members(sid: i32) -> Vec<i32> {
+    let Ok(dir) = std::fs::read_dir("/proc") else { return vec![] };
+    dir.filter_map(Result::ok)
+        .filter_map(|e| e.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            // Fields after the command name (which may contain spaces): state ppid pgrp session …
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(3)?.parse::<i32>().ok())) == Some(sid)
+        })
+        .collect()
+}
+
+/// Ends the terminal like closing a terminal window does: a hangup for the
+/// shell and everything started in it (the shell passes it on to its jobs),
+/// then, after a grace period, a kill for whatever of the shell's own group is left.
+async fn hang_up(child: &mut std::process::Child) {
+    let pid = child.id() as i32;
+    for p in std::iter::once(pid).chain(session_members(pid)) {
+        // SAFETY: plain kill(2); the session's processes are our own children's.
+        unsafe { libc::kill(p, libc::SIGHUP) };
+    }
+    // SAFETY: as above; `-pid` is the shell's process group (it called setsid).
+    unsafe { libc::kill(-pid, libc::SIGHUP) };
+    let deadline = tokio::time::Instant::now() + HANGUP_GRACE;
+    while tokio::time::Instant::now() < deadline {
+        if matches!(child.try_wait(), Ok(Some(_))) && session_members(pid).is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // SAFETY: as above.
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    let _ = child.kill();
+}
 
 fn set_size(fd: &OwnedFd, cols: u16, rows: u16) {
     let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
@@ -65,6 +145,11 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
         }
     };
     cmd.current_dir(&start.cwd).env("TERM", "xterm-256color").env("COLORTERM", "truecolor");
+    if !start.spec.command.is_empty() {
+        // An agent's sign-in: the person is in a browser elsewhere, so print the
+        // sign-in link rather than opening a browser on the device (Cursor and others).
+        cmd.env("NO_OPEN_BROWSER", "1");
+    }
     let (Ok(i), Ok(o), Ok(e)) = (slave.try_clone(), slave.try_clone(), slave.try_clone()) else {
         let _ = ev.send(SessEvent::Failed { error: "couldn't set up the terminal".into() });
         return;
@@ -97,30 +182,47 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
     drop(slave);
     let _ = ev.send(SessEvent::Started { agent_name: Some("Terminal".into()), acp_session: String::new() });
 
-    // Output: a reader thread (PTY reads block).
+    // PTY reads and writes block, so two threads do them; both poll so they
+    // notice `stop` and let go of the PTY when the terminal ends.
+    let stop = Arc::new(AtomicBool::new(false));
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let mut reader = match master.try_clone().map(std::fs::File::from) {
-        Ok(f) => f,
+    let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let fds = set_nonblocking(&master).and_then(|_| Ok((master.try_clone()?, master.try_clone()?)));
+    let (mut reader, mut writer) = match fds {
+        Ok((r, w)) => (std::fs::File::from(r), std::fs::File::from(w)),
         Err(e) => {
             let _ = ev.send(SessEvent::Failed { error: e.to_string() });
-            let _ = child.kill();
+            hang_up(&mut child).await;
             return;
         }
     };
+    let st = stop.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
-        loop {
+        while !st.load(Ordering::Relaxed) {
+            if !wait_fd(reader.as_raw_fd(), libc::POLLIN, POLL_MS) {
+                continue;
+            }
             match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) => break,
                 Ok(n) => {
                     if out_tx.send(buf[..n].to_vec()).is_err() {
                         break;
                     }
                 }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(_) => break,
             }
         }
     });
-    let mut writer = std::fs::File::from(master.try_clone().expect("dup pty"));
+    let st = stop.clone();
+    std::thread::spawn(move || {
+        while let Ok(data) = in_rx.recv() {
+            if write_all(&mut writer, &data, &st).is_err() {
+                break;
+            }
+        }
+    });
     let mut scrollback: Vec<u8> = Vec::new();
     let mut dirty = false;
     let mut pending: Vec<u8> = Vec::new();
@@ -131,15 +233,12 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
         tokio::select! {
             c = cmd_rx.recv() => match c {
                 Some(Cmd::TerminalInput(data)) => {
-                    if writer.write_all(&data).is_err() {
+                    if in_tx.send(data).is_err() {
                         break "the terminal closed".to_owned();
                     }
                 }
                 Some(Cmd::TerminalResize(cols, rows)) => set_size(&master, cols.clamp(2, 1000), rows.clamp(2, 500)),
-                Some(Cmd::Close) | None => {
-                    let _ = child.kill();
-                    break "closed".to_owned();
-                }
+                Some(Cmd::Close) | None => break "closed".to_owned(),
                 Some(_) => {}
             },
             o = out_rx.recv() => match o {
@@ -152,7 +251,15 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                     dirty = true;
                 }
                 None => {
-                    let code = child.wait().ok().and_then(|s| s.code());
+                    // The PTY closed: the program has exited or is about to.
+                    let mut code = None;
+                    for _ in 0..20 {
+                        if let Ok(Some(st)) = child.try_wait() {
+                            code = st.code();
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                     break match code { Some(0) | None => "the shell exited".to_owned(), Some(c) => format!("the shell exited with code {c}") };
                 }
             },
@@ -181,7 +288,71 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
         let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": B64.encode(&pending) })] });
     }
     let _ = ev.send(SessEvent::Record { payload: Payload::TerminalSnapshot { data: B64.encode(&scrollback) } });
-    let _ = child.kill();
-    let _ = child.wait();
+    // Let go of the PTY (the threads drop their copies within POLL_MS), so
+    // anything still holding it sees the hangup, and end the session's processes.
+    stop.store(true, Ordering::Relaxed);
+    drop(in_tx);
+    drop(master);
+    hang_up(&mut child).await;
+    tokio::task::spawn_blocking(move || child.wait());
     let _ = ev.send(SessEvent::Ended { reason });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::AgentSpec;
+
+    fn alive(pid: i32) -> bool {
+        std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, r)| r.split_whitespace().next() != Some("Z")))
+    }
+
+    /// A paste the program never reads doesn't freeze the terminal, and
+    /// closing it ends background jobs too (Linux: checked through /proc).
+    #[tokio::test]
+    async fn close_ends_jobs_even_with_unread_input() {
+        let dir = std::env::temp_dir().join(format!("volery-term-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // `set -m`: the job gets its own process group, like in an interactive shell.
+        let script = "set -m; sleep 300 & echo $! > job.pid; sleep 300";
+        let spec = AgentSpec { id: AGENT_ID.into(), name: "Terminal".into(), command: vec!["/bin/sh".into(), "-c".into(), script.into()], login: None, status: None };
+        let start = StartSpec { spec, cwd: dir.clone(), prompt: None, mcp: vec![], resume: None, initial: None };
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run(start, cmd_rx, ev_tx));
+        let pid_file = dir.join("job.pid");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let job = loop {
+            if let Some(p) = std::fs::read_to_string(&pid_file).ok().and_then(|s| s.trim().parse::<i32>().ok()) {
+                break p;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "job never started");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        // Far more than the PTY's input buffer, while nothing reads it.
+        cmd_tx.send(Cmd::TerminalInput(vec![b'x'; 256 * 1024])).unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        cmd_tx.send(Cmd::TerminalResize(120, 40)).unwrap();
+        cmd_tx.send(Cmd::Close).unwrap();
+        let ended = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(ev) = ev_rx.recv().await {
+                if let SessEvent::Ended { reason } = ev {
+                    return reason;
+                }
+            }
+            String::new()
+        })
+        .await
+        .expect("the terminal ends promptly");
+        assert_eq!(ended, "closed");
+        task.await.unwrap();
+        if std::path::Path::new("/proc/self/stat").exists() {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while alive(job) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert!(!alive(job), "background job {job} survived closing the terminal");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
