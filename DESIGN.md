@@ -14,7 +14,7 @@
 | Browser↔device | Only session messages | Adds an **encrypted RPC channel** (git, files, diffs, directory pickers) and **live channels** (terminals, logs) that are never stored |
 | Daemon | One process; restarts kill every agent | **`voleryd` (network, policy, keys) + `volery-sessiond` (agents, terminals, persistence)**; sessions survive restarts and resume via ACP |
 | Trust root | One account root key shared by every browser, never changeable | **Per-browser admin keys**; roster changes signed by a current admin; account KEM key rotates on browser removal |
-| Signatures | PQ composite on every message | **Decision §14.1** (recommended: Ed25519 per record, PQ composite on identities, roster, grants and per-turn checkpoints). PQ key exchange stays everywhere |
+| Signatures | PQ composite on every 250 ms stream batch | **PQ composite (Ed25519 + ML-DSA-65) on everything**: records, live events, RPC, identities, roster, grants (decided §14.1). Far fewer signatures than v0.3 because records are compacted |
 | Orchestrator | ACP agent on one global host, via an MCP bridge | **Built-in model-agnostic orchestrator (bring your own key)** run by any orchestrator-capable device chosen per task, including an optional hosted **cloud device**; ACP agents remain an option. Signed task grants (done) |
 | Approvals | 30-minute timer then deny | **Wait + encrypted push notification**; rules by command prefix/path, deny-first; decision log |
 | Coding | None | **Repos and worktree workspaces, real diff review with line comments back to the agent, terminal, commit/push/PR via the device's own `gh`, checks, run scripts, previews, parallel agents** |
@@ -93,7 +93,7 @@ Running agents in our cloud by default (the cloud device is opt-in and enrolled 
 ## 5. Trust and cryptography v2
 
 ### 5.1 Keys
-- **Endpoint identity** (every browser and device): composite signing key (Ed25519 + ML-DSA-65) and X-Wing KEM key. Under suite 0x02 (§14.1) each endpoint also has an Ed25519 **record key**, certified by its composite identity in the roster.
+- **Endpoint identity** (every browser and device): composite signing key (Ed25519 + ML-DSA-65) and X-Wing KEM key. One signing key per endpoint signs everything it sends.
 - **Admin keys**: each *browser* may be an admin. There is no shared account root key any more. The roster lists admin endpoint ids.
 - **Recovery admin**: the recovery kit derives an admin key (offline). Used only to restore access.
 - **Account KEM key (AKK)** and **account storage key (ASK)**: shared by the account's browsers for reading history and account data. **Rotated whenever a browser is removed**; old session keys are re-wrapped to the new AKK in the background by a remaining browser, and the new AKK/ASK are delivered to remaining browsers wrapped to their own KEM keys.
@@ -109,10 +109,11 @@ Running agents in our cloud by default (the cloud device is opt-in and enrolled 
 - **Device forward secrecy:** epochs rotate per turn and every 24 h. The device keeps only the current epoch key in `sessiond`'s encrypted database. **Durable records are additionally wrapped only to AKK** (not to the device's long-term key), so a stolen device key plus the server database reveals at most the current epoch. Browsers keep all epochs (history is mandatory).
 - **Live and RPC channels** use short-lived keys agreed per subscription (X-Wing to the device, response wrapped to the requesting browser only), never stored.
 
-### 5.4 Signatures (Decision §14.1)
-- **Recommended (suite 0x02):** records, live events and RPC are signed with the endpoint's Ed25519 record key. Identities, roster versions, task grants, policies and a **per-turn checkpoint** (hash of the turn's records) carry composite Ed25519 + ML-DSA-65 signatures. History becomes PQ-authenticated at each turn end at ~1% of today's cost.
-- **Alternative:** keep composite signatures on every record (today's behaviour, but on compacted records rather than 250 ms batches, so ~20× fewer signatures).
-- Either way, **all key exchange stays X-Wing (PQ hybrid)** and TLS uses X25519MLKEM768.
+### 5.4 Signatures (decided 2026-12-15)
+- **Everything is signed with the composite Ed25519 + ML-DSA-65 key**: durable records, live events, RPC requests and replies, slots, roster versions, task grants, policies. No Ed25519-only path, no gaps, one signature scheme. Both halves must verify.
+- Cost is acceptable because v0.4 signs **compacted records** instead of 250 ms stream batches: a long session is on the order of hundreds of records (~3.4 KB of signature each). Live events are batched at up to 4 per second per active session; at ~3.4 KB each that's ~14 KB/s while an agent is streaming, nothing when idle.
+- If hosted bandwidth turns out to matter, the lever is **coarser live batching** (e.g. 1 s), not weaker signatures.
+- All key exchange is X-Wing (PQ hybrid); TLS uses X25519MLKEM768. The suite stays `0x01`.
 
 ### 5.5 Other trust mechanisms (unchanged or done)
 Pairing MACs for device enrolment and browser linking; signed task grants verified by every target device; policies signed by an admin; fleet tool tokens; server verifies sender membership (not full signatures) on the hot path.
@@ -224,7 +225,7 @@ Sysadmin work uses plain-folder workspaces and gets the same terminal, diff (for
 | Prompt injection via device output | Can't approve, can't exceed the grant, can't bypass device policy |
 
 ## 14. Decisions for the owner
-1. **Per-message PQ signatures.** (a) Recommended: suite 0x02 (Ed25519 per record, composite PQ on identities, roster, grants, policies and per-turn checkpoints). (b) Keep composite PQ signatures on every record (works, ~3.4 KB and extra CPU per record).
+1. ~~Per-message PQ signatures~~ **Decided:** full post-quantum composite signatures on everything (§5.4).
 2. **Positioning.** (a) Recommended: lead with fleet orchestration + sysadmin + PQ trust; coding workflows done well using borrowed UX. (b) Compete head-on as a coding-agent control plane.
 3. **Direct mode over a tailnet** (browser ↔ device without server storage). Recommended: yes, as an optional transport after R2.
 4. **Cloud device as the main paid feature.** Recommended: yes.
@@ -233,7 +234,7 @@ Sysadmin work uses plain-folder workspaces and gets the same terminal, diff (for
 | Phase | Contents | Status |
 |---|---|---|
 | **R0 Stop the bleeding** | Policy merge, exact-command session approvals, signed task grants, fleet tokens, child cleanup and time limits, ephemeral status, sessions-lost notice, timestamps, real diff, pinned adapters, 15-min enrolment, corrected security docs | **Done** (ADR 0005), except: browser cache + cursor, CI, signed releases |
-| **R1 Foundations** | History v2 (records/live/slots, index, paging, retention, cache); suite 0x02 + per-browser admin keys + AKK rotation; `sessiond` + persistence + ACP resume; agent process reuse; RPC + live channels; daemon pipelining and bounded queues; server per-account routing, rate limits, quotas; CI; signed releases | Next |
+| **R1 Foundations** | History v2 (records/live/slots, index, paging, retention, cache); per-browser admin keys + AKK rotation; `sessiond` + persistence + ACP resume; agent process reuse; RPC + live channels; daemon pipelining and bounded queues; server per-account routing, rate limits, quotas; CI; signed releases | Next |
 | **R2 Daily driver** | Encrypted push; Inbox home; ⌘K; virtualised chat; model/mode/slash/attachments/queue-steer; built-in BYO-key orchestrator; per-task placement; structured fleet results; `ask_user`; synced notes | |
 | **R3 Coding** | Repos, worktree workspaces, diff review with line comments, terminals, git/PR/checks, run scripts and ports, tailnet previews, workspace board, orchestrated coding | |
 | **R4 Hosted** (parallel with R3) | Postgres + object storage, multi-node, billing identity, plans, quotas, metrics, backups; **cloud device** | |
