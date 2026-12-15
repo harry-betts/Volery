@@ -10,21 +10,13 @@
 //! Configuration lives in `orchestrator.json` in the state directory (owner-only),
 //! written from the web app over the encrypted RPC channel.
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
-    sync::Mutex,
+    sync::{Mutex, watch},
 };
 
 /// Agent id in the device's agent list.
@@ -99,9 +91,9 @@ pub fn save_config(params: &Value) -> Result<Value, String> {
     }
     let base_url = s("baseUrl");
     if let Some(b) = &base_url
-        && !(b.starts_with("https://") || b.starts_with("http://localhost") || b.starts_with("http://127.0.0.1") || b.starts_with("http://[::1]"))
+        && !endpoint_ok(b)
     {
-        return Err("the endpoint must be https:// (or http:// on this machine)".into());
+        return Err("the endpoint must be https:// (or http:// on this machine: localhost, 127.0.0.1 or [::1])".into());
     }
     let effort = s("effort");
     let token_budget = params.get("tokenBudget").and_then(Value::as_u64).filter(|b| *b >= 10_000).unwrap_or_else(default_budget);
@@ -120,6 +112,34 @@ pub fn save_config(params: &Value) -> Result<Value, String> {
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(public_config())
+}
+
+/// `https://` anywhere, or plain `http://` only to this machine (the key would
+/// otherwise cross the network in the clear). The host must be exactly
+/// `localhost`, `127.0.0.1` or `[::1]`, with any port: `http://localhost.example.com` is refused.
+fn endpoint_ok(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let (secure, rest) = match (lower.strip_prefix("https://"), lower.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (None, Some(r)) => (false, r),
+        _ => return false,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if secure {
+        return true;
+    }
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(r) => match r.split_once(']') {
+            Some((h, p)) => (&authority[..h.len() + 2], p),
+            None => return false,
+        },
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    };
+    let port_ok = port.is_empty() || port.strip_prefix(':').is_some_and(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    port_ok && matches!(host, "localhost" | "127.0.0.1" | "[::1]")
 }
 
 // ---- providers -------------------------------------------------------------
@@ -175,7 +195,35 @@ impl Convo {
     }
 
     fn user(&mut self, text: &str) {
+        self.close_open_turn();
         self.messages.push(json!({ "role": "user", "content": text }));
+    }
+
+    /// Leaves the conversation in a state the provider accepts after a turn
+    /// that was cut short (cancelled, out of tokens, an error): tool calls that
+    /// never ran get error results (Anthropic rejects unanswered `tool_use`),
+    /// and a turn without the model's answer gets a short one, so roles still alternate.
+    fn close_open_turn(&mut self) {
+        let Some(last) = self.messages.last() else { return };
+        let unanswered: Vec<String> = if self.cfg.provider == "openai" {
+            last.get("tool_calls").and_then(Value::as_array).into_iter().flatten().filter_map(|c| c.get("id").and_then(Value::as_str).map(str::to_owned)).collect()
+        } else if last.get("role").and_then(Value::as_str) == Some("assistant") {
+            last.get("content")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+                .filter_map(|b| b.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        } else {
+            vec![]
+        };
+        if !unanswered.is_empty() {
+            self.results(unanswered.into_iter().map(|id| (id, "not run: the turn was stopped before this tool ran".to_owned(), true)).collect());
+        }
+        if matches!(self.messages.last().and_then(|m| m.get("role")).and_then(Value::as_str), Some("user" | "tool")) {
+            self.messages.push(json!({ "role": "assistant", "content": "(This turn was stopped before it finished.)" }));
+        }
     }
 
     async fn step(&mut self, tools: &[Tool]) -> Result<Step, String> {
@@ -387,8 +435,31 @@ fn cut(s: &str) -> String {
     format!("{}\n[… {} more bytes cut]", &s[..end], s.len() - end)
 }
 
-/// One prompt: loop model ↔ tools until the model is done.
-async fn turn(out: &Out, sid: &str, sess: &mut Sess, text: String, cancelled: &AtomicBool) -> &'static str {
+/// A session's stop requests: a counter, so a prompt is stopped by requests
+/// made after it arrived, never by one meant for an earlier turn.
+#[derive(Clone)]
+struct Cancel {
+    rx: watch::Receiver<u64>,
+    since: u64,
+}
+
+impl Cancel {
+    fn requested(&self) -> bool {
+        *self.rx.borrow() > self.since
+    }
+
+    /// Resolves once a stop is requested.
+    async fn wait(&mut self) {
+        let since = self.since;
+        if self.rx.wait_for(|v| *v > since).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// One prompt: loop model ↔ tools until the model is done. A stop takes
+/// effect at once, even in the middle of a model request or a tool call.
+async fn turn(out: &Out, sid: &str, sess: &mut Sess, text: String, mut cancel: Cancel) -> &'static str {
     if sess.mcp.is_none()
         && let Some(f) = sess.fleet.clone()
     {
@@ -402,14 +473,18 @@ async fn turn(out: &Out, sid: &str, sess: &mut Sess, text: String, cancelled: &A
     }
     sess.convo.user(&text);
     for _ in 0..MAX_STEPS {
-        if cancelled.load(Ordering::Relaxed) {
+        if cancel.requested() {
             return "cancelled";
         }
         if sess.spent >= sess.convo.cfg.token_budget {
             update(out, sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("\n\nStopped: this task used its token budget ({} tokens).", sess.convo.cfg.token_budget)}})).await;
             return "max_tokens";
         }
-        let step = match sess.convo.step(&sess.tools).await {
+        let step = tokio::select! {
+            r = sess.convo.step(&sess.tools) => r,
+            _ = cancel.wait() => return "cancelled",
+        };
+        let step = match step {
             Ok(s) => s,
             Err(e) => {
                 update(out, sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("\n\n{e}")}})).await;
@@ -424,14 +499,24 @@ async fn turn(out: &Out, sid: &str, sess: &mut Sess, text: String, cancelled: &A
             "tool_use" if !step.calls.is_empty() => {
                 let mut results = vec![];
                 for c in step.calls {
-                    if cancelled.load(Ordering::Relaxed) {
+                    if cancel.requested() {
                         results.push((c.id, "cancelled by the user".to_owned(), true));
                         continue;
                     }
                     update(out, sid, json!({"sessionUpdate": "tool_call", "toolCallId": c.id, "title": c.name, "kind": "other", "status": "in_progress", "rawInput": c.input})).await;
-                    let (res, err) = match sess.mcp.as_mut() {
-                        Some(m) => m.run(&c.name, c.input).await,
-                        None => ("no tools are available in this chat".to_owned(), true),
+                    let ran = match sess.mcp.as_mut() {
+                        Some(m) => tokio::select! {
+                            r = m.run(&c.name, c.input) => Some(r),
+                            _ = cancel.wait() => None,
+                        },
+                        None => Some(("no tools are available in this chat".to_owned(), true)),
+                    };
+                    let Some((res, err)) = ran else {
+                        // The tool's reply may be half-read: start the fleet tools afresh next time.
+                        sess.mcp = None;
+                        update(out, sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": c.id, "status": "failed"})).await;
+                        results.push((c.id, "cancelled by the user".to_owned(), true));
+                        continue;
                     };
                     let res = cut(&res);
                     update(out, sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": c.id, "status": if err { "failed" } else { "completed" }, "content": [{"type": "content", "content": {"type": "text", "text": res}}]})).await;
@@ -441,6 +526,7 @@ async fn turn(out: &Out, sid: &str, sess: &mut Sess, text: String, cancelled: &A
             }
             // Server-side pause: continue the same turn.
             "pause_turn" => continue,
+            // Cut off (possibly mid tool call): the next prompt closes the turn (`close_open_turn`).
             "max_tokens" => return "max_tokens",
             "refusal" => {
                 update(out, sid, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "\n\n(The model declined this request.)"}})).await;
@@ -456,7 +542,7 @@ async fn turn(out: &Out, sid: &str, sess: &mut Sess, text: String, cancelled: &A
 /// Runs the agent on stdin/stdout until stdin closes.
 pub async fn main() {
     let out: Out = Arc::new(Mutex::new(tokio::io::stdout()));
-    let mut sessions: HashMap<String, (Arc<Mutex<Sess>>, Arc<AtomicBool>)> = HashMap::new();
+    let mut sessions: HashMap<String, (Arc<Mutex<Sess>>, watch::Sender<u64>)> = HashMap::new();
     let mut next = 1u64;
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(line)) = lines.next_line().await {
@@ -483,11 +569,11 @@ pub async fn main() {
                     .and_then(|a| a.iter().find(|s| s.get("name").and_then(Value::as_str) == Some("volery-fleet")).cloned());
                 let sid = format!("orch-{next}");
                 next += 1;
-                sessions.insert(sid.clone(), (Arc::new(Mutex::new(Sess { convo: Convo::new(cfg), fleet, mcp: None, tools: vec![], spent: 0 })), Arc::new(AtomicBool::new(false))));
+                sessions.insert(sid.clone(), (Arc::new(Mutex::new(Sess { convo: Convo::new(cfg), fleet, mcp: None, tools: vec![], spent: 0 })), watch::channel(0).0));
                 send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": sid}})).await;
             }
             "session/prompt" => {
-                let Some((sess, cancelled)) = sessions.get(&sid_param).cloned() else {
+                let Some((sess, stops)) = sessions.get(&sid_param) else {
                     send(&out, json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "unknown session"}})).await;
                     continue;
                 };
@@ -500,16 +586,18 @@ pub async fn main() {
                     .collect::<Vec<_>>()
                     .join("\n");
                 let out = out.clone();
-                cancelled.store(false, Ordering::Relaxed);
+                // Stops requested from now on apply to this prompt, even while it waits for an earlier turn.
+                let cancel = Cancel { since: *stops.borrow(), rx: stops.subscribe() };
+                let sess = sess.clone();
                 tokio::spawn(async move {
                     let mut s = sess.lock().await;
-                    let stop = turn(&out, &sid_param, &mut s, text, &cancelled).await;
+                    let stop = turn(&out, &sid_param, &mut s, text, cancel).await;
                     send(&out, json!({"jsonrpc": "2.0", "id": id, "result": {"stopReason": stop}})).await;
                 });
             }
             "session/cancel" => {
-                if let Some((_, c)) = sessions.get(&sid_param) {
-                    c.store(true, Ordering::Relaxed);
+                if let Some((_, stops)) = sessions.get(&sid_param) {
+                    stops.send_modify(|n| *n += 1);
                 }
             }
             _ if id.is_some() => {
@@ -557,5 +645,79 @@ mod tests {
         let s = c.step(&tools).await.unwrap();
         assert_eq!(s.stop, "end_turn");
         assert!(s.text.contains("NAS (id ab)"), "{}", s.text);
+    }
+
+    #[test]
+    fn plain_http_only_to_this_machine() {
+        for ok in ["https://api.anthropic.com", "https://openrouter.ai/api/v1", "http://localhost:11434/v1", "http://localhost", "http://127.0.0.1:8080/v1", "http://[::1]:11434/v1", "HTTP://LOCALHOST:1/v1"] {
+            assert!(endpoint_ok(ok), "{ok}");
+        }
+        for bad in ["http://localhost.evil.com/v1", "http://127.0.0.1.nip.io/v1", "http://localhost:80@evil.com/", "http://evil.com", "http://[::1].evil.com/", "http://localhost:/v1", "http://localhost:abc", "ftp://localhost", "https://", "localhost:11434"] {
+            assert!(!endpoint_ok(bad), "{bad}");
+        }
+    }
+
+    fn anthropic() -> Config {
+        Config { provider: "anthropic".into(), model: "m".into(), api_key: "k".into(), base_url: None, effort: None, token_budget: default_budget() }
+    }
+
+    /// A turn cut off mid tool call (max_tokens, a stop) must not break the next prompt.
+    #[test]
+    fn cut_off_turns_are_closed() {
+        let mut c = Convo::new(anthropic());
+        c.user("go");
+        c.messages.push(json!({ "role": "assistant", "content": [{ "type": "text", "text": "Starting" }, { "type": "tool_use", "id": "t1", "name": "fleet_send", "input": {} }] }));
+        c.user("and now?");
+        let roles: Vec<&str> = c.messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"]);
+        assert_eq!(c.messages[2]["content"][0]["tool_use_id"], "t1");
+        assert_eq!(c.messages[2]["content"][0]["is_error"], true);
+
+        // Stopped before the model answered: roles still alternate.
+        let mut c = Convo::new(anthropic());
+        c.user("one");
+        c.user("two");
+        let roles: Vec<&str> = c.messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["user", "assistant", "user"]);
+
+        let mut c = Convo::new(Config { provider: "openai".into(), ..anthropic() });
+        c.user("go");
+        c.messages.push(json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "fleet_wait", "arguments": "{}" } }] }));
+        c.user("next");
+        let roles: Vec<&str> = c.messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        assert_eq!(roles, ["system", "user", "assistant", "tool", "assistant", "user"]);
+    }
+
+    /// Stop works in the middle of a slow model request.
+    #[tokio::test]
+    async fn stop_interrupts_a_model_request() {
+        use axum::routing::post;
+        let app = axum::Router::new().route(
+            "/v1/chat/completions",
+            post(|| async {
+                tokio::time::sleep(Duration::from_secs(60)).await;
+                "{}"
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cfg = Config { provider: "openai".into(), model: "m".into(), api_key: String::new(), base_url: Some(format!("http://{addr}/v1")), effort: None, token_budget: default_budget() };
+        let mut sess = Sess { convo: Convo::new(cfg), fleet: None, mcp: None, tools: vec![], spent: 0 };
+        let (stops, _) = watch::channel(0u64);
+        // A stop meant for an earlier turn doesn't count.
+        stops.send_modify(|n| *n += 1);
+        let cancel = Cancel { since: *stops.borrow(), rx: stops.subscribe() };
+        let out: Out = Arc::new(Mutex::new(tokio::io::stdout()));
+        let started = std::time::Instant::now();
+        let stop = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            stops.send_modify(|n| *n += 1);
+            stops
+        });
+        let r = turn(&out, "s", &mut sess, "hello".into(), cancel).await;
+        assert_eq!(r, "cancelled");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        drop(stop.await.unwrap());
     }
 }
