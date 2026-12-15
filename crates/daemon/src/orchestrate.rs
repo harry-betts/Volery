@@ -354,6 +354,7 @@ impl Daemon {
     /// Cancels and forgets the child sessions of an orchestrator session.
     pub(crate) async fn end_children_of(&mut self, osid: Id, why: &str) {
         let ids: Vec<Id> = self.children.iter().filter(|(_, c)| c.orchestrator_session == osid).map(|(id, _)| *id).collect();
+        let ids_empty = ids.is_empty();
         for id in ids {
             if let Some(mut c) = self.children.remove(&id)
                 && c.status != Status::Ended
@@ -363,7 +364,7 @@ impl Daemon {
             }
         }
         self.waiters.retain(|w| w.orchestrator_session != osid);
-        if !why.is_empty() {
+        if !why.is_empty() && !ids_empty {
             tracing::info!(session = %volery_core::id_hex(&osid), "{why}; child sessions cancelled");
         }
         self.flush().await;

@@ -16,6 +16,7 @@ import {
   Square,
   Terminal,
   X,
+  SlidersHorizontal,
 } from "lucide-react";
 import type { AgentInfo } from "../generated/AgentInfo";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
@@ -537,7 +538,11 @@ function LabelledSelect({ label, value, onChange, children }: { label: string; v
   return (
     <label className="flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 pl-2 text-[12px] text-muted hover:border-border-strong">
       {label}
-      <select className="h-full max-w-[12rem] truncate bg-transparent pr-1 text-[12.5px] text-fg-soft outline-none" value={value} onChange={(e) => onChange(e.target.value)}>
+      <select
+        className="h-full min-w-0 max-w-[12rem] flex-1 truncate bg-transparent pr-1 text-[12.5px] text-fg-soft outline-none"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      >
         {children}
       </select>
     </label>
@@ -796,36 +801,58 @@ export function Composer({
           </>
         )}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-          {modes.length > 1 && onSetMode && (
-            <LabelledSelect label="Mode" value={controls?.modes?.currentModeId ?? ""} onChange={onSetMode}>
-              {labelChoices(modes, agent?.default_mode, controls?.modes?.currentModeId).map((m) => (
-                <option key={m.id} value={m.id} title={m.description ?? undefined}>
-                  {m.label}
-                </option>
-              ))}
-            </LabelledSelect>
-          )}
-          {onSetConfig && mainSelects.map(optSelect)}
-          {onSetConfig && moreSelects.length > 0 && (
-            <details className="relative">
+          {/* Wider screens: every setting in the row. */}
+          <div className="hidden sm:contents">
+            {modes.length > 1 && onSetMode && (
+              <LabelledSelect label="Mode" value={controls?.modes?.currentModeId ?? ""} onChange={onSetMode}>
+                {labelChoices(modes, agent?.default_mode, controls?.modes?.currentModeId).map((m) => (
+                  <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                    {m.label}
+                  </option>
+                ))}
+              </LabelledSelect>
+            )}
+            {onSetConfig && mainSelects.map(optSelect)}
+            {onSetConfig && moreSelects.length > 0 && (
+              <details className="relative">
+                <summary
+                  className="flex h-7 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-[12.5px] text-muted hover:bg-surface-2 hover:text-fg"
+                  title="More settings"
+                >
+                  <MoreHorizontal className="size-4" /> More
+                </summary>
+                <div className="absolute bottom-full left-0 z-20 mb-2 flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">
+                  {moreSelects.map(optSelect)}
+                </div>
+              </details>
+            )}
+          </div>
+          {/* Phones: one button, so the box stays one line tall. */}
+          {(modes.length > 1 || selects.length > 0) && (onSetMode || onSetConfig) && (
+            <details className="relative sm:hidden">
               <summary
-                className="flex h-7 cursor-pointer list-none items-center gap-1 rounded-md px-2 text-[12.5px] text-muted hover:bg-surface-2 hover:text-fg"
-                title="More settings"
+                className="flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 text-[12.5px] text-fg-soft"
+                title="Chat settings"
               >
-                <MoreHorizontal className="size-4" /> More
+                <SlidersHorizontal className="size-3.5" /> Settings
               </summary>
-              <div className="absolute bottom-full left-0 z-20 mb-2 flex flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">
-                {moreSelects.map(optSelect)}
+              <div className="absolute bottom-full left-0 z-20 mb-2 flex w-64 flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">
+                {modes.length > 1 && onSetMode && (
+                  <LabelledSelect label="Mode" value={controls?.modes?.currentModeId ?? ""} onChange={onSetMode}>
+                    {labelChoices(modes, agent?.default_mode, controls?.modes?.currentModeId).map((m) => (
+                      <option key={m.id} value={m.id} title={m.description ?? undefined}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </LabelledSelect>
+                )}
+                {onSetConfig && selects.map(optSelect)}
               </div>
             </details>
           )}
-          {!modes.length && !selects.length ? (
+          {!modes.length && !selects.length && (
             <span className="flex items-center gap-1.5 text-[12px] text-muted" title={ENCRYPTION}>
               <Lock className="size-3.5" /> End-to-end encrypted
-            </span>
-          ) : (
-            <span className="grid size-7 place-items-center text-muted" title={ENCRYPTION} aria-label={ENCRYPTION}>
-              <Lock className="size-3.5" />
             </span>
           )}
         </div>
