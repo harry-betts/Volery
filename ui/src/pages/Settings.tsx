@@ -1,7 +1,9 @@
 import { Bell, CheckCircle2, History, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
+import clsx from "clsx";
+import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
 import { type SelfTestResult, core } from "../core";
+import { disablePush, enablePush } from "../lib/notifications";
 import { toast, useStore } from "../lib/store";
 
 function Row({ label, value }: { label: string; value: React.ReactNode }) {
@@ -20,16 +22,6 @@ const RETENTION = [
   { days: 365, label: "1 year" },
 ];
 
-function b64ToBytes(s: string): Uint8Array {
-  const b = atob(
-    s
-      .replace(/-/g, "+")
-      .replace(/_/g, "/")
-      .padEnd(Math.ceil(s.length / 4) * 4, "="),
-  );
-  return Uint8Array.from(b, (c) => c.charCodeAt(0));
-}
-
 function NotificationsCard() {
   const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
   const [on, setOn] = useState<boolean | null>(null);
@@ -42,31 +34,13 @@ function NotificationsCard() {
     void navigator.serviceWorker.getRegistration("/sw.js").then(async (r) => setOn(!!(r && (await r.pushManager.getSubscription()))));
   }, [supported]);
 
-  const enable = async () => {
+  const run = async (on: boolean) => {
     setBusy(true);
     try {
-      if ((await Notification.requestPermission()) !== "granted") throw new Error("Notifications are blocked for this site in your browser settings.");
-      const reg = await navigator.serviceWorker.register("/sw.js");
-      await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(serverKey!) as BufferSource });
-      const j = sub.toJSON();
-      await core.pushSubscribed({ endpoint: sub.endpoint, p256dh: j.keys!.p256dh, auth: j.keys!.auth });
-      setOn(true);
-      toast("Notifications on. Your devices encrypt them for this browser only.");
-    } catch (e) {
-      toast(e instanceof Error ? e.message : String(e), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const disable = async () => {
-    setBusy(true);
-    try {
-      const reg = await navigator.serviceWorker.getRegistration("/sw.js");
-      await (await reg?.pushManager.getSubscription())?.unsubscribe();
-      await core.pushSubscribed(null);
-      setOn(false);
+      if (on) await enablePush(serverKey!);
+      else await disablePush();
+      setOn(on);
+      if (on) toast("Notifications on. Your devices encrypt them for this browser only.");
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
     } finally {
@@ -90,13 +64,13 @@ function NotificationsCard() {
         <div className="flex items-center gap-3">
           <CheckCircle2 className="size-[18px] text-ok" />
           <span className="flex-1 text-[14.5px]">On for this browser.</span>
-          <Button disabled={busy} onClick={() => void disable()}>
+          <Button disabled={busy} onClick={() => void run(false)}>
             Turn off
           </Button>
         </div>
       ) : (
-        <Button variant="primary" disabled={busy} onClick={() => void enable()}>
-          <Bell className="size-4" /> Turn on notifications
+        <Button variant="primary" disabled={busy} onClick={() => void run(true)}>
+          {busy ? <Spinner /> : <Bell className="size-4" />} {busy ? "Turning on…" : "Turn on notifications"}
         </Button>
       )}
     </Card>
@@ -178,53 +152,141 @@ function RecoveryKeyInput({ value, onChange, disabled, autoFocus }: { value: str
   );
 }
 
-function UpgradeRecoveryCard({ busy, setBusy }: { busy: boolean; setBusy: (b: boolean) => void }) {
+/** What the recovery key is for, how many ways back in there are, and (accounts from
+ * before the backup was sealed to the key) the one-time step that finishes its setup. */
+function RecoveryCard({
+  admin,
+  browsers,
+  upgradeNeeded,
+  busy,
+  setBusy,
+  onLink,
+}: {
+  admin: boolean;
+  browsers: number;
+  upgradeNeeded: boolean;
+  busy: boolean;
+  setBusy: (b: boolean) => void;
+  onLink: () => void;
+}) {
+  const [entering, setEntering] = useState(false);
   const [kit, setKit] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   return (
-    <Card title="Finish setting up your recovery key" icon={KeyRound}>
-      <p className="mb-3 text-[14px] leading-relaxed text-muted">
-        Your account was created before recovery keys protected the backup themselves. Enter your recovery key once so browsers you remove are locked out for good. The key is used
-        here only and is never stored or sent.
+    <Card title="Recovery key" icon={KeyRound}>
+      <p className="text-[14px] leading-relaxed text-fg-soft">
+        Your recovery key is the code of 14 groups of 4 characters in the recovery kit you saved when you created this account. It gets you back in if you lose every browser linked
+        here: open Volery on a new browser and choose <span className="font-medium text-fg">Use a recovery key</span>.
       </p>
-      <form
-        className="flex flex-col gap-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setError(null);
-          setWorking(true);
-          setBusy(true);
-          core
-            .upgradeRecovery(kit.trim())
-            .then(
-              () => {
-                setKit("");
-                toast("Recovery key set up. Removed browsers are now locked out for good.");
-              },
-              (err) => setError(errText(err)),
-            )
-            .finally(() => {
-              setWorking(false);
-              setBusy(false);
-            });
-        }}
-      >
-        <RecoveryKeyInput value={kit} onChange={setKit} disabled={working} />
-        {error && <p className="text-[14px] text-danger">{error}</p>}
-        <div className="flex justify-end">
-          <Button variant="primary" type="submit" disabled={busy || kitLength(kit) !== KIT_CHARS}>
-            {working ? (
-              <>
-                <Spinner /> Setting up…
-              </>
-            ) : (
-              "Set up recovery key"
-            )}
+      <p className="mt-2 text-[13.5px] leading-relaxed text-muted">
+        Volery doesn't store it and can't reset it. Keep it offline, such as in a password manager or printed. Without the key and without a linked browser, your history can't be
+        recovered.
+      </p>
+      <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[13.5px]">
+        {browsers > 1 ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : <KeyRound className="size-4 shrink-0 text-warn" />}
+        <span className="flex-1">
+          {browsers > 1
+            ? `You also have ${browsers - 1} other linked browser${browsers > 2 ? "s" : ""}, another way back in.`
+            : "This is your only linked browser. Linking a second one gives you another way back in."}
+        </span>
+        {admin && browsers <= 1 && (
+          <Button size="sm" onClick={onLink}>
+            <Link2 className="size-4" /> Link a browser
           </Button>
+        )}
+      </div>
+
+      {admin && upgradeNeeded && (
+        <div className="mt-4 rounded-lg border border-warn/40 bg-warn-soft px-3 py-3">
+          <div className="text-[14px] font-medium">One step left: confirm your recovery key</div>
+          <p className="mt-1 text-[13.5px] leading-relaxed text-fg-soft">
+            This account was created with an older version of Volery, where every browser can open the recovery backup. Enter your recovery key once and the backup is locked to the
+            key, so a browser you remove can't use it to get back in. Nothing else changes, and the key isn't stored or sent.
+          </p>
+          {!entering ? (
+            <Button className="mt-3" onClick={() => setEntering(true)}>
+              Enter recovery key
+            </Button>
+          ) : (
+            <form
+              className="mt-3 flex flex-col gap-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setError(null);
+                setWorking(true);
+                setBusy(true);
+                core
+                  .upgradeRecovery(kit.trim())
+                  .then(
+                    () => {
+                      setKit("");
+                      setEntering(false);
+                      toast("Recovery key confirmed. Removed browsers are now locked out for good.");
+                    },
+                    (err) => setError(errText(err)),
+                  )
+                  .finally(() => {
+                    setWorking(false);
+                    setBusy(false);
+                  });
+              }}
+            >
+              <RecoveryKeyInput value={kit} onChange={setKit} disabled={working} autoFocus />
+              {error && <p className="text-[14px] text-danger">{error}</p>}
+              <div className="flex justify-end gap-2">
+                <Button type="button" disabled={working} onClick={() => (setEntering(false), setKit(""), setError(null))}>
+                  Cancel
+                </Button>
+                <Button variant="primary" type="submit" disabled={busy || kitLength(kit) !== KIT_CHARS}>
+                  {working ? (
+                    <>
+                      <Spinner /> Confirming…
+                    </>
+                  ) : (
+                    "Confirm recovery key"
+                  )}
+                </Button>
+              </div>
+            </form>
+          )}
         </div>
-      </form>
+      )}
     </Card>
+  );
+}
+
+const ROLE_HELP = {
+  admin: "Can add and remove devices and browsers, change who is an admin, change settings and delete history.",
+  member: "Can chat, approve agent requests and work in workspaces, but can't change devices, browsers or settings.",
+};
+
+/** Admin or member, shown as two choices with the current one selected. */
+function RoleSwitch({ name, admin, disabled, onPick }: { name: string; admin: boolean; disabled: boolean; onPick: (admin: boolean) => void }) {
+  return (
+    <div role="radiogroup" aria-label={`Role of ${name}`} className="inline-flex shrink-0 rounded-lg border border-border bg-surface-2 p-0.5">
+      {([true, false] as const).map((a) => {
+        const on = a === admin;
+        return (
+          <button
+            key={String(a)}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            disabled={disabled}
+            onClick={() => !on && onPick(a)}
+            title={on ? `${name} is ${a ? "an admin" : "a member"}` : `Make ${name} ${a ? "an admin" : "a member"}`}
+            className={clsx(
+              "h-7 rounded-md px-2.5 text-[13px] transition-colors disabled:opacity-60",
+              on ? "bg-surface font-medium text-fg shadow-card" : "text-muted hover:text-fg",
+              on && "cursor-default",
+            )}
+          >
+            {a ? "Admin" : "Member"}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -394,6 +456,7 @@ export function Settings() {
   const [linking, setLinking] = useState(false);
   const [forget, setForget] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  const [roleChange, setRoleChange] = useState<{ id: string; name: string; admin: boolean } | null>(null);
 
   const run = () => {
     setTest(null);
@@ -424,6 +487,12 @@ export function Settings() {
             yours) and this one gets the new keys within a minute. If none of your other browsers is available, sign out here and recover with your recovery key.
           </p>
         )}
+        <dl className="mb-2 grid gap-1 text-[13px] leading-relaxed text-muted sm:grid-cols-[5.5rem_1fr]">
+          <dt className="font-medium text-fg-soft">Admin</dt>
+          <dd>{ROLE_HELP.admin}</dd>
+          <dt className="font-medium text-fg-soft">Member</dt>
+          <dd>{ROLE_HELP.member}</dd>
+        </dl>
         <div className="divide-y divide-border">
           {clients.map((c) => (
             <div key={c.id} className="flex items-center gap-3 py-2.5">
@@ -433,27 +502,12 @@ export function Settings() {
                 </div>
                 <div className="text-[12.5px] text-muted">
                   Safety code <code>{c.safetyCode}</code>
-                  {c.admin ? " · admin" : " · member"}
                 </div>
               </div>
-              {!c.isMe && admin && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={rosterBusy}
-                  onClick={() => {
-                    setRosterBusy(true);
-                    void core
-                      .rosterEdit("admin", c.id, c.admin ? "off" : "on")
-                      .then(
-                        () => toast(c.admin ? `${c.name} is now a member.` : `${c.name} is now an admin.`),
-                        (e) => toast(errText(e), "error"),
-                      )
-                      .finally(() => setRosterBusy(false));
-                  }}
-                >
-                  {c.admin ? "Make member" : "Make admin"}
-                </Button>
+              {!c.isMe && admin ? (
+                <RoleSwitch name={c.name} admin={c.admin} disabled={rosterBusy} onPick={(a) => setRoleChange({ id: c.id, name: c.name, admin: a })} />
+              ) : (
+                <Badge tone={c.admin ? "accent" : "neutral"}>{c.admin ? "Admin" : "Member"}</Badge>
               )}
               {!c.isMe && admin && (
                 <Button
@@ -472,7 +526,7 @@ export function Settings() {
         </div>
       </Card>
 
-      {admin && upgradeNeeded && <UpgradeRecoveryCard busy={rosterBusy} setBusy={setRosterBusy} />}
+      <RecoveryCard admin={admin} browsers={clients.length} upgradeNeeded={upgradeNeeded} busy={rosterBusy} setBusy={setRosterBusy} onLink={() => setLinking(true)} />
 
       <NotificationsCard />
 
@@ -516,22 +570,6 @@ export function Settings() {
         )}
       </Card>
 
-      <Card title="Recovery" icon={KeyRound}>
-        <p className="text-[14px] leading-relaxed text-muted">
-          Your recovery key was shown once when you created the account. If you lose it and every linked browser, your history can't be recovered.
-          {clients.length > 1 ? " You have more than one browser linked, which is a second way back in." : " Link a second browser now so you always have a way back in."}
-        </p>
-        {admin ? (
-          clients.length <= 1 && (
-            <Button className="mt-3" onClick={() => setLinking(true)}>
-              <Link2 className="size-4" /> Link a browser
-            </Button>
-          )
-        ) : (
-          <p className="mt-2 text-[13px] text-muted">An admin browser can link another browser for you.</p>
-        )}
-      </Card>
-
       <Card title="Sign out of this browser" icon={LogOut}>
         <p className="text-[14px] leading-relaxed text-muted">Deletes this browser's keys. Remove it from another browser too, so it can't reconnect.</p>
         <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
@@ -541,6 +579,39 @@ export function Settings() {
 
       {linking && <LinkBrowser onClose={() => setLinking(false)} />}
       {removing && <RemoveBrowser target={removing} upgradeNeeded={upgradeNeeded} onClose={() => setRemoving(null)} setBusy={setRosterBusy} />}
+      {roleChange && (
+        <Modal title={`Make ${roleChange.name} ${roleChange.admin ? "an admin" : "a member"}?`} onClose={() => !rosterBusy && setRoleChange(null)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            {roleChange.admin ? "As an admin it " : "As a member it "}
+            {(roleChange.admin ? ROLE_HELP.admin : ROLE_HELP.member).replace(/^Can/, "can")}
+          </p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button disabled={rosterBusy} onClick={() => setRoleChange(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={rosterBusy}
+              onClick={() => {
+                const rc = roleChange;
+                setRosterBusy(true);
+                void core
+                  .rosterEdit("admin", rc.id, rc.admin ? "on" : "off")
+                  .then(
+                    () => {
+                      toast(rc.admin ? `${rc.name} is now an admin.` : `${rc.name} is now a member.`);
+                      setRoleChange(null);
+                    },
+                    (e) => toast(errText(e), "error"),
+                  )
+                  .finally(() => setRosterBusy(false));
+              }}
+            >
+              {rosterBusy ? <Spinner /> : roleChange.admin ? "Make admin" : "Make member"}
+            </Button>
+          </div>
+        </Modal>
+      )}
       {forget && (
         <Modal title="Delete this browser's keys?" onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">Make sure another browser is linked or you have your recovery key. Otherwise you lose access.</p>

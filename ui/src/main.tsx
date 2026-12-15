@@ -6,6 +6,7 @@ import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
 import { Layout } from "./components/Layout";
 import { Button } from "./components/ui";
 import { core } from "./core";
+import "./lib/notifications";
 import { getState, setState, useStore } from "./lib/store";
 import { DevicePage } from "./pages/DevicePage";
 import { Devices } from "./pages/Fleet";

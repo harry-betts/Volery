@@ -853,8 +853,11 @@ impl Client {
             None if h.slot.as_deref() == Some("push") => return Ok(JsValue::NULL),
             None if h.slot.as_deref() == Some("keyring") => {
                 // New account keys after another browser was removed: wrapped to us.
+                // Only an admin's count. Slots stay on the server, so one left by a
+                // browser that was an admin then and is a member now comes back on
+                // every connect: ignore it rather than warn each time.
                 if !roster.is_admin(&h.from) {
-                    return Err(JsError::new("keyring update from a non-admin"));
+                    return Ok(JsValue::NULL);
                 }
                 let mine_unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
                 match session::open_direct(&env, &mine_unwrap, roster) {

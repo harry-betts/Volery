@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Sparkles, Square, Trash2, X } from "lucide-react";
+import { PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Composer } from "../components/Chat";
@@ -8,6 +8,7 @@ import { Badge, Button, Empty, Field, Modal, PageHeader, StatusDot, inputClass }
 import { core } from "../core";
 import type { TaskSpec } from "../generated/TaskSpec";
 import { type SessionState, forgetSession, liveDevices, toast, useStore } from "../lib/store";
+import { useCollapsed } from "../lib/collapsed";
 import { SessionView } from "./DevicePage";
 
 export function TaskList() {
@@ -302,6 +303,7 @@ export function TaskView() {
   const ended = all.every((x) => x.status === "ended");
   const send = (type: "cancel" | "session_close") =>
     Promise.all(all.filter((x) => x.status !== "ended").map((x) => core.sendInSession(x.id, { type }).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"))));
+  const [lanesHidden, toggleLanes] = useCollapsed("task-devices");
   const remove = async () => {
     try {
       // Device chats first: if one fails, the task is still there to retry from.
@@ -318,7 +320,7 @@ export function TaskView() {
 
   return (
     <div className="flex h-full flex-col lg:flex-row">
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col border-border lg:border-r">
+      <div className={clsx("flex min-h-0 min-w-0 flex-1 flex-col border-border", !lanesHidden && "lg:border-r")}>
         <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6">
           <Sparkles className="size-4 shrink-0 text-accent" />
           <div className="min-w-0 flex-1">
@@ -342,25 +344,34 @@ export function TaskView() {
               <Trash2 className="size-4" /> Delete
             </Button>
           )}
+          <Button size="sm" variant="ghost" onClick={toggleLanes} title={lanesHidden ? "Show the device chats beside the orchestrator" : "Hide the device chats for more room"}>
+            {lanesHidden ? <PanelRightOpen className="size-4" /> : <PanelRightClose className="size-4" />}
+            <span className="hidden sm:inline">
+              {lanesHidden ? "Show devices" : "Hide devices"}
+              {lanesHidden && lanes.length > 0 && ` (${lanes.length})`}
+            </span>
+          </Button>
         </header>
         <div className="min-h-0 flex-1">
           <SessionView session={task} compactHeader />
         </div>
       </div>
-      <aside className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto border-t border-border bg-bg p-4 lg:max-h-none lg:w-[44%] lg:max-w-[640px] lg:border-t-0">
-        <h2 className="mb-3 px-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Devices</h2>
-        {lanes.length === 0 ? (
-          <p className="px-1 text-[14px] leading-relaxed text-muted">
-            {task.status === "ended" ? "No device was used." : "The orchestrator hasn't started work on any device yet."}
-          </p>
-        ) : (
-          <div className="flex flex-col gap-3">
-            {lanes.map((s) => (
-              <Lane key={s.id} s={s} />
-            ))}
-          </div>
-        )}
-      </aside>
+      {!lanesHidden && (
+        <aside className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto border-t border-border bg-bg p-4 lg:max-h-none lg:w-[44%] lg:max-w-[640px] lg:border-t-0">
+          <h2 className="mb-3 px-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Devices</h2>
+          {lanes.length === 0 ? (
+            <p className="px-1 text-[14px] leading-relaxed text-muted">
+              {task.status === "ended" ? "No device was used." : "The orchestrator hasn't started work on any device yet."}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {lanes.map((s) => (
+                <Lane key={s.id} s={s} />
+              ))}
+            </div>
+          )}
+        </aside>
+      )}
       {confirm === "end" && (
         <Modal title="End this task?" onClose={() => setConfirm(null)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">

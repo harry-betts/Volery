@@ -1,7 +1,7 @@
 import type { AgentOption } from "../generated/AgentOption";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
-import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
+import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
@@ -12,6 +12,7 @@ import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
+import { useCollapsed } from "../lib/collapsed";
 import { DeviceSettings } from "./DeviceSettings";
 import type { NewTaskSeed } from "./Tasks";
 
@@ -19,46 +20,114 @@ function agentName(info: { agents: { id: string; name: string }[] } | undefined,
   return info?.agents.find((a) => a.id === id)?.name ?? (id === "mock" ? "Mock agent" : id || "Agent");
 }
 
-/** A device's chats: a column on wide screens, a drawer (`drawer`) on narrow ones. */
-function SessionList({ device, active, drawer, onNavigate }: { device: string; active?: string; drawer?: boolean; onNavigate?: () => void }) {
+/** Confirms deleting a chat; a running one is ended first, so its agent stops too. */
+function DeleteChat({ session, onClose }: { session: SessionState; onClose: () => void }) {
+  const navigate = useNavigate();
+  const { sid } = useParams();
+  const [busy, setBusy] = useState(false);
+  const running = session.status !== "ended";
+  const remove = async () => {
+    setBusy(true);
+    try {
+      // Queued for the device if it's offline: it stops the agent when it's back.
+      if (running) await core.sendInSession(session.id, { type: "session_close" }).catch(() => {});
+      await core.deleteSession(session.id);
+      if (sid === session.id) navigate(`/device/${session.device}`);
+      forgetSession(session.id);
+      toast("Chat deleted.");
+      onClose();
+    } catch (e) {
+      toast(String(e instanceof Error ? e.message : e), "error");
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal title={`Delete “${session.title || "Untitled"}”?`} onClose={() => !busy && onClose()}>
+      <p className="text-[14.5px] leading-relaxed text-fg-soft">
+        {running ? "The chat is ended first, which stops its agent. " : ""}Its history is removed from the server for all your browsers. This can't be undone.
+      </p>
+      <div className="mt-6 flex justify-end gap-2">
+        <Button disabled={busy} onClick={onClose}>
+          Cancel
+        </Button>
+        <Button variant="danger" disabled={busy} onClick={() => void remove()}>
+          {busy ? <Spinner /> : running ? "End and delete" : "Delete chat"}
+        </Button>
+      </div>
+    </Modal>
+  );
+}
+
+/** A device's chats: a column on wide screens (`onCollapse` hides it), a drawer (`drawer`) on narrow ones. */
+function SessionList({ device, active, drawer, onNavigate, onCollapse }: { device: string; active?: string; drawer?: boolean; onNavigate?: () => void; onCollapse?: () => void }) {
   const sessions = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.device === device && x.agent !== "terminal")
       .sort((a, b) => b.lastActivity - a.lastActivity),
   );
   const more = useStore((s) => s.moreSessions);
+  // Deleting history is for admins (the server enforces it too).
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const [deleting, setDeleting] = useState<SessionState | null>(null);
   return (
     <div
       className={drawer ? "flex h-full w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-card" : "hidden w-64 shrink-0 flex-col border-r border-border lg:flex"}
     >
-      <div className="p-3">
+      <div className="flex gap-1.5 p-3">
         <Link
           to={`/device/${device}`}
           onClick={onNavigate}
-          className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-border bg-surface-2 text-[14px] font-medium text-fg hover:border-border-strong"
+          className="flex h-9 flex-1 items-center justify-center gap-2 rounded-lg border border-border bg-surface-2 text-[14px] font-medium text-fg hover:border-border-strong"
         >
           <MessageSquarePlus className="size-4" /> New chat
         </Link>
+        {onCollapse && (
+          <button
+            type="button"
+            onClick={onCollapse}
+            className="grid size-9 shrink-0 place-items-center rounded-lg text-muted hover:bg-surface-2 hover:text-fg"
+            aria-label="Hide chat list"
+            title="Hide chat list"
+          >
+            <PanelLeftClose className="size-[18px]" />
+          </button>
+        )}
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3">
         {sessions.length === 0 && <p className="px-2 py-1 text-[13px] text-muted">No chats yet.</p>}
         {sessions.map((x) => (
-          <Link
-            key={x.id}
-            to={`/device/${device}/s/${x.id}`}
-            onClick={onNavigate}
-            className={clsx("rounded-lg px-2.5 py-2 text-[13.5px] transition-colors", x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
-          >
-            <div className="flex items-center gap-2">
-              <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
-              <span className="min-w-0 flex-1 truncate">{x.title || "Untitled"}</span>
-            </div>
-            {(x.openedBy === "orchestrator" || x.task) && (
-              <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
-                <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Started by orchestrator"}
+          <div key={x.id} className="group relative">
+            <Link
+              to={`/device/${device}/s/${x.id}`}
+              onClick={onNavigate}
+              className={clsx(
+                "block rounded-lg px-2.5 py-2 text-[13.5px] transition-colors",
+                admin && "pr-9",
+                x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2",
+              )}
+            >
+              <div className="flex items-center gap-2">
+                <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
+                <span className="min-w-0 flex-1 truncate">{x.title || "Untitled"}</span>
               </div>
+              {(x.openedBy === "orchestrator" || x.task) && (
+                <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
+                  <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Started by orchestrator"}
+                </div>
+              )}
+            </Link>
+            {admin && (
+              <button
+                type="button"
+                onClick={() => setDeleting(x)}
+                className="absolute right-1 top-1 grid size-7 place-items-center rounded-md text-muted opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                aria-label={`Delete ${x.title || "Untitled"}`}
+                title="Delete chat"
+              >
+                <Trash2 className="size-3.5" />
+              </button>
             )}
-          </Link>
+          </div>
         ))}
         {more && (
           <Button size="sm" variant="ghost" onClick={() => void core.moreSessions().catch((e) => toast(String(e), "error"))}>
@@ -66,6 +135,7 @@ function SessionList({ device, active, drawer, onNavigate }: { device: string; a
           </Button>
         )}
       </div>
+      {deleting && <DeleteChat session={deleting} onClose={() => setDeleting(null)} />}
     </div>
   );
 }
@@ -515,30 +585,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
                 <Trash2 className="size-4" /> <span className="hidden sm:inline">Delete</span>
               </Button>
             )}
-            {deleting && (
-              <Modal title="Delete this chat?" onClose={() => setDeleting(false)}>
-                <p className="text-[14.5px] leading-relaxed text-fg-soft">Its history is removed from the server for all your browsers. This can't be undone.</p>
-                <div className="mt-6 flex justify-end gap-2">
-                  <Button onClick={() => setDeleting(false)}>Cancel</Button>
-                  <Button
-                    variant="danger"
-                    onClick={() => {
-                      setDeleting(false);
-                      void core.deleteSession(session.id).then(
-                        () => {
-                          navigate(`/device/${session.device}`);
-                          forgetSession(session.id);
-                          toast("Chat deleted.");
-                        },
-                        (e) => toast(String(e instanceof Error ? e.message : e), "error"),
-                      );
-                    }}
-                  >
-                    Delete chat
-                  </Button>
-                </div>
-              </Modal>
-            )}
+            {deleting && <DeleteChat session={session} onClose={() => setDeleting(false)} />}
             {!ended && (
               <Button size="sm" variant="ghost" onClick={() => setEnding(true)} title="End this chat and stop the agent">
                 <X className="size-4" /> <span className="hidden sm:inline">End chat</span>
@@ -648,6 +695,8 @@ export function DevicePage() {
   const online = useStore((s) => (id ? s.online.has(id) : false));
   const session = useStore((s) => (sid ? s.sessions[sid] : undefined));
   const [chats, setChats] = useState(false);
+  // Wide screens: the chat list is a column that can be hidden for more room.
+  const [listHidden, , setListHidden] = useCollapsed("chats");
   if (!device || !id) return <div className="p-8 text-muted">This device isn't part of your account.</div>;
 
   return (
@@ -671,7 +720,21 @@ export function DevicePage() {
             <List className="size-4" /> Chats
           </button>
         )}
-        <Link to={`/device/${id}`} className="flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2 lg:hidden" title="New chat">
+        {tab !== "settings" && listHidden && (
+          <button
+            type="button"
+            onClick={() => setListHidden(false)}
+            className="hidden h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2 lg:flex"
+            title="Show this device's chats"
+          >
+            <PanelLeftOpen className="size-4" /> Chats
+          </button>
+        )}
+        <Link
+          to={`/device/${id}`}
+          className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px] text-fg-soft hover:bg-surface-2", !listHidden && "lg:hidden")}
+          title="New chat"
+        >
           <MessageSquarePlus className="size-4" /> <span className="hidden sm:inline">New chat</span>
         </Link>
         <Link
@@ -687,7 +750,7 @@ export function DevicePage() {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1">
-          <SessionList device={id} active={sid} />
+          {!listHidden && <SessionList device={id} active={sid} onCollapse={() => setListHidden(true)} />}
           {session ? <SessionView key={session.id} session={session} /> : sid ? <MissingChat key={sid} device={id} /> : <NewChat key={id} device={id} />}
         </div>
       )}
