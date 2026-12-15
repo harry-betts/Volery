@@ -19,6 +19,8 @@ use crate::db::Db;
 /// that falls this far behind is disconnected; it catches up from storage
 /// when it reconnects (live events are best-effort by design).
 pub const OUTBOX: usize = 2048;
+/// Anonymous link offers one client address may make per link lifetime.
+pub const LINK_OFFERS_PER_SOURCE: u32 = 30;
 /// Simultaneous connections per endpoint (browser tabs, reconnect overlap).
 pub const MAX_CONNECTIONS_PER_ENDPOINT: usize = 16;
 
@@ -105,6 +107,8 @@ pub struct AppState {
     pub vapid: Option<volery_push::Vapid>,
     /// Pushes per device in the current minute.
     push_rate: Mutex<HashMap<Id, (u64, u32)>>,
+    /// Link offers per source address in the current window: (window, count).
+    link_offers: Mutex<HashMap<String, (u64, u32)>>,
     /// Token bucket for failed sign-ups: (tokens, last update).
     signup_failures: Mutex<(f64, std::time::Instant)>,
 }
@@ -122,7 +126,7 @@ impl AppState {
             .secret("vapid", || volery_push::Vapid::generate().unwrap_or_default())
             .ok()
             .and_then(|k| volery_push::Vapid::from_pkcs8(&k).map_err(|e| tracing::error!("VAPID key unusable, push disabled: {e}")).ok());
-        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default(), vapid, push_rate: Mutex::default(), signup_failures: Mutex::new((20.0, std::time::Instant::now())) });
+        let s = Arc::new(Self { db, config, server_id, rosters: Mutex::default(), online: Mutex::default(), usage: Mutex::default(), vapid, push_rate: Mutex::default(), link_offers: Mutex::default(), signup_failures: Mutex::new((20.0, std::time::Instant::now())) });
         // Re-verify every stored chain at startup: a tampered database is refused, not trusted.
         for account in s.db.accounts()? {
             let chain = s.db.rosters(&account)?;
@@ -207,6 +211,25 @@ impl AppState {
         }
         e.1 += 1;
         e.1 <= 30
+    }
+
+    /// Allows another anonymous link offer from `source` (a client address):
+    /// [`LINK_OFFERS_PER_SOURCE`] per window of `window_secs`.
+    pub fn link_offer_allowed(&self, source: &str, window_secs: u64) -> bool {
+        let window = crate::db::now() as u64 / window_secs.max(1);
+        let mut m = lock(&self.link_offers);
+        if m.len() > 100_000 {
+            m.retain(|_, (w, _)| *w == window);
+        }
+        let e = m.entry(source.to_owned()).or_insert((window, 0));
+        if e.0 != window {
+            *e = (window, 0);
+        }
+        if e.1 >= LINK_OFFERS_PER_SOURCE {
+            return false;
+        }
+        e.1 += 1;
+        true
     }
 
     /// Deletes sessions past their account's retention. Returns how many.

@@ -299,7 +299,7 @@ impl Db {
         let c = self.c();
         let mut s = c.prepare("SELECT e.cursor, e.env FROM inbox i JOIN envs e ON e.cursor = i.cursor WHERE i.endpoint = ?1 AND i.cursor > ?2 ORDER BY i.cursor LIMIT ?3")?;
         let rows = s.query_map(params![endpoint.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
-        take_budget(rows, budget, |(_, b)| b.len())
+        Ok(take_budget(rows, budget, |(_, b)| b.len())?.0)
     }
 
     pub fn ack(&self, endpoint: &Id, cursor: u64) -> DbResult<()> {
@@ -313,19 +313,21 @@ impl Db {
         let c = self.c();
         let mut s = c.prepare("SELECT cursor, env FROM envs WHERE account = ?1 AND session IS NULL AND for_clients = 1 AND cursor > ?2 ORDER BY cursor LIMIT ?3")?;
         let rows = s.query_map(params![account.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
-        take_budget(rows, budget, |(_, b)| b.len())
+        Ok(take_budget(rows, budget, |(_, b)| b.len())?.0)
     }
 
     /// The session index, newest activity first: at most `limit` rows or about
-    /// `budget` bytes of opening envelopes (always at least one row).
-    pub fn list_sessions(&self, account: &Id, before: Option<u64>, limit: u32, budget: usize) -> DbResult<Vec<SessionRow>> {
+    /// `budget` bytes of opening envelopes (always at least one row), and
+    /// whether older sessions remain.
+    pub fn list_sessions(&self, account: &Id, before: Option<u64>, limit: u32, budget: usize) -> DbResult<(Vec<SessionRow>, bool)> {
         let c = self.c();
         let mut s = c.prepare(
             "SELECT s.id, s.device, s.created, s.updated, s.count, e.env FROM sessions s
              JOIN envs e ON e.session = s.id AND e.idx = 0
              WHERE s.account = ?1 AND s.updated < ?2 ORDER BY s.updated DESC, s.id DESC LIMIT ?3",
         )?;
-        let rows = s.query_map(params![account.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| {
+        // One row more than asked tells whether there are more.
+        let rows = s.query_map(params![account.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit.saturating_add(1)], |r| {
             Ok(SessionRow {
                 id: id(r.get(0)?),
                 device: r.get::<_, Option<Vec<u8>>>(1)?.map(id),
@@ -335,7 +337,12 @@ impl Db {
                 open: r.get(5)?,
             })
         })?;
-        take_budget(rows, budget, |r| r.open.len())
+        let (mut page, mut more) = take_budget(rows, budget, |r| r.open.len())?;
+        if page.len() > limit as usize {
+            page.truncate(limit as usize);
+            more = true;
+        }
+        Ok((page, more))
     }
 
     /// The session's account and device, if it exists.
@@ -361,7 +368,7 @@ impl Db {
         let c = self.c();
         let mut s = c.prepare("SELECT idx, env FROM envs WHERE session = ?1 AND idx < ?2 ORDER BY idx DESC LIMIT ?3")?;
         let rows = s.query_map(params![session.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
-        let mut page = take_budget(rows, budget, |(_, b)| b.len())?;
+        let (mut page, _) = take_budget(rows, budget, |(_, b)| b.len())?;
         page.reverse();
         let mut k = c.prepare("SELECT env FROM envs WHERE session = ?1 AND kind IN ('open', 'rekey') ORDER BY idx")?;
         let keys = k.query_map(params![session.to_vec()], |r| r.get(0))?.collect::<DbResult<_>>()?;
@@ -504,12 +511,14 @@ impl Db {
         Ok(out)
     }
 
-    /// Stores a link offer. Returns false (nothing stored) if `max_live` offers
-    /// were made in the last hour.
-    pub fn create_link(&self, link_id: &Id, endpoint: &Id, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], max_live: u32) -> DbResult<bool> {
+    /// Stores a link offer, first forgetting offers older than `ttl` seconds
+    /// (they can no longer be completed or polled). Returns false (nothing
+    /// stored) if `max_live` offers are still waiting to be completed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_link(&self, link_id: &Id, endpoint: &Id, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], max_live: u32, ttl: i64) -> DbResult<bool> {
         let c = self.c();
-        c.execute("DELETE FROM links WHERE created < ?1", params![now() - 3600])?;
-        let live: i64 = c.query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))?;
+        c.execute("DELETE FROM links WHERE created <= ?1", params![now() - ttl])?;
+        let live: i64 = c.query_row("SELECT COUNT(*) FROM links WHERE account IS NULL", [], |r| r.get(0))?;
         if live >= max_live as i64 {
             return Ok(false);
         }
@@ -536,30 +545,92 @@ impl Db {
             .optional()
     }
 
-    /// Completes a link offer made after `not_before` that nobody completed yet.
-    /// Returns false (nothing changed) otherwise.
+    /// Completes a link offer made after `not_before`. Completing it again for
+    /// the same account succeeds and keeps the first keyring (a retry whose
+    /// first reply was lost); returns false (nothing changed) if the offer
+    /// expired, is unknown, or another account completed it.
     pub fn complete_link(&self, link_id: &Id, account: &Id, wrapped: &[u8], not_before: i64) -> DbResult<bool> {
-        let n = self.c().execute(
+        let c = self.c();
+        let n = c.execute(
             "UPDATE links SET account = ?2, wrapped = ?3 WHERE link_id = ?1 AND account IS NULL AND created > ?4",
             params![link_id.to_vec(), account.to_vec(), wrapped, not_before],
         )?;
-        Ok(n == 1)
+        if n == 1 {
+            return Ok(true);
+        }
+        c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM links WHERE link_id = ?1 AND account = ?2 AND created > ?3)",
+            params![link_id.to_vec(), account.to_vec(), not_before],
+            |r| r.get(0),
+        )
     }
 }
 
 /// Collects rows until `budget` bytes are reached, always keeping the first row
-/// (so a page never comes back empty while rows remain).
-fn take_budget<T>(rows: impl Iterator<Item = DbResult<T>>, budget: usize, size: impl Fn(&T) -> usize) -> DbResult<Vec<T>> {
+/// (so a page never comes back empty while rows remain). True if the budget
+/// left rows out.
+fn take_budget<T>(rows: impl Iterator<Item = DbResult<T>>, budget: usize, size: impl Fn(&T) -> usize) -> DbResult<(Vec<T>, bool)> {
     let mut out = Vec::new();
     let mut used = 0usize;
     for r in rows {
         let r = r?;
         let n = size(&r);
         if !out.is_empty() && used + n > budget {
-            break;
+            return Ok((out, true));
         }
         used += n;
         out.push(r);
     }
-    Ok(out)
+    Ok((out, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db() -> Db {
+        Db::open(Path::new(":memory:")).unwrap()
+    }
+
+    fn offer(d: &Db, n: u8, max_live: u32, ttl: i64) -> bool {
+        d.create_link(&[n; 16], &[n; 16], b"sig", b"kem", b"mac", max_live, ttl).unwrap()
+    }
+
+    #[test]
+    fn link_cap_counts_only_waiting_offers() {
+        let d = db();
+        assert!(offer(&d, 1, 2, 900));
+        assert!(offer(&d, 2, 2, 900));
+        assert!(!offer(&d, 3, 2, 900), "cap reached");
+        // A completed offer no longer counts against the cap.
+        assert!(d.complete_link(&[1; 16], &[7; 16], b"w", now() - 900).unwrap());
+        assert!(offer(&d, 3, 2, 900));
+        // Expired offers are forgotten.
+        assert!(offer(&d, 4, 2, 0));
+        assert!(d.link(&[2; 16]).unwrap().is_none());
+    }
+
+    #[test]
+    fn completing_a_link_again_is_idempotent_for_its_account() {
+        let d = db();
+        assert!(offer(&d, 1, 10, 900));
+        let since = now() - 900;
+        assert!(d.complete_link(&[1; 16], &[7; 16], b"first", since).unwrap());
+        assert!(d.complete_link(&[1; 16], &[7; 16], b"retry", since).unwrap(), "a retry succeeds");
+        assert_eq!(d.link(&[1; 16]).unwrap().unwrap().wrapped.as_deref(), Some(&b"first"[..]), "the first keyring stays");
+        assert!(!d.complete_link(&[1; 16], &[8; 16], b"other", since).unwrap(), "another account can't take it");
+        assert!(!d.complete_link(&[2; 16], &[7; 16], b"x", since).unwrap(), "unknown link");
+        assert!(!d.complete_link(&[1; 16], &[7; 16], b"x", now() + 1).unwrap(), "expired");
+    }
+
+    #[test]
+    fn budget_reports_rows_left_out() {
+        let rows = || (0..5).map(|i| Ok::<_, rusqlite::Error>(vec![0u8; 10 * (i + 1)]));
+        let (page, more) = take_budget(rows(), 35, Vec::len).unwrap();
+        assert_eq!((page.len(), more), (2, true));
+        let (page, more) = take_budget(rows(), 1000, Vec::len).unwrap();
+        assert_eq!((page.len(), more), (5, false));
+        let (page, more) = take_budget(rows(), 1, Vec::len).unwrap();
+        assert_eq!((page.len(), more), (1, true), "one row always fits");
+    }
 }

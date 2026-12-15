@@ -38,6 +38,19 @@ async fn start_server_state(config: Config) -> (String, volery_server::state::Sh
     (format!("http://{addr}"), handle)
 }
 
+/// Text payloads don't shrink when compressed, like pasted images.
+fn incompressible(len: usize) -> String {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (b'a' + (x % 26) as u8) as char
+        })
+        .collect()
+}
+
 async fn next_push(rx: &mut UnboundedReceiver<Push>) -> Push {
     tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("push within 5s").expect("connection open")
 }
@@ -133,7 +146,7 @@ async fn full_flow() {
 
     // ---- index + paging: a fresh browser view ------------------------------
     match client.request(Request::ListSessions { before: None, limit: 10 }).await.unwrap() {
-        Response::Sessions { sessions } => {
+        Response::Sessions { sessions, .. } => {
             assert_eq!(sessions.len(), 1);
             assert_eq!((sessions[0].session, sessions[0].device, sessions[0].count), (sid, Some(device.id), 6), "live events aren't stored");
         }
@@ -322,7 +335,7 @@ async fn retention() {
     assert_eq!(st.sweep_retention_at(volery_core::now_ms()), 0, "fresh sessions stay");
     assert_eq!(st.sweep_retention_at(later), 1);
     match c.request(Request::ListSessions { before: None, limit: 10 }).await.unwrap() {
-        Response::Sessions { sessions } => assert!(sessions.is_empty()),
+        Response::Sessions { sessions, .. } => assert!(sessions.is_empty()),
         r => panic!("{r:?}"),
     }
 }
@@ -515,7 +528,7 @@ async fn session_index_pages_without_gaps() {
     let (mut seen, mut before) = (std::collections::HashSet::new(), None);
     loop {
         let page = match f.client.request(Request::ListSessions { before, limit: 1 }).await.unwrap() {
-            Response::Sessions { sessions } => sessions,
+            Response::Sessions { sessions, .. } => sessions,
             r => panic!("{r:?}"),
         };
         let Some(m) = page.last() else { break };
@@ -552,7 +565,136 @@ async fn link_checks() {
     assert!(f.client.request(Request::LinkComplete { link_id: decoy.link_id, wrapped_keyring: w }).await.is_err(), "completed with mismatched keys");
     let w = wrap_keyring_for(&f.acct.keyring, &code.link_id, &second.kem_pk_bytes()).unwrap();
     f.client.request(Request::LinkComplete { link_id: code.link_id, wrapped_keyring: w.clone() }).await.unwrap();
-    assert!(f.client.request(Request::LinkComplete { link_id: code.link_id, wrapped_keyring: w }).await.is_err(), "completed twice");
+    // A retry (its first reply lost) succeeds, and the first keyring stays.
+    f.client.request(Request::LinkComplete { link_id: code.link_id, wrapped_keyring: vec![9; 32] }).await.unwrap();
+    match anon.request(Request::LinkPoll { link_id: code.link_id }).await.unwrap() {
+        Response::LinkResult { wrapped_keyring, account } => assert_eq!((wrapped_keyring, account), (Some(w), Some(f.acct.keyring.account))),
+        r => panic!("{r:?}"),
+    }
+}
+
+/// Anonymous link offers are limited per client network (behind a local
+/// proxy, the address it forwarded), so nobody can use up the server's.
+#[tokio::test]
+async fn link_offers_are_limited_per_network() {
+    let path = std::env::temp_dir().join(format!("volery-test-{}.db", volery_core::id_hex(&volery_core::new_id().unwrap())));
+    let st = AppState::new(volery_server::db::Db::open(&path).unwrap(), Config::new("test", Signup::First)).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = volery_server::api(st).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = format!("http://{addr}");
+    let offer = |conn: Connection| async move {
+        let who = Identity::generate().unwrap();
+        let code = LinkCode::generate().unwrap();
+        let mac = code.mac(&who.id, &who.sig_pk(), &who.kem_pk_bytes()).unwrap();
+        conn.request(Request::LinkOffer { link_id: code.link_id, endpoint: who.id, sig_pk: who.sig_pk(), kem_pk: who.kem_pk_bytes(), mac }).await
+    };
+    let mut accepted = 0;
+    let mut refused = None;
+    // Several connections, so the per-connection request limit isn't what stops it.
+    'outer: for _ in 0..4 {
+        let (c, _) = Connection::connect(&server).await.unwrap();
+        for _ in 0..12 {
+            match offer(c.clone()).await {
+                Ok(_) => accepted += 1,
+                Err(e) => {
+                    refused = Some(e.to_string());
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let e = refused.expect("link offers never limited");
+    assert!(e.contains("rate_limited") && e.contains("network"), "{e}");
+    assert_eq!(accepted, volery_server::state::LINK_OFFERS_PER_SOURCE);
+}
+
+/// A device's inbox replay comes after its login reply and in cursor order,
+/// even while new envelopes for it arrive: nothing newer overtakes the
+/// backlog (a Record before its Open would be dropped), nothing comes twice.
+#[tokio::test]
+async fn inbox_replay_is_ordered_while_live_traffic_arrives() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let device = Identity::generate().unwrap();
+    let e = account::entry_for(&f.acct.keyring, Role::Device, device.id, device.sig_pk(), device.kem_pk_bytes(), "offline").unwrap();
+    let (roster, signed) = next_roster(f.acct.identity.id, &f.acct.identity.sig, &f.signed, &f.roster, |r| r.entries.push(e)).unwrap();
+    f.client.request(Request::PublishRoster { roster: signed }).await.unwrap();
+
+    // While the device is offline: an Open and enough records for several replay pages.
+    let sid = volery_core::new_id().unwrap();
+    let mut sess = Session::create(f.acct.keyring.account, sid, Recipients::endpoint_and_clients(device.id)).unwrap();
+    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hi".into(), origin: None, task: None, workspace: None, start: None };
+    f.client.request(Request::Send { env: sess.seal_open(&f.acct.identity, &open, &targets(&roster, &[device.id]).unwrap()).unwrap() }).await.unwrap();
+    let big = Payload::Prompt { text: incompressible(60 * 1024), images: vec![] };
+    const BACKLOG: usize = 80;
+    const LIVE: usize = 40;
+    for _ in 0..BACKLOG {
+        f.client.request(Request::Send { env: sess.seal(&f.acct.identity, &big).unwrap() }).await.unwrap();
+    }
+    let live: Vec<_> = (0..LIVE).map(|i| sess.seal(&f.acct.identity, &Payload::Prompt { text: format!("live {i}"), images: vec![] }).unwrap()).collect();
+
+    // The device logs in while the browser keeps sending.
+    let client = f.client.clone();
+    let sender = tokio::spawn(async move {
+        for env in live {
+            client.request(Request::Send { env }).await.unwrap();
+        }
+    });
+    let (dev, mut rx) = Connection::connect(&server).await.unwrap();
+    dev.authenticate(f.acct.keyring.account, &device).await.unwrap();
+    let mut cursors = vec![];
+    let mut kinds = vec![];
+    while cursors.len() < 1 + BACKLOG + LIVE {
+        let (cursor, env) = next_deliver(&mut rx).await;
+        cursors.push(cursor);
+        kinds.push(env.header.kind);
+    }
+    sender.await.unwrap();
+    assert_eq!(kinds[0], Kind::Open, "the Open comes first");
+    assert!(cursors.windows(2).all(|w| w[0] < w[1]), "out of order or repeated: {cursors:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(rx.try_recv().is_err(), "something was delivered twice");
+}
+
+/// A page of the session index can be cut short by its size; `more` says
+/// whether older sessions remain, and paging on finds them all.
+#[tokio::test]
+async fn session_index_says_when_more_remain() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let wrap = targets(&f.roster, &[]).unwrap();
+    let mut want = std::collections::HashSet::new();
+    for i in 0..6 {
+        let sid = volery_core::new_id().unwrap();
+        let mut s = Session::create(f.acct.keyring.account, sid, Recipients::clients()).unwrap();
+        // Opening prompts with pasted images: a few of these fill a page.
+        let text = if i % 2 == 0 { incompressible(500 * 1024) } else { "small".into() };
+        f.client.request(Request::Send { env: s.seal_open(&f.acct.identity, &Payload::Prompt { text, images: vec![] }, &wrap).unwrap() }).await.unwrap();
+        want.insert(sid);
+    }
+    let (mut seen, mut before, mut pages) = (std::collections::HashSet::new(), None, 0);
+    loop {
+        let (page, more) = match f.client.request(Request::ListSessions { before, limit: 50 }).await.unwrap() {
+            Response::Sessions { sessions, more } => (sessions, more.expect("this server says")),
+            r => panic!("{r:?}"),
+        };
+        pages += 1;
+        seen.extend(page.iter().map(|m| m.session));
+        if !more {
+            break;
+        }
+        assert!(page.len() < 50, "a full page is only cut by size here");
+        before = Some(page.last().unwrap().updated);
+    }
+    assert_eq!(seen, want);
+    assert!(pages > 1, "the index fit one page; the test needs bigger opens");
+    // Exactly `limit` sessions left: no phantom next page.
+    match f.client.request(Request::ListSessions { before: None, limit: 6 }).await.unwrap() {
+        Response::Sessions { sessions, more } => assert!(sessions.len() < 6 || more == Some(false)),
+        r => panic!("{r:?}"),
+    }
 }
 
 /// The recovery backup can't be pointed elsewhere, and only admins replace it.

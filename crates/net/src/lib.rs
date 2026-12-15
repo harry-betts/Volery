@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -35,6 +35,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// A connection that hears nothing (not even a pong) for this long is dead.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// A request fails if the server sends nothing for this long while it waits.
+/// Frames still arriving (a long inbox replay, a big page on a slow link) keep
+/// it waiting: the server answers in order, so the reply is on its way.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Errors talking to the server.
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +72,9 @@ pub struct Connection {
     pending: Pending,
     next: Arc<AtomicU32>,
     closed: Arc<std::sync::atomic::AtomicBool>,
+    /// When the server was last heard from, in ms since `since`.
+    heard: Arc<AtomicU64>,
+    since: tokio::time::Instant,
 }
 
 /// Turns `http(s)://host` into `ws(s)://host/v1/ws`.
@@ -120,6 +127,9 @@ impl Connection {
         let p = pending.clone();
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let closed2 = closed.clone();
+        let since = tokio::time::Instant::now();
+        let heard = Arc::new(AtomicU64::new(0));
+        let heard2 = heard.clone();
         tokio::spawn(async move {
             loop {
                 // Anything from the server (pongs included) proves the connection alive;
@@ -132,6 +142,7 @@ impl Connection {
                         break;
                     }
                 };
+                heard2.store(since.elapsed().as_millis() as u64, Ordering::Relaxed);
                 let Message::Binary(b) = msg else { continue };
                 match ServerFrame::decode(&b) {
                     Ok(ServerFrame::Reply { rid, result }) => {
@@ -153,10 +164,11 @@ impl Connection {
             drop(dead_tx);
         });
 
-        Ok((Connection { out: out_tx, pending, next: Arc::new(AtomicU32::new(1)), closed }, push_rx))
+        Ok((Connection { out: out_tx, pending, next: Arc::new(AtomicU32::new(1)), closed, heard, since }, push_rx))
     }
 
-    /// Sends a request and waits (up to 30 s) for its reply.
+    /// Sends a request and waits for its reply, for as long as the server keeps
+    /// sending (it fails after 30 s without a frame).
     pub async fn request(&self, msg: Request) -> Result<Response> {
         if !self.is_open() {
             return Err(Error::Transport("connection closed".into()));
@@ -165,13 +177,21 @@ impl Connection {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(rid, tx);
         self.out.send(ClientFrame { rid, msg }.encode()).map_err(|_| Error::Transport("connection closed".into()))?;
-        match tokio::time::timeout(Duration::from_secs(30), rx).await {
-            Err(_) => {
+        let sent = tokio::time::Instant::now();
+        let mut rx = rx;
+        loop {
+            // The deadline moves with the last frame heard after sending.
+            let heard = self.since + Duration::from_millis(self.heard.load(Ordering::Relaxed));
+            let deadline = heard.max(sent) + REQUEST_TIMEOUT;
+            if tokio::time::Instant::now() >= deadline {
                 self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&rid);
-                Err(Error::Timeout)
+                return Err(Error::Timeout);
             }
-            Ok(Err(_)) => Err(Error::Transport("connection closed".into())),
-            Ok(Ok(r)) => r.map_err(Error::Server),
+            match tokio::time::timeout_at(deadline, &mut rx).await {
+                Err(_) => continue,
+                Ok(Err(_)) => return Err(Error::Transport("connection closed".into())),
+                Ok(Ok(r)) => return r.map_err(Error::Server),
+            }
         }
     }
 
