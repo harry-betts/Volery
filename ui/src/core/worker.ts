@@ -24,8 +24,12 @@ let releaseKey: string | null = null;
 
 function idb(): Promise<IDBDatabase> {
   return new Promise((res, rej) => {
-    const r = indexedDB.open("volery", 1);
-    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    const r = indexedDB.open("volery", 2);
+    r.onupgradeneeded = () => {
+      if (!r.result.objectStoreNames.contains("kv")) r.result.createObjectStore("kv");
+      // Encrypted, signed envelopes of recently viewed chats (never plaintext).
+      if (!r.result.objectStoreNames.contains("history")) r.result.createObjectStore("history");
+    };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);
   });
@@ -47,6 +51,49 @@ async function kvSet(key: string, value: unknown): Promise<void> {
     t.onerror = () => rej(t.error);
   });
 }
+type CachedPage = { keys: Uint8Array[]; records: { index: number; env: Uint8Array }[]; at: number };
+const CACHE_SESSIONS = 50;
+
+async function cacheGet(session: string): Promise<CachedPage | undefined> {
+  const db = await idb();
+  return new Promise((res) => {
+    const r = db.transaction("history").objectStore("history").get(session);
+    r.onsuccess = () => res(r.result as CachedPage | undefined);
+    r.onerror = () => res(undefined);
+  });
+}
+
+async function cachePut(session: string, page: CachedPage): Promise<void> {
+  const db = await idb();
+  await new Promise<void>((res) => {
+    const t = db.transaction("history", "readwrite");
+    const store = t.objectStore("history");
+    store.put(page, session);
+    // Keep only the most recently viewed chats.
+    const all = store.getAll();
+    const keys = store.getAllKeys();
+    t.oncomplete = () => res();
+    t.onerror = () => res();
+    keys.onsuccess = () => {
+      const pages = (all.result as CachedPage[]).map((p, i) => ({ at: p.at, key: keys.result[i] }));
+      if (pages.length <= CACHE_SESSIONS) return;
+      pages.sort((a, b) => a.at - b.at);
+      for (const p of pages.slice(0, pages.length - CACHE_SESSIONS)) store.delete(p.key);
+    };
+  });
+}
+
+async function cacheDel(session?: string): Promise<void> {
+  const db = await idb();
+  await new Promise<void>((res) => {
+    const t = db.transaction("history", "readwrite");
+    if (session) t.objectStore("history").delete(session);
+    else t.objectStore("history").clear();
+    t.oncomplete = () => res();
+    t.onerror = () => res();
+  });
+}
+
 async function kvDel(key: string): Promise<void> {
   const db = await idb();
   return new Promise((res) => {
@@ -238,6 +285,16 @@ async function loadHistory(session: string, before?: number): Promise<void> {
   const running = loading.get(key);
   if (running) return running;
   const p = (async () => {
+    // Show the cached page at once (verified and decrypted like anything from
+    // the server); the fresh page below fills in whatever is new.
+    if (before === undefined && !loaded.has(session)) {
+      const c = await cacheGet(session).catch(() => undefined);
+      if (c) {
+        client!.learnKeys(session, c.keys);
+        for (const k of c.keys) deliver(0, null, k);
+        for (const rec of c.records) deliver(0, rec.index, rec.env);
+      }
+    }
     const r = await request((id) => Client.frameGetRecords(id, session, before ?? undefined, PAGE));
     client!.learnKeys(session, r.keys as Uint8Array[]);
     // The opening message (title, agent) even when it's not on this page.
@@ -245,6 +302,7 @@ async function loadHistory(session: string, before?: number): Promise<void> {
     const records = r.records as { index: number; env: Uint8Array }[];
     for (const rec of records) deliver(0, rec.index, rec.env);
     loaded.add(session);
+    if (before === undefined) void cachePut(session, { keys: r.keys as Uint8Array[], records, at: Date.now() }).catch(() => {});
     emit({ type: "history", session, oldest: records.length ? records[0].index : 0, count: r.count as number });
   })().finally(() => loading.delete(key));
   loading.set(key, p);
@@ -477,6 +535,7 @@ const methods: RpcMethods = {
 
   async deleteSession(session) {
     await request((id) => Client.frameDeleteSession(id, session));
+    await cacheDel(session).catch(() => {});
     return { ok: true };
   },
 
@@ -540,6 +599,7 @@ const methods: RpcMethods = {
     client?.free();
     client = null;
     await kvDel("client");
+    await cacheDel().catch(() => {});
     return { ok: true };
   },
 };
