@@ -1,4 +1,4 @@
-import { ShieldCheck, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, ShieldCheck, Sparkles, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button, Field, Modal, Spinner, inputClass } from "../components/ui";
@@ -168,14 +168,21 @@ function AgentsList({ id, online }: { id: string; online: boolean }) {
           <div className="min-w-0 flex-1">
             <div className="text-[14.5px]">{a.name}</div>
             <div className="text-[12.5px] text-muted">
-              {a.signed_in === true ? "Signed in" : a.signed_in === false ? "Not signed in" : "Sign-in status unknown"}
-              {a.models.length > 0 && ` · ${a.models.length} model${a.models.length === 1 ? "" : "s"}`}
+              {[a.signed_in === false ? "Not signed in" : a.signed_in == null ? "Volery can't check its sign-in" : null, a.models.length > 0 ? `${a.models.length} model${a.models.length === 1 ? "" : "s"}` : null]
+                .filter(Boolean)
+                .join(" · ")}
             </div>
           </div>
-          {a.can_sign_in && (
-            <Button size="sm" variant={a.signed_in === false ? "primary" : "ghost"} disabled={!online} onClick={() => setSigning(a.id)}>
-              {a.signed_in === true ? "Sign in again" : "Sign in"}
-            </Button>
+          {a.signed_in === true ? (
+            <span className="flex items-center gap-1.5 text-[13px] text-ok">
+              <CheckCircle2 className="size-4" /> Signed in
+            </span>
+          ) : (
+            a.can_sign_in && (
+              <Button size="sm" variant={a.signed_in === false ? "primary" : "ghost"} disabled={!online} onClick={() => setSigning(a.id)}>
+                Sign in
+              </Button>
+            )
           )}
         </div>
       ))}
