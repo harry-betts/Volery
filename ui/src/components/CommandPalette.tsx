@@ -4,9 +4,45 @@ import clsx from "clsx";
 import { Inbox, LayoutGrid, ListTodo, MessageSquarePlus, Monitor, MessagesSquare, Plus, Search, Settings, Sparkles, SunMoon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { liveDevices, timeAgo, useStore } from "../lib/store";
+import { setTheme, useTheme } from "../lib/theme";
+import { type Item, type SessionState, getState, liveDevices, timeAgo, useStore } from "../lib/store";
 
-type Cmd = { id: string; label: string; hint?: string; icon: typeof Inbox; run: () => void; keywords?: string };
+type Cmd = { id: string; label: string; hint?: string; icon: typeof Inbox; run: () => void; keywords?: string; snippet?: string };
+
+const NONE: never[] = [];
+
+// Lower-cased message text, cached per item (items are replaced, not mutated, when they change).
+const lowered = new WeakMap<Item, string>();
+function lower(it: Item & { text: string }) {
+  let t = lowered.get(it);
+  if (t === undefined) {
+    t = it.text.toLowerCase();
+    lowered.set(it, t);
+  }
+  return t;
+}
+
+/** A short piece of `text` around the first of `words`, on one line. */
+function snippet(text: string, low: string, words: string[]) {
+  const at = Math.max(0, Math.min(...words.map((w) => low.indexOf(w)).filter((i) => i >= 0)));
+  const from = Math.max(0, at - 30);
+  const s = text
+    .slice(from, from + 110)
+    .replace(/\s+/g, " ")
+    .trim();
+  return `${from > 0 ? "…" : ""}${s}${from + 110 < text.length ? "…" : ""}`;
+}
+
+/** The newest message in a loaded chat (yours or the agent's) that has all the words. */
+function findInMessages(x: SessionState, words: string[]): string | null {
+  for (let i = x.items.length - 1; i >= 0; i--) {
+    const it = x.items[i];
+    if (it.kind !== "user" && it.kind !== "agent") continue;
+    const low = lower(it);
+    if (words.every((w) => low.includes(w))) return snippet(it.text, low, words);
+  }
+  return null;
+}
 
 export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: () => void; onToggleTheme: () => void }) {
   const [open, setOpen] = useState(false);
@@ -15,13 +51,17 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
   const navigate = useNavigate();
   const input = useRef<HTMLInputElement>(null);
   const devices = useStore(liveDevices);
+  // Only while open: nothing to sort on every update otherwise.
   const sessions = useStore((s) =>
-    Object.values(s.sessions)
-      .filter((x) => x.agent !== "terminal")
-      .sort((a, b) => b.lastActivity - a.lastActivity)
-      .slice(0, 200)
-      .map((x) => ({ id: x.id, title: x.title, device: x.device, task: !!x.task, at: x.lastActivity })),
+    !open
+      ? NONE
+      : Object.values(s.sessions)
+          .filter((x) => x.agent !== "terminal")
+          .sort((a, b) => b.lastActivity - a.lastActivity)
+          .slice(0, 200)
+          .map((x) => ({ id: x.id, title: x.title, device: x.device, task: !!x.task, at: x.lastActivity })),
   );
+  const [, , followsSystem] = useTheme();
   const names = useStore((s) => Object.fromEntries((s.roster?.endpoints ?? []).map((e) => [e.id, e.name])));
 
   useEffect(() => {
@@ -54,6 +94,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
       { id: "add-device", label: "Add a device", icon: Plus, run: onAddDevice, keywords: "enrol join install" },
       { id: "theme", label: "Toggle light / dark theme", icon: SunMoon, run: onToggleTheme },
     ];
+    if (!followsSystem) base.push({ id: "theme-system", label: "Match the system's light or dark setting", icon: SunMoon, run: () => setTheme(null), keywords: "theme auto" });
     for (const d of devices) {
       base.push({ id: `chat-${d.id}`, label: `New chat on ${d.name}`, icon: MessageSquarePlus, run: go(`/device/${d.id}`), keywords: "start agent" });
       base.push({ id: `dev-${d.id}`, label: `${d.name} settings`, hint: "Device", icon: Monitor, run: go(`/device/${d.id}/settings`), keywords: "policy" });
@@ -69,12 +110,25 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
     }
     return base;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [devices, sessions, names]);
+  }, [devices, sessions, names, followsSystem]);
 
   const results = useMemo(() => {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return commands.slice(0, 30);
-    return commands.filter((c) => words.every((w) => `${c.label} ${c.hint ?? ""} ${c.keywords ?? ""}`.toLowerCase().includes(w))).slice(0, 30);
+    const hits = commands.filter((c) => words.every((w) => `${c.label} ${c.hint ?? ""} ${c.keywords ?? ""}`.toLowerCase().includes(w)));
+    // Then chats whose messages (those loaded in this browser) mention it.
+    if (q.trim().length >= 2 && hits.length < 30) {
+      const all = getState().sessions;
+      const seen = new Set(hits.map((c) => c.id));
+      for (const c of commands) {
+        if (hits.length >= 30) break;
+        if (!c.id.startsWith("s-") || seen.has(c.id)) continue;
+        const x = all[c.id.slice(2)];
+        const found = x && findInMessages(x, words);
+        if (found) hits.push({ ...c, snippet: found });
+      }
+    }
+    return hits.slice(0, 30);
   }, [q, commands]);
 
   if (!open) return null;
@@ -112,10 +166,11 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
                 e.preventDefault();
                 pick(results[sel]);
               } else if (e.key === "Escape") {
+                e.stopPropagation();
                 setOpen(false);
               }
             }}
-            placeholder="Search chats, devices, actions…"
+            placeholder="Search chats, messages, devices, actions…"
             className="h-13 min-w-0 flex-1 bg-transparent py-3.5 text-[15.5px] text-fg outline-none placeholder:text-muted"
             aria-label="Search"
           />
@@ -132,8 +187,11 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice: ()
                 className={clsx("flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[14.5px]", i === sel ? "bg-surface-3 text-fg" : "text-fg-soft")}
               >
                 <c.icon className="size-[17px] shrink-0 text-muted" strokeWidth={1.8} />
-                <span className="min-w-0 flex-1 truncate">{c.label}</span>
-                {c.hint && <span className="shrink-0 text-[12.5px] text-muted">{c.hint}</span>}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{c.label}</span>
+                  {c.snippet && <span className="block truncate text-[13px] text-muted">{c.snippet}</span>}
+                </span>
+                {c.hint && <span className="hidden shrink-0 text-[12.5px] text-muted sm:inline">{c.hint}</span>}
               </button>
             </li>
           ))}
