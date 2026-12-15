@@ -357,3 +357,236 @@ async fn members_cannot_change_the_account() {
     // But it is part of the account.
     assert!(m.request(Request::GetSettings).await.is_ok());
 }
+
+/// A signed-up, logged-in browser plus `devices` devices added to the roster
+/// (and logged in). Returns everything a test needs.
+struct Fixture {
+    acct: volery_core::account::NewAccount,
+    roster: volery_protocol::roster::Roster,
+    signed: SignedRoster,
+    client: Connection,
+    client_rx: UnboundedReceiver<Push>,
+    devices: Vec<(Identity, Connection, UnboundedReceiver<Push>)>,
+}
+
+async fn fixture(server: &str, devices: usize) -> Fixture {
+    let acct = create_account("browser").unwrap();
+    let (client, client_rx) = Connection::connect(server).await.unwrap();
+    client.request(Request::CreateAccount { roster: acct.signed.clone(), backup_id: acct.backup_id.clone(), backup: acct.backup.clone(), signup_token: None }).await.unwrap();
+    client.authenticate(acct.keyring.account, &acct.identity).await.unwrap();
+    let (mut roster, mut signed) = (acct.roster.clone(), acct.signed.clone());
+    let ids: Vec<Identity> = (0..devices).map(|_| Identity::generate().unwrap()).collect();
+    for (i, d) in ids.iter().enumerate() {
+        let e = account::entry_for(&acct.keyring, Role::Device, d.id, d.sig_pk(), d.kem_pk_bytes(), &format!("device {i}")).unwrap();
+        (roster, signed) = next_roster(acct.identity.id, &acct.identity.sig, &signed, &roster, |r| r.entries.push(e)).unwrap();
+        client.request(Request::PublishRoster { roster: signed.clone() }).await.unwrap();
+    }
+    let mut devs = vec![];
+    for d in ids {
+        let (c, rx) = Connection::connect(server).await.unwrap();
+        c.authenticate(acct.keyring.account, &d).await.unwrap();
+        devs.push((d, c, rx));
+    }
+    Fixture { acct, roster, signed, client, client_rx, devices: devs }
+}
+
+/// Quotas count what is stored: replacing a slot costs only the difference, and
+/// refused stores (duplicates, unknown sessions) cost nothing.
+#[tokio::test]
+async fn quota_counts_only_stored_bytes() {
+    let server = start_server_with(Config { quota_bytes: 128 * 1024, ..Config::new("test", Signup::First) }).await;
+    let f = fixture(&server, 1).await;
+    let (dev, conn, _) = &f.devices[0];
+    let account_id = f.acct.keyring.account;
+    let wrap = targets(&f.roster, &[]).unwrap();
+    // 40 × ~8 KB into one slot: 320 KB sent, ~8 KB stored.
+    for i in 0..40 {
+        let s = session::seal_slot(account_id, dev, Recipients::clients(), "status", &wrap, &Payload::Error { message: format!("{i}{}", "s".repeat(8 * 1024)) }).unwrap();
+        conn.request(Request::Send { env: s }).await.unwrap_or_else(|e| panic!("slot update {i} refused: {e}"));
+    }
+    // Duplicates are refused and don't count either.
+    let sid = volery_core::new_id().unwrap();
+    let mut sess = Session::create(account_id, sid, Recipients::clients()).unwrap();
+    f.client.request(Request::Send { env: sess.seal_open(&f.acct.identity, &Payload::Prompt { text: "x".into(), images: vec![] }, &wrap).unwrap() }).await.unwrap();
+    let rec = sess.seal(&f.acct.identity, &Payload::Prompt { text: "y".repeat(5 * 1024), images: vec![] }).unwrap();
+    f.client.request(Request::Send { env: rec.clone() }).await.unwrap();
+    for _ in 0..10 {
+        let e = f.client.request(Request::Send { env: rec.clone() }).await.unwrap_err();
+        assert!(e.to_string().contains("duplicate"), "{e}");
+    }
+    let next = sess.seal(&f.acct.identity, &Payload::Prompt { text: "z".repeat(5 * 1024), images: vec![] }).unwrap();
+    f.client.request(Request::Send { env: next }).await.expect("quota charged for refused duplicates");
+}
+
+/// Messages over the envelope limit get a clear error, and the connection stays up.
+#[tokio::test]
+async fn oversized_message_gets_an_error_reply() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let sid = volery_core::new_id().unwrap();
+    let mut sess = Session::create(f.acct.keyring.account, sid, Recipients::clients()).unwrap();
+    let wrap = targets(&f.roster, &[]).unwrap();
+    f.client.request(Request::Send { env: sess.seal_open(&f.acct.identity, &Payload::Prompt { text: "x".into(), images: vec![] }, &wrap).unwrap() }).await.unwrap();
+    let huge = Payload::Prompt { text: "y".repeat(volery_protocol::wire::MAX_ENVELOPE + 1024), images: vec![] };
+    let e = f.client.request(Request::Send { env: sess.seal_live(&f.acct.identity, &huge).unwrap() }).await.unwrap_err();
+    assert!(e.to_string().contains("too_large"), "{e}");
+    assert!(f.client.request(Request::Presence).await.is_ok(), "connection dropped after an oversized message");
+}
+
+/// A connection is one endpoint: saying hello again after logging in is refused.
+#[tokio::test]
+async fn no_second_hello() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let e = f.client.request(Request::Hello { account: f.acct.keyring.account, endpoint: f.acct.identity.id }).await.unwrap_err();
+    assert!(e.to_string().contains("conflict"), "{e}");
+    assert!(f.client.request(Request::Presence).await.is_ok());
+}
+
+/// Devices write only to their own sessions and to sessions they opened.
+#[tokio::test]
+async fn devices_write_only_their_sessions() {
+    let server = start_server().await;
+    let f = fixture(&server, 2).await;
+    let account_id = f.acct.keyring.account;
+    let (a, a_conn, _) = &f.devices[0];
+    let (b, b_conn, _) = &f.devices[1];
+    // A browser opens a session on A; B can't write into it, A can.
+    let sid = volery_core::new_id().unwrap();
+    let mut sess = Session::create(account_id, sid, Recipients::endpoint_and_clients(a.id)).unwrap();
+    let open = Payload::Prompt { text: "hi".into(), images: vec![] };
+    f.client.request(Request::Send { env: sess.seal_open(&f.acct.identity, &open, &targets(&f.roster, &[a.id]).unwrap()).unwrap() }).await.unwrap();
+    let mut forged = Session::create(account_id, sid, Recipients::clients()).unwrap();
+    let e = b_conn.request(Request::Send { env: forged.seal(b, &Payload::Cancel).unwrap() }).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "{e}");
+    a_conn.request(Request::Send { env: sess.seal(a, &Payload::AgentMessage { text: "ok".into() }).unwrap() }).await.unwrap();
+    // B orchestrates a session on A: both may write.
+    let sid2 = volery_core::new_id().unwrap();
+    let mut child = Session::create(account_id, sid2, Recipients::endpoint_and_clients(a.id)).unwrap();
+    b_conn.request(Request::Send { env: child.seal_open(b, &open, &targets(&f.roster, &[a.id]).unwrap()).unwrap() }).await.unwrap();
+    b_conn.request(Request::Send { env: child.seal(b, &Payload::Cancel).unwrap() }).await.unwrap();
+    a_conn.request(Request::Send { env: child.seal(a, &Payload::AgentMessage { text: "done".into() }).unwrap() }).await.unwrap();
+}
+
+/// Sync streams a backlog larger than one batch, and its cursor is the last one sent.
+#[tokio::test]
+async fn sync_streams_a_large_backlog() {
+    let server = start_server().await;
+    let mut f = fixture(&server, 1).await;
+    let (dev, conn, _) = &f.devices[0];
+    let wrap = targets(&f.roster, &[]).unwrap();
+    let mut last = 0;
+    for i in 0..250 {
+        let env = session::seal_direct(f.acct.keyring.account, dev, Recipients::clients(), Kind::Direct, &wrap, &Payload::Error { message: format!("{i}") }).unwrap();
+        match conn.request(Request::Send { env }).await.unwrap() {
+            Response::Sent { cursor } => last = cursor,
+            r => panic!("{r:?}"),
+        }
+    }
+    while f.client_rx.try_recv().is_ok() {}
+    let (fresh, mut rx) = Connection::connect(&server).await.unwrap();
+    fresh.authenticate(f.acct.keyring.account, &f.acct.identity).await.unwrap();
+    match fresh.request(Request::Sync { after: 0 }).await.unwrap() {
+        Response::SyncDone { cursor } => assert_eq!(cursor, last),
+        r => panic!("{r:?}"),
+    }
+    let mut n = 0;
+    while let Ok(p) = rx.try_recv() {
+        if matches!(p, Push::Deliver { .. }) {
+            n += 1;
+        }
+    }
+    assert_eq!(n, 250, "every stored direct arrives before SyncDone");
+}
+
+/// Paging the session index never skips sessions, even ones updated in the same millisecond.
+#[tokio::test]
+async fn session_index_pages_without_gaps() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let wrap = targets(&f.roster, &[]).unwrap();
+    let mut want = std::collections::HashSet::new();
+    for _ in 0..6 {
+        let sid = volery_core::new_id().unwrap();
+        let mut s = Session::create(f.acct.keyring.account, sid, Recipients::clients()).unwrap();
+        f.client.request(Request::Send { env: s.seal_open(&f.acct.identity, &Payload::Prompt { text: "x".into(), images: vec![] }, &wrap).unwrap() }).await.unwrap();
+        want.insert(sid);
+    }
+    let (mut seen, mut before) = (std::collections::HashSet::new(), None);
+    loop {
+        let page = match f.client.request(Request::ListSessions { before, limit: 1 }).await.unwrap() {
+            Response::Sessions { sessions } => sessions,
+            r => panic!("{r:?}"),
+        };
+        let Some(m) = page.last() else { break };
+        before = Some(m.updated);
+        seen.extend(page.iter().map(|m| m.session));
+    }
+    assert_eq!(seen, want);
+}
+
+/// Link offers must carry a real MAC; a link completes once, with the offered keys.
+#[tokio::test]
+async fn link_checks() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let (anon, _) = Connection::connect(&server).await.unwrap();
+    let second = Identity::generate().unwrap();
+    let code = LinkCode::generate().unwrap();
+    let e = anon
+        .request(Request::LinkOffer { link_id: code.link_id, endpoint: second.id, sig_pk: second.sig_pk(), kem_pk: second.kem_pk_bytes(), mac: vec![0; 1 << 20] })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("invalid"), "{e}");
+    // An offer for the endpoint with other keys than its roster entry can't be completed.
+    let other = Identity::generate().unwrap();
+    let decoy = LinkCode::generate().unwrap();
+    let mac = decoy.mac(&second.id, &other.sig_pk(), &other.kem_pk_bytes()).unwrap();
+    anon.request(Request::LinkOffer { link_id: decoy.link_id, endpoint: second.id, sig_pk: other.sig_pk(), kem_pk: other.kem_pk_bytes(), mac }).await.unwrap();
+    let mac = code.mac(&second.id, &second.sig_pk(), &second.kem_pk_bytes()).unwrap();
+    anon.request(Request::LinkOffer { link_id: code.link_id, endpoint: second.id, sig_pk: second.sig_pk(), kem_pk: second.kem_pk_bytes(), mac }).await.unwrap();
+    let e = account::entry_for(&f.acct.keyring, Role::Client, second.id, second.sig_pk(), second.kem_pk_bytes(), "second").unwrap();
+    let (_, s2) = next_roster(f.acct.identity.id, &f.acct.identity.sig, &f.signed, &f.roster, |r| r.entries.push(e)).unwrap();
+    f.client.request(Request::PublishRoster { roster: s2 }).await.unwrap();
+    let w = wrap_keyring_for(&f.acct.keyring, &decoy.link_id, &other.kem_pk_bytes()).unwrap();
+    assert!(f.client.request(Request::LinkComplete { link_id: decoy.link_id, wrapped_keyring: w }).await.is_err(), "completed with mismatched keys");
+    let w = wrap_keyring_for(&f.acct.keyring, &code.link_id, &second.kem_pk_bytes()).unwrap();
+    f.client.request(Request::LinkComplete { link_id: code.link_id, wrapped_keyring: w.clone() }).await.unwrap();
+    assert!(f.client.request(Request::LinkComplete { link_id: code.link_id, wrapped_keyring: w }).await.is_err(), "completed twice");
+}
+
+/// The recovery backup can't be pointed elsewhere, and only admins replace it.
+#[tokio::test]
+async fn backup_is_protected() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let e = f.client.request(Request::UpdateBackup { backup_id: vec![7; 32], backup: f.acct.backup.clone() }).await.unwrap_err();
+    assert!(e.to_string().contains("invalid"), "{e}");
+    f.client.request(Request::UpdateBackup { backup_id: f.acct.backup_id.clone(), backup: f.acct.backup.clone() }).await.unwrap();
+    let teammate = Identity::generate().unwrap();
+    let mut e = account::entry_for(&f.acct.keyring, Role::Client, teammate.id, teammate.sig_pk(), teammate.kem_pk_bytes(), "teammate").unwrap();
+    e.admin = false;
+    let (_, s2) = next_roster(f.acct.identity.id, &f.acct.identity.sig, &f.signed, &f.roster, |r| r.entries.push(e)).unwrap();
+    f.client.request(Request::PublishRoster { roster: s2 }).await.unwrap();
+    let (m, _) = Connection::connect(&server).await.unwrap();
+    m.authenticate(f.acct.keyring.account, &teammate).await.unwrap();
+    let e = m.request(Request::UpdateBackup { backup_id: f.acct.backup_id.clone(), backup: vec![1; 100] }).await.unwrap_err();
+    assert!(e.to_string().contains("forbidden"), "{e}");
+}
+
+/// Sign-up tokens: wrong guesses are limited server-wide, across connections.
+#[tokio::test]
+async fn signup_token_guesses_are_limited() {
+    let server = start_server_with(Config::new("test", Signup::Token("correct horse".into()))).await;
+    let mut limited = false;
+    for _ in 0..30 {
+        let (c, _) = Connection::connect(&server).await.unwrap();
+        let a = create_account("guess").unwrap();
+        let e = c.request(Request::CreateAccount { roster: a.signed, backup_id: a.backup_id, backup: a.backup, signup_token: Some("guess".into()) }).await.unwrap_err();
+        if e.to_string().contains("rate_limited") {
+            limited = true;
+            break;
+        }
+    }
+    assert!(limited, "token guesses never limited");
+}

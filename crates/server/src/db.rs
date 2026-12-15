@@ -133,6 +133,9 @@ impl Db {
         )?;
         // Added after v2's first release: ignore "duplicate column" on existing databases.
         let _ = conn.execute("ALTER TABLE accounts ADD COLUMN retention_days INTEGER NOT NULL DEFAULT 0", []);
+        // Who opened each session (NULL on older rows): devices may write only to their own sessions or those they opened.
+        let _ = conn.execute("ALTER TABLE sessions ADD COLUMN opener BLOB", []);
+        conn.execute_batch("CREATE INDEX IF NOT EXISTS links_created ON links (created);")?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -154,15 +157,21 @@ impl Db {
         self.c().query_row("SELECT EXISTS (SELECT 1 FROM accounts)", [], |r| r.get(0))
     }
 
-    pub fn create_account(&self, account: &Id, roster: &SignedRoster, backup_id: &[u8], backup: &[u8]) -> DbResult<()> {
+    /// Creates an account with its genesis roster. With `only_if_first`, refuses
+    /// (returns `Ok(false)`) if any account exists, checked in the same transaction.
+    pub fn create_account(&self, account: &Id, roster: &SignedRoster, backup_id: &[u8], backup: &[u8], only_if_first: bool) -> DbResult<bool> {
         let mut c = self.c();
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if only_if_first && tx.query_row("SELECT EXISTS (SELECT 1 FROM accounts)", [], |r| r.get::<_, bool>(0))? {
+            return Ok(false);
+        }
         tx.execute("INSERT INTO accounts (id, created, backup_id, backup) VALUES (?1, ?2, ?3, ?4)", params![account.to_vec(), now(), backup_id, backup])?;
         tx.execute(
             "INSERT INTO rosters (account, version, body, signer, sig) VALUES (?1, 1, ?2, ?3, ?4)",
             params![account.to_vec(), roster.body, roster.signer.to_vec(), roster.sig],
         )?;
-        tx.commit()
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn accounts(&self) -> DbResult<Vec<Id>> {
@@ -189,25 +198,30 @@ impl Db {
         self.c().query_row("SELECT id, backup FROM accounts WHERE backup_id = ?1", params![backup_id], |r| Ok((id(r.get(0)?), r.get(1)?))).optional()
     }
 
-    pub fn update_backup(&self, account: &Id, backup_id: &[u8], backup: &[u8]) -> DbResult<()> {
-        self.c().execute("UPDATE accounts SET backup_id = ?2, backup = ?3 WHERE id = ?1", params![account.to_vec(), backup_id, backup])?;
-        Ok(())
+    /// Replaces the account's backup blob. The backup id comes from the recovery
+    /// kit and never changes: returns false (nothing written) if it differs.
+    pub fn update_backup(&self, account: &Id, backup_id: &[u8], backup: &[u8]) -> DbResult<bool> {
+        let n = self.c().execute("UPDATE accounts SET backup = ?3 WHERE id = ?1 AND backup_id = ?2", params![account.to_vec(), backup_id, backup])?;
+        Ok(n == 1)
     }
 
     /// Stores a session envelope (`open`, `record`, `rekey`). Returns `(cursor, index)`.
     #[allow(clippy::too_many_arguments)]
-    pub fn append_session(&self, account: &Id, env_id: &Id, session: &Id, kind: &str, device: Option<Id>, recipients: &[Id], bytes: &[u8]) -> Result<(u64, u64), StoreError> {
+    pub fn append_session(&self, account: &Id, env_id: &Id, session: &Id, opener: &Id, kind: &str, device: Option<Id>, recipients: &[Id], bytes: &[u8]) -> Result<(u64, u64), StoreError> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        let t = now_ms();
+        // `updated` is unique within an account (bumped past the newest), so
+        // paging the session index by `updated < before` never skips a tie.
+        let newest: Option<i64> = tx.query_row("SELECT MAX(updated) FROM sessions WHERE account = ?1", params![account.to_vec()], |r| r.get(0))?;
+        let t = now_ms().max(newest.map_or(0, |n| n + 1));
         let idx: i64 = if kind == "open" {
             let exists: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1)", params![session.to_vec()], |r| r.get(0))?;
             if exists {
                 return Err(StoreError::SessionExists);
             }
             tx.execute(
-                "INSERT INTO sessions (id, account, device, created, updated, count) VALUES (?1, ?2, ?3, ?4, ?4, 1)",
-                params![session.to_vec(), account.to_vec(), device.map(|d| d.to_vec()), t],
+                "INSERT INTO sessions (id, account, device, created, updated, count, opener) VALUES (?1, ?2, ?3, ?4, ?4, 1, ?5)",
+                params![session.to_vec(), account.to_vec(), device.map(|d| d.to_vec()), t, opener.to_vec()],
             )?;
             0
         } else {
@@ -245,6 +259,17 @@ impl Db {
         Ok(cursor as u64)
     }
 
+    /// Size of a slot's current envelope, if it exists (for quotas: replacing a slot
+    /// only costs the difference).
+    pub fn slot_len(&self, account: &Id, sender: &Id, name: &str) -> DbResult<Option<u64>> {
+        self.c()
+            .query_row("SELECT LENGTH(env) FROM slots WHERE account = ?1 AND sender = ?2 AND name = ?3", params![account.to_vec(), sender.to_vec(), name], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()
+            .map(|n| n.map(|n| n as u64))
+    }
+
     /// Replaces a slot.
     pub fn put_slot(&self, account: &Id, sender: &Id, name: &str, bytes: &[u8]) -> DbResult<()> {
         self.c().execute(
@@ -268,10 +293,13 @@ impl Db {
         s.query_map(params![account.to_vec(), name], |r| r.get(0))?.collect()
     }
 
-    pub fn inbox(&self, endpoint: &Id) -> DbResult<Vec<(u64, Vec<u8>)>> {
+    /// A page of an endpoint's undelivered envelopes after `after`, oldest first,
+    /// at most `limit` rows or about `budget` bytes (always at least one row).
+    pub fn inbox(&self, endpoint: &Id, after: u64, limit: u32, budget: usize) -> DbResult<Vec<(u64, Vec<u8>)>> {
         let c = self.c();
-        let mut s = c.prepare("SELECT e.cursor, e.env FROM inbox i JOIN envs e ON e.cursor = i.cursor WHERE i.endpoint = ?1 ORDER BY e.cursor")?;
-        s.query_map(params![endpoint.to_vec()], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect()
+        let mut s = c.prepare("SELECT e.cursor, e.env FROM inbox i JOIN envs e ON e.cursor = i.cursor WHERE i.endpoint = ?1 AND i.cursor > ?2 ORDER BY i.cursor LIMIT ?3")?;
+        let rows = s.query_map(params![endpoint.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
+        take_budget(rows, budget, |(_, b)| b.len())
     }
 
     pub fn ack(&self, endpoint: &Id, cursor: u64) -> DbResult<()> {
@@ -279,21 +307,25 @@ impl Db {
         Ok(())
     }
 
-    /// Stored `direct` envelopes for clients after `after`.
-    pub fn client_directs(&self, account: &Id, after: u64, limit: u32) -> DbResult<Vec<(u64, Vec<u8>)>> {
+    /// Stored `direct` envelopes for clients after `after`: at most `limit` rows or
+    /// about `budget` bytes (always at least one row).
+    pub fn client_directs(&self, account: &Id, after: u64, limit: u32, budget: usize) -> DbResult<Vec<(u64, Vec<u8>)>> {
         let c = self.c();
         let mut s = c.prepare("SELECT cursor, env FROM envs WHERE account = ?1 AND session IS NULL AND for_clients = 1 AND cursor > ?2 ORDER BY cursor LIMIT ?3")?;
-        s.query_map(params![account.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect()
+        let rows = s.query_map(params![account.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
+        take_budget(rows, budget, |(_, b)| b.len())
     }
 
-    pub fn list_sessions(&self, account: &Id, before: Option<u64>, limit: u32) -> DbResult<Vec<SessionRow>> {
+    /// The session index, newest activity first: at most `limit` rows or about
+    /// `budget` bytes of opening envelopes (always at least one row).
+    pub fn list_sessions(&self, account: &Id, before: Option<u64>, limit: u32, budget: usize) -> DbResult<Vec<SessionRow>> {
         let c = self.c();
         let mut s = c.prepare(
             "SELECT s.id, s.device, s.created, s.updated, s.count, e.env FROM sessions s
              JOIN envs e ON e.session = s.id AND e.idx = 0
-             WHERE s.account = ?1 AND s.updated < ?2 ORDER BY s.updated DESC LIMIT ?3",
+             WHERE s.account = ?1 AND s.updated < ?2 ORDER BY s.updated DESC, s.id DESC LIMIT ?3",
         )?;
-        s.query_map(params![account.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| {
+        let rows = s.query_map(params![account.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| {
             Ok(SessionRow {
                 id: id(r.get(0)?),
                 device: r.get::<_, Option<Vec<u8>>>(1)?.map(id),
@@ -302,8 +334,8 @@ impl Db {
                 count: r.get::<_, i64>(4)? as u64,
                 open: r.get(5)?,
             })
-        })?
-        .collect()
+        })?;
+        take_budget(rows, budget, |r| r.open.len())
     }
 
     /// The session's account and device, if it exists.
@@ -315,14 +347,21 @@ impl Db {
             .optional()
     }
 
+    /// Who opened the session (`None` for sessions stored before this was recorded).
+    pub fn session_opener(&self, session: &Id) -> DbResult<Option<Id>> {
+        Ok(self.c().query_row("SELECT opener FROM sessions WHERE id = ?1", params![session.to_vec()], |r| r.get::<_, Option<Vec<u8>>>(0)).optional()?.flatten().map(id))
+    }
+
     /// A page of a session's records, oldest first, plus the `Open`/`Rekey`
     /// envelopes needed to decrypt it.
     #[allow(clippy::type_complexity)]
-    pub fn records(&self, session: &Id, before: Option<u64>, limit: u32) -> DbResult<(Vec<(u64, Vec<u8>)>, Vec<Vec<u8>>)> {
+    /// The page holds at most `limit` records or about `budget` bytes (always at
+    /// least one); the client pages on with `before`.
+    pub fn records(&self, session: &Id, before: Option<u64>, limit: u32, budget: usize) -> DbResult<(Vec<(u64, Vec<u8>)>, Vec<Vec<u8>>)> {
         let c = self.c();
         let mut s = c.prepare("SELECT idx, env FROM envs WHERE session = ?1 AND idx < ?2 ORDER BY idx DESC LIMIT ?3")?;
-        let mut page: Vec<(u64, Vec<u8>)> =
-            s.query_map(params![session.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?.collect::<DbResult<_>>()?;
+        let rows = s.query_map(params![session.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut page = take_budget(rows, budget, |(_, b)| b.len())?;
         page.reverse();
         let mut k = c.prepare("SELECT env FROM envs WHERE session = ?1 AND kind IN ('open', 'rekey') ORDER BY idx")?;
         let keys = k.query_map(params![session.to_vec()], |r| r.get(0))?.collect::<DbResult<_>>()?;
@@ -465,14 +504,20 @@ impl Db {
         Ok(out)
     }
 
-    pub fn create_link(&self, link_id: &Id, endpoint: &Id, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8]) -> DbResult<()> {
+    /// Stores a link offer. Returns false (nothing stored) if `max_live` offers
+    /// were made in the last hour.
+    pub fn create_link(&self, link_id: &Id, endpoint: &Id, sig_pk: &[u8], kem_pk: &[u8], mac: &[u8], max_live: u32) -> DbResult<bool> {
         let c = self.c();
         c.execute("DELETE FROM links WHERE created < ?1", params![now() - 3600])?;
+        let live: i64 = c.query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))?;
+        if live >= max_live as i64 {
+            return Ok(false);
+        }
         c.execute(
             "INSERT INTO links (link_id, endpoint, sig_pk, kem_pk, mac, created) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![link_id.to_vec(), endpoint.to_vec(), sig_pk, kem_pk, mac, now()],
         )?;
-        Ok(())
+        Ok(true)
     }
 
     pub fn link(&self, link_id: &Id) -> DbResult<Option<Link>> {
@@ -491,8 +536,30 @@ impl Db {
             .optional()
     }
 
-    pub fn complete_link(&self, link_id: &Id, account: &Id, wrapped: &[u8]) -> DbResult<()> {
-        self.c().execute("UPDATE links SET account = ?2, wrapped = ?3 WHERE link_id = ?1", params![link_id.to_vec(), account.to_vec(), wrapped])?;
-        Ok(())
+    /// Completes a link offer made after `not_before` that nobody completed yet.
+    /// Returns false (nothing changed) otherwise.
+    pub fn complete_link(&self, link_id: &Id, account: &Id, wrapped: &[u8], not_before: i64) -> DbResult<bool> {
+        let n = self.c().execute(
+            "UPDATE links SET account = ?2, wrapped = ?3 WHERE link_id = ?1 AND account IS NULL AND created > ?4",
+            params![link_id.to_vec(), account.to_vec(), wrapped, not_before],
+        )?;
+        Ok(n == 1)
     }
+}
+
+/// Collects rows until `budget` bytes are reached, always keeping the first row
+/// (so a page never comes back empty while rows remain).
+fn take_budget<T>(rows: impl Iterator<Item = DbResult<T>>, budget: usize, size: impl Fn(&T) -> usize) -> DbResult<Vec<T>> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for r in rows {
+        let r = r?;
+        let n = size(&r);
+        if !out.is_empty() && used + n > budget {
+            break;
+        }
+        used += n;
+        out.push(r);
+    }
+    Ok(out)
 }

@@ -1,6 +1,9 @@
 //! One WebSocket connection: authentication, then request handling.
 
-use std::{sync::Arc, time::Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
@@ -9,7 +12,7 @@ use volery_crypto::sig;
 use volery_protocol::{
     Envelope, Id, Kind,
     roster::{Role, SignedRoster},
-    wire::{ClientFrame, Push, Request, Response, ServerFrame, SessionMeta, WireError, auth_message},
+    wire::{ClientFrame, MAX_ENVELOPE, Push, Request, Response, ServerFrame, SessionMeta, WireError, auth_message},
 };
 
 use crate::{
@@ -18,7 +21,24 @@ use crate::{
 };
 
 /// Max envelope size accepted (bytes of CBOR).
-pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+pub const MAX_FRAME: usize = MAX_ENVELOPE;
+/// Frames this connection queues for itself (replies, and what they bring:
+/// sync and inbox replay). Kept apart from the push outbox, so a long replay
+/// waits for the client instead of filling the outbox and getting it cut off.
+const REPLIES: usize = 64;
+/// Rows per replay batch, and the bytes a page (history, session index, replay
+/// batch) aims to stay under. A page always holds at least one row.
+const REPLAY_BATCH: u32 = 200;
+const PAGE_BUDGET: usize = 8 * 1024 * 1024;
+/// Server pings this often; browsers and voleryd answer (browsers automatically).
+const PING_EVERY: Duration = Duration::from_secs(25);
+/// A connection silent this long (no request, ping or pong) is gone: a sleeping
+/// laptop or a dropped network that never sent a FIN.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+/// Link offers kept at once, server-wide (they are anonymous).
+const MAX_LIVE_LINKS: u32 = 1000;
+/// Length of enrolment and link MACs.
+const MAC_LEN: usize = volery_crypto::pairing::MAC_LEN;
 /// DESIGN.md §6.5: one-time, 15 minutes.
 const ENROL_TTL: i64 = 15 * 60;
 const LINK_TTL: i64 = 900;
@@ -59,6 +79,32 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
     }
 }
 
+/// Push endpoints must be `https://` on a public host name (no IP literals,
+/// localhost or local names, no unusual ports), so the relay can't be pointed
+/// at the server's own network. Tests may allow anything `http(s)://`.
+fn push_url_allowed(url: &str, allow_insecure: bool) -> bool {
+    let Some(origin) = volery_push::origin(url) else { return false };
+    if allow_insecure {
+        return true;
+    }
+    let Some(authority) = origin.strip_prefix("https://") else { return false };
+    if authority.contains('@') || authority.starts_with('[') {
+        return false;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((h, "443")) => h,
+        Some(_) => return false,
+        None => authority,
+    }
+    .to_ascii_lowercase();
+    let host = host.trim_end_matches('.');
+    !(host.is_empty()
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host.contains('.')
+        || host.bytes().any(|b| !(b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+        || host.rsplit('.').next().is_some_and(|tld| tld.bytes().all(|b| b.is_ascii_digit()) || ["localhost", "local", "internal", "lan", "home", "arpa", "test", "invalid"].contains(&tld)))
+}
+
 fn err(code: &str, msg: impl Into<String>) -> WireError {
     WireError::new(code, msg)
 }
@@ -81,49 +127,79 @@ struct Conn {
     auth: Auth,
     /// Pushes produced while handling a request, sent before its reply.
     queued: Vec<ServerFrame>,
+    /// Stored envelopes to stream after `queued`, before the reply.
+    replay: Option<Replay>,
+}
+
+/// A backlog sent in batches, so it's never all in memory at once.
+enum Replay {
+    /// Stored direct envelopes for clients (`Sync`).
+    Directs { account: Id, after: u64 },
+    /// A device's undelivered envelopes (on authentication).
+    Inbox { endpoint: Id },
 }
 
 pub async fn handle(socket: WebSocket, st: Shared) {
     let (mut sink, mut stream) = socket.split();
+    // Pushes from other connections (bounded: a client too slow for them is cut off)…
     let (tx, mut rx) = mpsc::channel::<ServerFrame>(OUTBOX);
+    // …and this connection's own replies, which wait for the client instead.
+    let (reply_tx, mut reply_rx) = mpsc::channel::<ServerFrame>(REPLIES);
     let kill = Arc::new(Notify::new());
 
     let writer = tokio::spawn(async move {
-        while let Some(f) = rx.recv().await {
-            if sink.send(Message::Binary(f.encode().into())).await.is_err() {
+        let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+        loop {
+            // Pushes first: a push queued before a reply (e.g. the roster a
+            // request just published) reaches the client before that reply.
+            let msg = tokio::select! {
+                biased;
+                Some(f) = rx.recv() => Message::Binary(f.encode().into()),
+                f = reply_rx.recv() => match f {
+                    Some(f) => Message::Binary(f.encode().into()),
+                    None => break,
+                },
+                _ = ping.tick() => Message::Ping(Vec::new().into()),
+            };
+            if sink.send(msg).await.is_err() {
                 break;
             }
         }
         let _ = sink.close().await;
     });
 
-    let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), auth: Auth::None, queued: Vec::new() };
+    let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), auth: Auth::None, queued: Vec::new(), replay: None };
     let mut bucket = Bucket { tokens: RATE_ANON.1, at: Instant::now() };
     let mut rejected = 0u32;
+    let mut last_rx = Instant::now();
     loop {
         tokio::select! {
             _ = kill.notified() => break,
+            _ = tokio::time::sleep_until((last_rx + IDLE_TIMEOUT).into()) => {
+                tracing::debug!("connection silent for {}s, closing", IDLE_TIMEOUT.as_secs());
+                break;
+            }
             msg = stream.next() => {
                 let msg = match msg {
                     Some(Ok(m)) => m,
                     Some(Err(e)) => { tracing::debug!("websocket error: {e}"); break }
                     None => break,
                 };
+                last_rx = Instant::now();
                 let bytes = match msg {
                     Message::Binary(b) => b,
                     Message::Close(_) => break,
+                    // Pings (answered by axum) and pongs only prove the client is alive.
                     _ => continue,
                 };
-                if bytes.len() > MAX_FRAME {
-                    tracing::debug!("frame too large ({} bytes), closing", bytes.len());
-                    break;
-                }
                 let frame = match ClientFrame::decode(&bytes) {
                     Ok(f) => f,
                     Err(e) => { tracing::debug!("undecodable frame, closing: {e}"); break }
                 };
                 let rate = if matches!(c.auth, Auth::Done { .. }) { RATE_AUTHED } else { RATE_ANON };
-                let result = if bucket.take(rate) {
+                let mut result = if bytes.len() > MAX_FRAME {
+                    Err(err("too_large", format!("message too large ({} MB); the limit is {} MB", bytes.len() / (1024 * 1024), MAX_FRAME / (1024 * 1024))))
+                } else if bucket.take(rate) {
                     rejected = 0;
                     blocking(|| c.dispatch(frame.msg))
                 } else {
@@ -134,14 +210,28 @@ pub async fn handle(socket: WebSocket, st: Shared) {
                     }
                     Err(err("rate_limited", "too many requests; slow down"))
                 };
+                drop(bytes);
                 // Waiting here (not dropping) applies backpressure to this client only.
                 let mut closed = false;
                 for f in c.queued.drain(..) {
-                    closed |= tx.send(f).await.is_err();
+                    closed |= reply_tx.send(f).await.is_err();
                 }
-                if closed || tx.send(ServerFrame::Reply { rid: frame.rid, result }).await.is_err() {
+                if let Some(r) = c.replay.take() && !closed {
+                    match c.stream_replay(r, &reply_tx).await {
+                        None => closed = true,
+                        Some(Ok(last)) => {
+                            if let Ok(Response::SyncDone { cursor }) = &mut result {
+                                *cursor = last;
+                            }
+                        }
+                        Some(Err(e)) => result = Err(e),
+                    }
+                }
+                if closed || reply_tx.send(ServerFrame::Reply { rid: frame.rid, result }).await.is_err() {
                     break;
                 }
+                // Time spent handling (and replaying) isn't the client's silence.
+                last_rx = Instant::now();
             }
         }
     }
@@ -151,6 +241,7 @@ pub async fn handle(socket: WebSocket, st: Shared) {
     }
     drop(c);
     drop(tx);
+    drop(reply_tx);
     let _ = writer.await;
 }
 
@@ -173,6 +264,35 @@ impl Conn {
         self.queued.push(ServerFrame::Push { push });
     }
 
+    /// Streams a backlog in batches through `out`, waiting for the client as it
+    /// goes. Returns the last cursor sent (`Some(Err)` on a database error),
+    /// or `None` if the connection closed.
+    async fn stream_replay(&self, replay: Replay, out: &mpsc::Sender<ServerFrame>) -> Option<Result<u64, WireError>> {
+        let mut after = match replay {
+            Replay::Directs { after, .. } => after,
+            Replay::Inbox { .. } => 0,
+        };
+        loop {
+            let batch = blocking(|| match &replay {
+                Replay::Directs { account, .. } => self.st.db.client_directs(account, after, REPLAY_BATCH, PAGE_BUDGET),
+                Replay::Inbox { endpoint } => self.st.db.inbox(endpoint, after, REPLAY_BATCH, PAGE_BUDGET),
+            });
+            let batch = match batch {
+                Ok(b) => b,
+                Err(e) => return Some(Err(internal(e))),
+            };
+            if batch.is_empty() {
+                return Some(Ok(after));
+            }
+            for (cursor, bytes) in batch {
+                after = cursor;
+                if let Ok(env) = Envelope::from_cbor(&bytes) {
+                    out.send(ServerFrame::Push { push: Push::Deliver { cursor, index: None, env } }).await.ok()?;
+                }
+            }
+        }
+    }
+
     fn dispatch(&mut self, req: Request) -> Reply {
         match req {
             Request::Info => Ok(Response::Info {
@@ -185,9 +305,8 @@ impl Conn {
             }),
             Request::RegisterPush { endpoint: url } => {
                 let (account, client) = self.client()?;
-                let secure = url.starts_with("https://") || (self.st.config.allow_insecure_push && url.starts_with("http://"));
-                if !secure || volery_push::origin(&url).is_none() || url.len() > 2048 {
-                    return Err(err("invalid", "push endpoints must be https:// URLs"));
+                if url.len() > 2048 || !push_url_allowed(&url, self.st.config.allow_insecure_push) {
+                    return Err(err("invalid", "push endpoints must be https:// URLs of a public push service"));
                 }
                 if self.st.db.add_push_endpoint(&account, &client, &url).map_err(internal)? > 50 {
                     self.st.db.remove_push_endpoint(&account, &url).map_err(internal)?;
@@ -224,10 +343,12 @@ impl Conn {
             Request::Hello { account, endpoint } => self.hello(account, endpoint),
             Request::Auth { sig } => self.auth(&sig),
             Request::LinkOffer { link_id, endpoint, sig_pk, kem_pk, mac } => {
-                if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() {
+                if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() || mac.len() != MAC_LEN {
                     return Err(err("invalid", "bad keys"));
                 }
-                self.st.db.create_link(&link_id, &endpoint, &sig_pk, &kem_pk, &mac).map_err(|_| err("conflict", "link id in use"))?;
+                if !self.st.db.create_link(&link_id, &endpoint, &sig_pk, &kem_pk, &mac, MAX_LIVE_LINKS).map_err(|_| err("conflict", "link id in use"))? {
+                    return Err(err("rate_limited", "too many browsers are being linked right now; try again in a few minutes"));
+                }
                 Ok(Response::Ok)
             }
             Request::LinkPoll { link_id } => match self.st.db.link(&link_id).map_err(internal)? {
@@ -293,15 +414,29 @@ impl Conn {
                 let (account, _) = self.client()?;
                 let l = self.st.db.link(&link_id).map_err(internal)?.ok_or_else(|| err("not_found", "unknown link"))?;
                 let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
-                if r.entry(&l.endpoint).map(|e| e.role) != Some(Role::Client) {
-                    return Err(err("invalid", "publish a roster containing the new client first"));
+                // The roster entry must be the very keys the new browser offered.
+                match r.entry(&l.endpoint) {
+                    Some(e) if e.role == Role::Client && e.sig_pk == l.sig_pk && e.kem_pk == l.kem_pk => {}
+                    _ => return Err(err("invalid", "publish a roster containing the new client first")),
                 }
-                self.st.db.complete_link(&link_id, &account, &wrapped_keyring).map_err(internal)?;
+                if wrapped_keyring.len() > 64 * 1024 || !self.st.db.complete_link(&link_id, &account, &wrapped_keyring, now() - LINK_TTL).map_err(internal)? {
+                    return Err(err("not_found", "link expired or already completed"));
+                }
                 Ok(Response::Ok)
             }
             Request::UpdateBackup { backup_id, backup } => {
-                let (account, _) = self.client()?;
-                self.st.db.update_backup(&account, &backup_id, &backup).map_err(internal)?;
+                let (account, endpoint) = self.client()?;
+                let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "no roster"))?;
+                if !r.is_admin(&endpoint) {
+                    return Err(err("forbidden", "only admins can change the recovery backup"));
+                }
+                if backup.len() > 64 * 1024 {
+                    return Err(err("invalid", "bad backup"));
+                }
+                // The id comes from the recovery kit, which never changes.
+                if !self.st.db.update_backup(&account, &backup_id, &backup).map_err(internal)? {
+                    return Err(err("invalid", "backup doesn't belong to this account's recovery kit"));
+                }
                 Ok(Response::Ok)
             }
             Request::Presence => {
@@ -312,13 +447,24 @@ impl Conn {
     }
 
     fn create_account(&mut self, roster: SignedRoster, backup_id: Vec<u8>, backup: Vec<u8>, token: Option<String>) -> Reply {
-        let allowed = match &self.st.config.signup {
-            Signup::Open => true,
-            Signup::First => !self.st.db.has_accounts().map_err(internal)?,
-            Signup::Token(t) => token.as_deref() == Some(t.as_str()),
-        };
-        if !allowed {
-            return Err(err("signup_closed", "this server is not accepting new accounts"));
+        let closed = || err("signup_closed", "this server is not accepting new accounts");
+        match &self.st.config.signup {
+            Signup::Open => {}
+            Signup::First => {
+                if self.st.db.has_accounts().map_err(internal)? {
+                    return Err(closed());
+                }
+            }
+            Signup::Token(t) => {
+                // Guesses are limited server-wide, not per connection.
+                if !self.st.signup_attempt_allowed() {
+                    return Err(err("rate_limited", "too many sign-up attempts; try again in a minute"));
+                }
+                if !token.as_deref().is_some_and(|g| crate::ct_eq(g.as_bytes(), t.as_bytes())) {
+                    self.st.signup_failed();
+                    return Err(closed());
+                }
+            }
         }
         if backup_id.len() != 32 || backup.len() > 64 * 1024 {
             return Err(err("invalid", "bad backup"));
@@ -327,7 +473,11 @@ impl Conn {
         if r.live(Role::Client).count() != 1 || r.live(Role::Device).count() != 0 {
             return Err(err("invalid", "genesis roster must contain exactly one client and the recovery key"));
         }
-        self.st.db.create_account(&r.account, &roster, &backup_id, &backup).map_err(|_| err("conflict", "account exists"))?;
+        // `first`: checked again inside the insert's transaction, so two racing sign-ups can't both win.
+        let first_only = self.st.config.signup == Signup::First;
+        if !self.st.db.create_account(&r.account, &roster, &backup_id, &backup, first_only).map_err(|_| err("conflict", "account exists"))? {
+            return Err(closed());
+        }
         tracing::info!(account = %hex::encode(r.account), "account created");
         self.st.set_roster(r.account, r, roster);
         Ok(Response::Ok)
@@ -341,7 +491,7 @@ impl Conn {
         if e.endpoint.is_some_and(|id| id != endpoint) {
             return Err(err("conflict", "token already used by another device"));
         }
-        if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() || info_ct.len() > 4096 {
+        if sig::VerifyingKey::from_bytes(&sig_pk).is_err() || volery_crypto::xwing::PublicKey::from_bytes(&kem_pk).is_err() || mac.len() != MAC_LEN || info_ct.len() > 4096 {
             return Err(err("invalid", "bad keys"));
         }
         self.st.db.fill_enrolment(&token, &endpoint, &sig_pk, &kem_pk, &mac, &info_ct).map_err(internal)?;
@@ -365,6 +515,11 @@ impl Conn {
     }
 
     fn hello(&mut self, account: Id, endpoint: Id) -> Reply {
+        // A connection is one endpoint for its whole life: re-authenticating would
+        // leave the first registration behind.
+        if matches!(self.auth, Auth::Done { .. }) {
+            return Err(err("conflict", "already authenticated; open a new connection"));
+        }
         let (r, _) = self.st.roster(&account).ok_or_else(|| err("unauthorized", "unknown account"))?;
         r.entry(&endpoint).ok_or_else(|| err("unauthorized", "unknown or revoked endpoint"))?;
         let nonce = volery_crypto::rng::random_array::<32>().map_err(internal)?.to_vec();
@@ -403,11 +558,7 @@ impl Conn {
                     self.queue(Push::Deliver { cursor: 0, index: None, env });
                 }
             }
-            for (cursor, bytes) in self.st.db.inbox(&endpoint).map_err(internal)? {
-                if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    self.queue(Push::Deliver { cursor, index: None, env });
-                }
-            }
+            self.replay = Some(Replay::Inbox { endpoint });
         } else {
             for (token, e) in self.st.db.pending_enrolments(&account).map_err(internal)? {
                 if let Some(ep) = e.endpoint
@@ -452,17 +603,33 @@ impl Conn {
         if bytes.len() > MAX_FRAME {
             return Err(err("too_large", "envelope too large"));
         }
-        if h.kind.stored() && !self.st.reserve(&account, bytes.len() as u64) {
+        // Who may write into an existing session: the account's clients, the session's
+        // device, and the endpoint that opened it (an orchestrating device). Checked
+        // before any quota is reserved.
+        if matches!(h.kind, Kind::Record | Kind::Rekey) {
+            let session = h.session.expect("checked");
+            if let Some((acc, device, _)) = self.st.db.session_owner(&session).map_err(internal)? {
+                if acc != account {
+                    return Err(err("forbidden", "session belongs to another account"));
+                }
+                if role == Role::Device && device != Some(endpoint) {
+                    // Sessions stored before openers were recorded have none: allowed, as before.
+                    let opener = self.st.db.session_opener(&session).map_err(internal)?;
+                    if opener.is_some_and(|o| o != endpoint) {
+                        return Err(err("forbidden", "not your session"));
+                    }
+                }
+            }
+        }
+        // Quota: replacing a slot only costs the difference from its old copy.
+        let slot_name = h.slot.as_deref().unwrap_or_default();
+        let old_slot = if h.kind == Kind::Slot { self.st.db.slot_len(&account, &endpoint, slot_name).map_err(internal)?.unwrap_or(0) } else { 0 };
+        let reserved = (bytes.len() as u64).saturating_sub(old_slot);
+        if h.kind.stored() && !self.st.reserve(&account, reserved) {
             return Err(err("quota", "this account's storage is full; delete old sessions or upgrade"));
         }
         let recipients: Vec<Id> = h.to.endpoints.iter().copied().filter(|e| e != &endpoint).collect();
-        let store_err = |e: StoreError| match e {
-            StoreError::Duplicate => err("duplicate", "envelope id already used"),
-            StoreError::NoSession => err("not_found", "unknown session"),
-            StoreError::SessionExists => err("conflict", "session already exists"),
-            StoreError::Db(e) => internal(e),
-        };
-        let (cursor, index) = match h.kind {
+        let stored = match h.kind {
             Kind::Open | Kind::Record | Kind::Rekey => {
                 let kind = match h.kind {
                     Kind::Open => "open",
@@ -470,25 +637,31 @@ impl Conn {
                     _ => "rekey",
                 };
                 let session = h.session.expect("checked");
-                if h.kind != Kind::Open {
-                    // Only the session's device, its opener's side (clients) or the orchestrator that opened it may write.
-                    if let Some((acc, _, _)) = self.st.db.session_owner(&session).map_err(internal)?
-                        && acc != account
-                    {
-                        return Err(err("forbidden", "session belongs to another account"));
-                    }
-                }
                 let device = if h.kind == Kind::Open { h.to.endpoints.first().copied() } else { None };
-                let (c, i) = self.st.db.append_session(&account, &h.id, &session, kind, device, &recipients, &bytes).map_err(store_err)?;
-                (c, Some(i))
+                self.st.db.append_session(&account, &h.id, &session, &endpoint, kind, device, &recipients, &bytes).map(|(c, i)| (c, Some(i)))
             }
-            Kind::Direct => (self.st.db.append_direct(&account, &h.id, h.to.clients, &recipients, &bytes).map_err(store_err)?, None),
-            Kind::Slot => {
-                self.st.db.put_slot(&account, &endpoint, h.slot.as_deref().unwrap_or_default(), &bytes).map_err(internal)?;
-                (0, None)
-            }
-            Kind::Live | Kind::Rpc | Kind::RpcReply => (0, None),
+            Kind::Direct => self.st.db.append_direct(&account, &h.id, h.to.clients, &recipients, &bytes).map(|c| (c, None)),
+            Kind::Slot => self.st.db.put_slot(&account, &endpoint, slot_name, &bytes).map(|()| (0, None)).map_err(StoreError::Db),
+            Kind::Live | Kind::Rpc | Kind::RpcReply => Ok((0, None)),
         };
+        let (cursor, index) = match stored {
+            Ok(v) => v,
+            Err(e) => {
+                if h.kind.stored() {
+                    self.st.release(&account, reserved);
+                }
+                return Err(match e {
+                    StoreError::Duplicate => err("duplicate", "envelope id already used"),
+                    StoreError::NoSession => err("not_found", "unknown session"),
+                    StoreError::SessionExists => err("conflict", "session already exists"),
+                    StoreError::Db(e) => internal(e),
+                });
+            }
+        };
+        if h.kind == Kind::Slot {
+            // A smaller copy frees the difference.
+            self.st.release(&account, old_slot.saturating_sub(bytes.len() as u64));
+        }
         let push = Push::Deliver { cursor, index, env: env.clone() };
         for e in &recipients {
             self.st.push_to(e, push.clone());
@@ -531,7 +704,10 @@ impl Conn {
                 headers.push(("Topic", t.as_str()));
             }
             let req = volery_net::http::Req { method: "POST", url: &url, headers: &headers, body: &body };
-            match volery_net::http::request(&req, std::time::Duration::from_secs(30)).await {
+            // Push services answer with a status and a short body; never read more,
+            // and never connect to private addresses (the URL came from a client).
+            let opts = volery_net::http::Options { max_body: 16 * 1024, public_only: !st.config.allow_insecure_push };
+            match volery_net::http::request_with(&req, std::time::Duration::from_secs(30), opts).await {
                 Ok(r) if r.status == 404 || r.status == 410 => {
                     // The browser unsubscribed or the subscription expired.
                     let _ = st.db.remove_push_endpoint(&account, &url);
@@ -544,25 +720,17 @@ impl Conn {
         Ok(Response::Ok)
     }
 
-    fn sync(&mut self, mut after: u64) -> Reply {
+    /// Stored directs for clients after `after`, streamed before the reply
+    /// (whose cursor is then the last one sent).
+    fn sync(&mut self, after: u64) -> Reply {
         let (account, _) = self.client()?;
-        loop {
-            let batch = self.st.db.client_directs(&account, after, 500).map_err(internal)?;
-            if batch.is_empty() {
-                return Ok(Response::SyncDone { cursor: after });
-            }
-            for (cursor, bytes) in batch {
-                after = cursor;
-                if let Ok(env) = Envelope::from_cbor(&bytes) {
-                    self.queue(Push::Deliver { cursor, index: None, env });
-                }
-            }
-        }
+        self.replay = Some(Replay::Directs { account, after });
+        Ok(Response::SyncDone { cursor: after })
     }
 
     fn list_sessions(&self, before: Option<u64>, limit: u32) -> Reply {
         let (account, _) = self.client()?;
-        let rows = self.st.db.list_sessions(&account, before, limit.clamp(1, 500)).map_err(internal)?;
+        let rows = self.st.db.list_sessions(&account, before, limit.clamp(1, 500), PAGE_BUDGET).map_err(internal)?;
         let sessions = rows
             .into_iter()
             .filter_map(|r| {
@@ -578,7 +746,7 @@ impl Conn {
         if acc != account || (role == Role::Device && device != Some(endpoint)) {
             return Err(err("forbidden", "not your session"));
         }
-        let (page, keys) = self.st.db.records(&session, before, limit.clamp(1, 1000)).map_err(internal)?;
+        let (page, keys) = self.st.db.records(&session, before, limit.clamp(1, 1000), PAGE_BUDGET).map_err(internal)?;
         Ok(Response::Records {
             records: page.into_iter().filter_map(|(i, b)| Some((i, Envelope::from_cbor(&b).ok()?))).collect(),
             keys: keys.into_iter().filter_map(|b| Envelope::from_cbor(&b).ok()).collect(),
@@ -597,5 +765,38 @@ impl Conn {
             self.st.kick(&id);
         }
         Ok(Response::Ok)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_url_allowed;
+
+    #[test]
+    fn push_urls() {
+        for ok in [
+            "https://fcm.googleapis.com/fcm/send/abc",
+            "https://updates.push.services.mozilla.com/wpush/v2/x",
+            "https://web.push.apple.com/QK",
+            "https://wns2-par02p.notify.windows.com:443/w/?token=x",
+        ] {
+            assert!(push_url_allowed(ok, false), "{ok}");
+        }
+        for bad in [
+            "http://fcm.googleapis.com/x",
+            "https://10.0.0.5:8443/x",
+            "https://127.0.0.1/x",
+            "https://[::1]/x",
+            "https://localhost/x",
+            "https://printer.local/x",
+            "https://intranet/x",
+            "https://push.example.com:8443/x",
+            "https://user@push.example.com/x",
+            "https://0x7f.1/x",
+            "ftp://push.example.com/x",
+        ] {
+            assert!(!push_url_allowed(bad, false), "{bad}");
+        }
+        assert!(push_url_allowed("http://127.0.0.1:9000/push", true));
     }
 }

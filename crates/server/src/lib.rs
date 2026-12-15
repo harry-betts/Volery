@@ -14,14 +14,16 @@ use axum::{
 };
 
 /// Compares secrets without leaking where they differ.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 /// Router with only the API (no static files); used by tests.
 pub fn api(st: state::Shared) -> Router {
     async fn ws(upgrade: WebSocketUpgrade, State(st): State<state::Shared>) -> impl IntoResponse {
-        upgrade.max_message_size(conn::MAX_FRAME + 64 * 1024).on_upgrade(move |s| conn::handle(s, st))
+        // Larger than an envelope may be, so oversized ones get a `too_large` reply.
+        let max = volery_protocol::wire::MAX_MESSAGE;
+        upgrade.max_message_size(max).max_frame_size(max).on_upgrade(move |s| conn::handle(s, st))
     }
     // Healthy when the database answers.
     async fn health(State(st): State<state::Shared>) -> impl IntoResponse {
