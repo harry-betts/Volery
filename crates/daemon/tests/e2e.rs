@@ -35,6 +35,12 @@ use volery_protocol::{
 };
 use volery_server::state::{AppState, Config, Signup};
 
+/// The `voleryd` under test; `VOLERY_E2E_BIN` overrides it (e.g. a copy, when
+/// several checkouts share one cargo build directory).
+fn voleryd_bin() -> String {
+    std::env::var("VOLERY_E2E_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_voleryd").into())
+}
+
 fn tmp(name: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("volery-e2e-{name}-{}", volery_core::id_hex(&volery_core::new_id().unwrap())));
     std::fs::create_dir_all(&p).unwrap();
@@ -88,7 +94,7 @@ impl Browser {
         };
         let code = JoinCode::new(server, &token, self.fpr()).unwrap();
         let home = tmp(name);
-        let child = Command::new(env!("CARGO_BIN_EXE_voleryd"))
+        let child = Command::new(voleryd_bin())
             .args(["join", &code.encode()])
             .env("VOLERY_HOME", &home)
             .env("VOLERY_MOCK_AGENT", "1")
@@ -651,7 +657,7 @@ async fn fake_anthropic() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String
 
 /// Starts `voleryd run` for an already-joined device.
 fn run_device(home: &std::path::Path) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_voleryd"))
+    Command::new(voleryd_bin())
         .arg("run")
         .env("VOLERY_HOME", home)
         .env("VOLERY_MOCK_AGENT", "1")
