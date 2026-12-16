@@ -312,6 +312,12 @@ impl Browser {
         self.conn.request(Request::Send { env }).await.unwrap();
     }
 
+    /// Like [`say`](Self::say), as a live event (how browsers send keystrokes).
+    async fn say_live(&mut self, sid: Id, p: Payload) {
+        let env = self.sessions.get_mut(&sid).unwrap().seal_live(&self.acct.identity, &p).unwrap();
+        self.conn.request(Request::Send { env }).await.unwrap();
+    }
+
     fn text_of(&self, sid: Id) -> String {
         let mut t = String::new();
         for (s, _, p) in &self.log {
@@ -573,7 +579,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         b.say(tid, Payload::TerminalResize { cols: 120, rows: 40 }).await;
         // Same text in sh and PowerShell; Enter is \r in a Windows console.
         let enter = if cfg!(windows) { "\r" } else { "\n" };
-        b.say(tid, Payload::TerminalInput { data: b64.encode(format!("echo volery-$((40+2)){enter}")) }).await;
+        b.say_live(tid, Payload::TerminalInput { data: b64.encode(format!("echo volery-$((40+2)){enter}")) }).await;
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut seen = String::new();
         while !seen.contains("volery-42") {

@@ -758,6 +758,15 @@ impl Client {
         Ok(s.seal(&self.me, &p).map_err(js)?.to_cbor())
     }
 
+    /// Seals `payload` as a live event in `session`: delivered to whoever is
+    /// connected, never stored (terminal keystrokes). Returns envelope bytes.
+    #[wasm_bindgen(js_name = sealLiveInSession)]
+    pub fn seal_live_in_session(&mut self, session: &str, payload: JsValue) -> Result<Vec<u8>, JsError> {
+        let p: Payload = serde_wasm_bindgen::from_value(payload)?;
+        let s = self.sessions.get_mut(&id(session)?).ok_or_else(|| JsError::new("This chat isn't loaded in this browser. Reload the page and try again."))?;
+        Ok(s.seal_live(&self.me, &p).map_err(js)?.to_cbor())
+    }
+
     /// Seals a policy update for `device`. Returns envelope bytes.
     #[wasm_bindgen(js_name = sealPolicy)]
     pub fn seal_policy(&self, device: &str, policy: JsValue) -> Result<Vec<u8>, JsError> {

@@ -1173,9 +1173,13 @@ const methods: RpcMethods = {
 
   async sendInSession(session, payload) {
     await ensureSession(session);
+    if (payload.type === "terminal_input") {
+      // Keystrokes aren't history: relayed to the device, not stored.
+      await send(client!.sealLiveInSession(session, payload));
+      return { ok: true };
+    }
     const env = client!.sealInSession(session, payload);
-    if (payload.type === "terminal_input" || payload.type === "terminal_resize") {
-      // Keystrokes: nothing to show in a chat.
+    if (payload.type === "terminal_resize") {
       await send(env);
     } else if (payload.type === "prompt") {
       // Shown at once, marked pending; a failure leaves it marked failed, to retry.

@@ -22,12 +22,17 @@ use crate::agent::{Cmd, SessEvent, StartSpec};
 
 /// Agent id of terminal sessions.
 pub const AGENT_ID: &str = "terminal";
+/// Output is sent at most this often, so a busy program doesn't flood the server.
+const OUTPUT_EVERY: Duration = Duration::from_millis(40);
+/// How long output that follows a quiet spell waits for the rest of its burst.
+const OUTPUT_GATHER: Duration = Duration::from_millis(4);
 /// Scrollback kept for snapshots.
 const KEEP: usize = 128 * 1024;
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
 /// A new terminal's first output (the prompt) is usually printed before the
 /// browser that opened it is listening, and live output isn't kept. So while
-/// the terminal is new, a snapshot is also saved each time the output settles.
+/// the terminal is new and nobody has typed, a snapshot is also saved each time
+/// the output settles.
 const NEW_FOR: Duration = Duration::from_secs(15);
 const SETTLED: Duration = Duration::from_millis(300);
 
@@ -87,11 +92,16 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
     let mut snap = tokio::time::interval(SNAPSHOT_EVERY);
     let opened = tokio::time::Instant::now();
     let mut last_output = opened;
+    let mut typed = false;
+    let mut last_sent = opened;
+    // When `pending` is due to be sent.
+    let mut send_at: Option<tokio::time::Instant> = None;
 
     let reason = loop {
         tokio::select! {
             c = cmd_rx.recv() => match c {
                 Some(Cmd::TerminalInput(data)) => {
+                    typed = true;
                     if in_tx.send(data).is_err() {
                         break "the terminal closed".to_owned();
                     }
@@ -108,6 +118,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                     }
                     pending.extend_from_slice(&bytes);
                     last_output = tokio::time::Instant::now();
+                    send_at.get_or_insert_with(|| (last_output + OUTPUT_GATHER).max(last_sent + OUTPUT_EVERY));
                     dirty = true;
                 }
                 None => {
@@ -123,6 +134,14 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                     break match code { Some(0) | None => "the shell exited".to_owned(), Some(c) => format!("the shell exited with code {c}") };
                 }
             },
+            _ = tokio::time::sleep_until(send_at.unwrap_or(opened)), if send_at.is_some() => {
+                send_at = None;
+                last_sent = tokio::time::Instant::now();
+                if !pending.is_empty() {
+                    let data = B64.encode(std::mem::take(&mut pending));
+                    let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": data })] });
+                }
+            }
             _ = flush.tick() => {
                 // Backstop: the program may exit while something still holds the PTY open.
                 if let Some(code) = pty.try_wait() {
@@ -141,11 +160,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                     }
                     break match code { Some(0) | None => "the program exited".to_owned(), Some(c) => format!("the program exited with code {c}") };
                 }
-                if !pending.is_empty() {
-                    let data = B64.encode(std::mem::take(&mut pending));
-                    let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": data })] });
-                }
-                if dirty && opened.elapsed() < NEW_FOR && last_output.elapsed() >= SETTLED {
+                if dirty && !typed && opened.elapsed() < NEW_FOR && last_output.elapsed() >= SETTLED {
                     dirty = false;
                     let _ = ev.send(SessEvent::Record { payload: Payload::TerminalSnapshot { data: B64.encode(&scrollback) } });
                 }

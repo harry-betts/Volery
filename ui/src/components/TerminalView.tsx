@@ -212,19 +212,22 @@ export function TerminalView({
     const mo = new MutationObserver(() => (term.options.theme = themeNow()));
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-    // Keystrokes, batched briefly: each message is signed and encrypted.
+    // Keystrokes: each message is signed and encrypted, so ones that come close
+    // together go as one. The first after a pause goes almost at once.
     let pending = "";
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let sentAt = 0;
     const flush = () => {
       timer = null;
       if (!pending) return;
+      sentAt = performance.now();
       const data = toB64(enc.encode(pending));
       pending = "";
       void core.sendInSession(sid, { type: "terminal_input", data }).catch(() => {});
     };
     const onData = term.onData((d) => {
       pending += d;
-      if (!timer) timer = setTimeout(flush, 25);
+      if (!timer) timer = setTimeout(flush, Math.max(4, 25 - (performance.now() - sentAt)));
     });
     const sendSize = () => void core.sendInSession(sid, { type: "terminal_resize", cols: term.cols, rows: term.rows }).catch(() => {});
     const onResize = term.onResize(sendSize);

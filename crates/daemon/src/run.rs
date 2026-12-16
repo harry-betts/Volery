@@ -550,9 +550,14 @@ impl Daemon {
         }
         let me = &self.me;
         let Some(live) = self.sessions.get_mut(sid) else { return };
-        if let Ok(env) = live.sess.seal_live(me, &payload) {
-            self.outbox.push_back(env);
-            self.flush().await;
+        let Ok(env) = live.sess.seal_live(me, &payload) else { return };
+        // Stored messages first, in order. The live event itself doesn't wait for
+        // the server's answer: terminal output would lag by a round trip per chunk.
+        self.flush().await;
+        if self.outbox.is_empty()
+            && let Some(conn) = &self.conn
+        {
+            let _ = conn.send_nowait(Request::Send { env });
         }
     }
 

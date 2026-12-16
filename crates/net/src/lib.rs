@@ -195,6 +195,13 @@ impl Connection {
         }
     }
 
+    /// Sends a request without waiting for its reply, which is dropped. For
+    /// live events: waiting would hold each one back by a round trip.
+    pub fn send_nowait(&self, msg: Request) -> Result<()> {
+        let rid = self.next.fetch_add(1, Ordering::Relaxed);
+        self.out.send(ClientFrame { rid, msg }.encode()).map_err(|_| Error::Transport("connection closed".into()))
+    }
+
     /// True while the connection is up.
     pub fn is_open(&self) -> bool {
         !self.out.is_closed() && !self.closed.load(Ordering::Relaxed)
