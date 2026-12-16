@@ -18,6 +18,8 @@ let serverUrl = "";
 let releaseKey: string | null = null;
 /** The server's VAPID key: undefined until the first connect has asked. */
 let pushKey: string | null | undefined = undefined;
+/** The server's version, as of the last connection. */
+let serverVersion: string | null = null;
 type PushSub = { endpoint: string; p256dh: string; auth: string };
 
 /** Registers this browser's push endpoint and (re)sends its subscription to
@@ -716,6 +718,7 @@ async function connect() {
     const info = await at(requestOn(on, (id) => Client.frameSimple(id, "info")));
     releaseKey = (info.releaseKey as string | null) ?? null;
     setPushKey((info.pushKey as string | null) ?? null);
+    serverVersion = (info.version as string | null) ?? null;
     await at(rosterChange(() => refreshRoster(true)));
     const p = await at(requestOn(on, (id) => Client.frameSimple(id, "presence")));
     setPresence(p.online as string[]);
@@ -1060,6 +1063,10 @@ const methods: RpcMethods = {
   async publishNotes(notes) {
     await send(client!.sealNotesSlot(notes));
     return { ok: true };
+  },
+
+  async serverVersion() {
+    return serverVersion;
   },
 
   async pushKey() {

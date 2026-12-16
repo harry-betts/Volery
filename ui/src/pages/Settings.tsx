@@ -1,13 +1,13 @@
-import { Bell, CheckCircle2, History, KeyRound, Link2, LogOut, Monitor, Trash2 } from "lucide-react";
+import { Bell, CheckCircle2, Download, History, KeyRound, Link2, LogOut, Monitor, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
 import { isIOS } from "../lib/ios";
-import { isDesktop, thisClient } from "../lib/desktop";
+import { appVersion, isApp, isDesktop, newerThan, thisClient } from "../lib/desktop";
 import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
 import { core } from "../core";
 import { disablePush, enablePush } from "../lib/notifications";
-import { ISSUES_URL, REPO_URL } from "../lib/project";
+import { ISSUES_URL, RELEASES_URL, REPO_URL } from "../lib/project";
 import { toast, useStore } from "../lib/store";
 
 const RETENTION = [
@@ -36,6 +36,34 @@ function DesktopNotificationsCard() {
         <Button variant="primary" onClick={() => run(true)}>
           Turn on notifications
         </Button>
+      )}
+    </Card>
+  );
+}
+
+/** The apps carry their own copy of the interface, so updating the server doesn't update them. */
+function AppUpdateCard() {
+  const online = useStore((s) => s.connection === "online");
+  const [server, setServer] = useState<string | null>(null);
+  useEffect(() => {
+    if (online) void core.serverVersion().then(setServer);
+  }, [online]);
+  if (!server || !newerThan(server, appVersion)) return null;
+  return (
+    <Card title="Update this app" icon={Download}>
+      <p className="text-[14px] leading-relaxed text-muted">
+        This app is on {appVersion} and your server is on {server}. New features arrive when you update the app.
+      </p>
+      {/* There's no download for iOS: it's built and sideloaded. */}
+      {!isIOS && (
+        <a
+          href={RELEASES_URL}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-3 inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110 phone:h-11"
+        >
+          Download the new version
+        </a>
       )}
     </Card>
   );
@@ -189,15 +217,17 @@ function RecoveryCard({
   const [working, setWorking] = useState(false);
   return (
     <Card title="Recovery key" icon={KeyRound}>
-      <p className="text-[14px] leading-relaxed text-fg-soft">If you lose your recovery key and every linked browser, you lose your account. It can't be reset.</p>
+      <p className="text-[14px] leading-relaxed text-fg-soft">If you lose your recovery key and every browser and app you've linked, you lose your account. It can't be reset.</p>
       <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[13.5px]">
         {browsers > 1 ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : <KeyRound className="size-4 shrink-0 text-warn" />}
         <span className="flex-1">
-          {browsers > 1 ? `You have ${browsers - 1} other linked browser${browsers > 2 ? "s" : ""}.` : "This is your only linked browser. Link another in case you lose it."}
+          {browsers > 1
+            ? `You have ${browsers - 1} other linked browser${browsers > 2 ? "s or apps" : " or app"}.`
+            : `You're only signed in on ${thisClient}. Link another in case you lose it.`}
         </span>
         {admin && browsers <= 1 && (
           <Button size="sm" onClick={onLink}>
-            <Link2 className="size-4" /> Link a browser
+            <Link2 className="size-4" /> Link
           </Button>
         )}
       </div>
@@ -331,7 +361,7 @@ function RemoveBrowser({
 
   return (
     <Modal title={`Remove ${target.name}?`} onClose={() => !working && onClose()}>
-      <p className="text-[14.5px] leading-relaxed text-fg-soft">That browser loses access straight away.</p>
+      <p className="text-[14.5px] leading-relaxed text-fg-soft">It loses access straight away.</p>
       {upgradeNeeded && (
         <div className="mt-4 flex flex-col gap-3">
           <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
@@ -367,7 +397,7 @@ function RemoveBrowser({
                 <Spinner /> Removing…
               </>
             ) : (
-              "Remove browser"
+              "Remove"
             )}
           </Button>
         )}
@@ -392,7 +422,7 @@ function Card({ title, icon: Icon, children, action }: { title: string; icon: ty
 function LinkBrowser({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState("");
   // Links don't carry the new browser's name (it shows a suggestion to type here).
-  const [name, setName] = useState(() => `Browser linked ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" })}`);
+  const [name, setName] = useState(() => `Linked ${new Date().toLocaleDateString(undefined, { day: "numeric", month: "short" })}`);
   const [admin, setAdmin] = useState(true);
   const [busy, setBusy] = useState(false);
   // Step two: the safety code of the browser that asked with this code, to compare before linking.
@@ -402,7 +432,7 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
     setBusy(false);
   };
   return (
-    <Modal title="Link a browser" onClose={onClose}>
+    <Modal title="Link a browser or app" onClose={onClose}>
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => {
@@ -415,15 +445,15 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
             }, fail);
             return;
           }
-          core.linkApprove(code.trim(), name.trim() || "Browser", admin).then(() => {
-            toast("Browser linked.");
+          core.linkApprove(code.trim(), name.trim() || "Linked", admin).then(() => {
+            toast("Linked.");
             onClose();
           }, fail);
         }}
       >
         {checked === null ? (
           <>
-            <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser, choose “Link this browser” and paste its code here.</p>
+            <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser or app, choose “Link this browser” or “Link this app”, and paste its code here.</p>
             <Field label="Link code">
               <input className={`${inputClass} font-mono text-[13px]`} value={code} onChange={(e) => setCode(e.target.value)} autoFocus spellCheck={false} />
             </Field>
@@ -431,9 +461,9 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
         ) : (
           <>
             <div className="rounded-lg border border-border bg-surface-2 px-4 py-3">
-              <div className="text-[13px] text-muted">Safety code of the browser asking to join</div>
+              <div className="text-[13px] text-muted">Safety code of the browser or app asking to join</div>
               <code className="mt-1 block text-[18px] font-semibold tracking-[0.06em] text-fg">{checked}</code>
-              <p className="mt-2 text-[13.5px] leading-relaxed text-fg-soft">If the new browser shows a different code, cancel.</p>
+              <p className="mt-2 text-[13.5px] leading-relaxed text-fg-soft">If it shows a different code, cancel.</p>
             </div>
             <Field label="Name it">
               <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} autoFocus />
@@ -445,7 +475,7 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
                 <span className="block text-[13px] text-muted">{ROLE_HELP.admin}</span>
               </span>
             </label>
-            <p className="text-[13px] leading-relaxed text-muted">The new browser will be able to read your chat history.</p>
+            <p className="text-[13px] leading-relaxed text-muted">It will be able to read your chat history.</p>
           </>
         )}
         <div className="flex justify-end gap-2">
@@ -458,7 +488,7 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
             </Button>
           ) : (
             <Button variant="primary" type="submit" disabled={busy}>
-              {busy ? <Spinner /> : "Codes match, link browser"}
+              {busy ? <Spinner /> : "Codes match, link"}
             </Button>
           )}
         </div>
@@ -482,21 +512,23 @@ export function Settings() {
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader title="Settings" />
+      {isApp && <AppUpdateCard />}
 
       <Card
-        title="Browsers"
+        title="Browsers and apps"
         icon={Monitor}
         action={
           admin && (
             <Button size="sm" onClick={() => setLinking(true)}>
-              <Link2 className="size-4" /> Link a browser
+              <Link2 className="size-4" /> Link
             </Button>
           )
         }
       >
         {!keysCurrent && (
           <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
-            This browser is waiting for new account keys. Open Volery in another of your browsers, or sign out here and use your recovery key.
+            {thisClient[0].toUpperCase() + thisClient.slice(1)} is waiting for new account keys. Open Volery somewhere else you're signed in, or sign out here and use your recovery
+            key.
           </p>
         )}
         <div className="divide-y divide-border">
@@ -516,14 +548,7 @@ export function Settings() {
                 <Badge tone={c.admin ? "accent" : "neutral"}>{c.admin ? "Admin" : "Member"}</Badge>
               )}
               {!c.isMe && admin && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={rosterBusy}
-                  onClick={() => setRemoving({ id: c.id, name: c.name })}
-                  title="Remove browser"
-                  aria-label={`Remove ${c.name}`}
-                >
+                <Button size="sm" variant="ghost" disabled={rosterBusy} onClick={() => setRemoving({ id: c.id, name: c.name })} title="Remove" aria-label={`Remove ${c.name}`}>
                   <Trash2 className="size-4" />
                 </Button>
               )}
@@ -597,8 +622,8 @@ export function Settings() {
         <Modal title={`Sign out of ${thisClient}?`} onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">
             {clients.length > 1
-              ? "You'll need another browser or your recovery key to get back in."
-              : "This is your only linked browser. Without your recovery key, you'll lose your account."}
+              ? "You'll need another signed-in browser or app, or your recovery key, to get back in."
+              : `You're only signed in on ${thisClient}. Without your recovery key, you'll lose your account.`}
           </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setForget(false)}>Cancel</Button>

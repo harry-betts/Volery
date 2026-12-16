@@ -37,7 +37,7 @@ import { core } from "../core";
 import type { Payload } from "../generated/Payload";
 import { type Item, type SessionState, discardFailed, getState, retrySend, toast, useStore } from "../lib/store";
 import { Markdown } from "./Markdown";
-import { isPhone } from "../lib/ios";
+import { isIOS, isPhone } from "../lib/ios";
 import { withdrawnReason } from "./uiLogic";
 import { Button } from "./ui";
 
@@ -987,7 +987,7 @@ export function Composer({
     }
     const next = [...images];
     for (let f of list) {
-      if (isPhone()) f = await shrinkPhoto(f);
+      if (isIOS) f = await shrinkPhoto(f);
       if (next.length >= MAX_IMAGES) {
         toast(`Up to ${MAX_IMAGES} images per message.`, "error");
         break;
@@ -1206,9 +1206,9 @@ export function Composer({
             </details>
           )}
         </div>
-        {working && hasText && <span className="hidden shrink-0 text-[12px] text-muted md:inline">Enter: send when it's done · Alt+Enter: stop it and send</span>}
+        {working && hasText && !isIOS && <span className="hidden shrink-0 text-[12px] text-muted md:inline">Enter: send when it's done · Alt+Enter: stop it and send</span>}
         {/* Alt+Enter, for a keyboard that doesn't have it. */}
-        {working && hasText && onStop && isPhone() && (
+        {working && hasText && onStop && isIOS && (
           <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => void send(true)}>
             Stop and send
           </Button>

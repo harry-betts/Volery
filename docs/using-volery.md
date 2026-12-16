@@ -145,10 +145,10 @@ If it says "This server doesn't offer notifications", ask whoever runs your serv
 ## Link another browser
 
 1. On the new browser, open your Volery address and choose **Link this browser**. It shows a code.
-2. On a linked admin browser, open **Settings → Browsers** and choose **Link a browser**.
+2. On a linked admin browser, open **Settings → Browsers and apps** and choose **Link**.
 3. Paste the code under **Link code** and choose **Continue**.
 4. Check that the safety code matches the one on the new browser. If it doesn't, cancel: someone else may be trying to join.
-5. Name it, choose whether it's an **Admin**, and choose **Codes match, link browser**.
+5. Name it, choose whether it's an **Admin**, and choose **Codes match, link**.
 
 To stop using a browser, choose **Sign out and delete keys** at the bottom of **Settings**. If it's shared, lost or sold, also remove it from another browser.
 
@@ -157,7 +157,7 @@ To stop using a browser, choose **Sign out and delete keys** at the bottom of **
 - An **Admin** can add and remove devices and browsers, change roles and settings, and delete history.
 - A **Member** can chat, approve agent requests and work in workspaces.
 
-Admins change roles or remove browsers under **Settings → Browsers**. Removing a browser locks it out and replaces the account keys, so it can't read anything new.
+Admins change roles or remove browsers under **Settings → Browsers and apps**. Removing a browser locks it out and replaces the account keys, so it can't read anything new.
 
 ## Keep your recovery key safe
 
@@ -193,7 +193,9 @@ Get it from the [latest release](https://github.com/harry-betts/Volery/releases/
 scripts/install-desktop.sh
 ```
 
-On first start, enter the address you open Volery at. Then choose **Link this app** and paste the code into **Settings → Browsers → Link a browser** in a browser that's already signed in.
+On first start, enter the address you open Volery at. Then choose **Link this app** and paste the code into **Settings → Browsers and apps → Link** in a browser that's already signed in.
+
+When a new version is out, update your server, then the app: **Settings** says when the app is older than the server.
 
 While the app is open it shows a system notification when an agent finishes or needs your approval and the window isn't in front. Turn that off in **Settings**.
 
@@ -211,4 +213,4 @@ That opens the project in Xcode: choose your team under Signing & Capabilities, 
 
 **Without a Mac**, run the **iOS** workflow in your fork's Actions tab (or push to a branch named `ios-app`). It produces an unsigned `Volery.ipa`, which a sideloading tool such as [SideStore](https://sidestore.io) or [Sideloadly](https://sideloadly.io) signs with your Apple account and installs.
 
-On first start, enter the address you open Volery at, then choose **Link this app** as with the desktop app. There are no notifications while the app is closed yet.
+On first start, enter the address you open Volery at, then choose **Link this app** as with the desktop app. To update it, build or sideload it again; **Settings** says when it's older than your server. There are no notifications while the app is closed yet.

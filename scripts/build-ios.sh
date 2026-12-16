@@ -44,11 +44,12 @@ case $mode in
   ipa)
     # No Apple account involved: archive with signing off, and pack the app
     # from the archive. The sideloading tool signs it for your phone.
-    xcconfig=$(mktemp)
-    printf 'CODE_SIGNING_ALLOWED = NO\nCODE_SIGNING_REQUIRED = NO\nCODE_SIGN_IDENTITY =\nCODE_SIGN_ENTITLEMENTS =\n' > "$xcconfig"
+    # It goes in the project: Tauri doesn't pass XCODE_XCCONFIG_FILE on to xcodebuild.
+    for pbx in gen/apple/*.xcodeproj/project.pbxproj; do
+      sed -i '' 's/buildSettings = {/buildSettings = { CODE_SIGNING_ALLOWED = NO; CODE_SIGNING_REQUIRED = NO;/' "$pbx"
+    done
     # Exporting the archive needs a signature, so that last step may fail.
-    XCODE_XCCONFIG_FILE=$xcconfig cargo tauri ios build --ci || true
-    rm -f "$xcconfig"
+    cargo tauri ios build --ci || true
     app=$(find gen/apple/build -type d -path '*.xcarchive/Products/Applications/*.app' | head -n 1)
     [ -n "$app" ] || { echo "error: the build produced no app; see the output above" >&2; exit 1; }
     mkdir -p build/Payload

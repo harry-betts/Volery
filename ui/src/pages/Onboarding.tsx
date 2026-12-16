@@ -117,7 +117,7 @@ export function Onboarding() {
     return (
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Save your recovery key</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">If you lose this key and every signed-in browser, you lose your account. It can't be reset.</p>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted">If you lose this key and every browser and app you're signed in on, you lose your account. It can't be reset.</p>
         <div className="mt-6 rounded-xl border border-border bg-surface p-5">
           <code className="block text-center text-[17px] leading-[1.9] tracking-[0.06em] text-fg">{created.kit}</code>
         </div>
@@ -247,7 +247,7 @@ export function Onboarding() {
           </>
         ) : (
           <>
-            <p className="mt-3 text-[15px] leading-relaxed text-fg-soft">In a signed-in browser, open Settings → Browsers → Link a browser and paste this code:</p>
+            <p className="mt-3 text-[15px] leading-relaxed text-fg-soft">Where you're already signed in, open Settings → Browsers and apps → Link, and paste this code:</p>
             {linkExpired ? (
               <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired.</p>
             ) : (
@@ -256,7 +256,7 @@ export function Onboarding() {
                   <CodeBox text={linkCode.code} />
                 </div>
                 <p className="mt-4 text-[14px] leading-relaxed text-muted">
-                  Only approve if the other browser shows this safety code: <code className="text-fg">{linkCode.safetyCode}</code>
+                  Only approve if it shows this safety code: <code className="text-fg">{linkCode.safetyCode}</code>
                 </p>
                 <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
                   <Spinner /> Waiting for approval…

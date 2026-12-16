@@ -389,8 +389,8 @@ export function TerminalView({
   }, [sid]);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col bg-surface p-2 text-left">
-      <div ref={host} className="min-h-0 flex-1" />
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-surface p-2 text-left">
+      <div ref={host} className="min-h-0 min-w-0 flex-1 overflow-hidden" />
       {live && !ended && <KeyBar term={live} ctrl={ctrl} setCtrl={setCtrl} />}
       {failed && !sid && (
         <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-border bg-surface px-4 py-2 text-[13.5px] text-danger">
