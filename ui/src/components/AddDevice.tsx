@@ -2,6 +2,7 @@ import { CheckCircle2, RefreshCw, ShieldCheck } from "lucide-react";
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { core } from "../core";
+import { serverOrigin } from "../lib/desktop";
 import { INSTALL_PS1_URL, INSTALL_SCRIPT_URL } from "../lib/project";
 import { setState, toast, useStore } from "../lib/store";
 import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "./ui";
@@ -86,7 +87,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [joining]);
 
-  const origin = location.origin;
+  const origin = serverOrigin();
   const commands = useMemo(
     () =>
       code

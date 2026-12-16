@@ -71,7 +71,7 @@ export const core = new Proxy({} as RpcMethods, {
 
 /** What the page itself keeps for this browser (the worker clears its own storage). */
 async function forgetLocally() {
-  for (const k of Object.keys(localStorage)) if (k.startsWith("volery-") && k !== "volery-theme") localStorage.removeItem(k);
+  for (const k of Object.keys(localStorage)) if (k.startsWith("volery-") && k !== "volery-theme" && k !== "volery-server-url") localStorage.removeItem(k);
   try {
     const reg = await navigator.serviceWorker?.getRegistration("/sw.js");
     await (await reg?.pushManager.getSubscription())?.unsubscribe();

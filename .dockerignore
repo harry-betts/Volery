@@ -13,3 +13,4 @@ ui/tsconfig.tsbuildinfo
 *.db
 *.db-wal
 *.db-shm
+desktop/target

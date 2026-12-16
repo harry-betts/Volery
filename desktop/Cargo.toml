@@ -1,0 +1,32 @@
+# The Volery desktop app: the web app (ui/) in a native window. It is its own
+# workspace, so building and testing the server and voleryd never needs WebKit.
+[workspace]
+
+[package]
+name = "volery-desktop"
+version = "0.1.7"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/harry-betts/Volery"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-window-state = "2"
+notify-rust = "4"
+serde_json = "1"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"

@@ -6,12 +6,15 @@ import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
 import { Layout } from "./components/Layout";
 import { Button } from "./components/ui";
 import { core } from "./core";
+import { isDesktop, savedServer, serverOrigin } from "./lib/desktop";
+import "./lib/desktopNotifications";
 import "./lib/notifications";
 import { getState, setState, useStore } from "./lib/store";
 import { DevicePage } from "./pages/DevicePage";
 import { Devices } from "./pages/Fleet";
 import { Inbox } from "./pages/Inbox";
 import { Workspaces } from "./pages/Workspaces";
+import { ConnectServer } from "./pages/ConnectServer";
 import { Onboarding } from "./pages/Onboarding";
 import { Settings } from "./pages/Settings";
 import { NewTask, TaskList, TaskView } from "./pages/Tasks";
@@ -61,18 +64,22 @@ function App() {
   const removed = useStore((s) => s.removed);
 
   useEffect(() => {
-    core.start(location.origin).then(
+    if (!savedServer()) return;
+    core.start(serverOrigin()).then(
       (r) => (r.phase === "member" ? setState({ phase: "member", me: r }) : setState({ phase: "setup", setup: r })),
       (e) => setState({ phase: "setup", setup: { error: String(e) } }),
     );
   }, []);
 
+  if (!savedServer()) return <ConnectServer />;
   if (removed) {
     return (
       <div className="grid min-h-dvh place-items-center px-6 text-center">
         <div className="max-w-md">
-          <h1 className="text-[22px] font-semibold">This browser was removed</h1>
-          <p className="mt-2 text-[15px] leading-relaxed text-muted">Another browser on your account removed this one. Link it again or use your recovery key.</p>
+          <h1 className="text-[22px] font-semibold">{isDesktop ? "This app was removed" : "This browser was removed"}</h1>
+          <p className="mt-2 text-[15px] leading-relaxed text-muted">
+            {isDesktop ? "A browser on your account removed this app." : "Another browser on your account removed this one."} Link it again or use your recovery key.
+          </p>
           <Button className="mt-6" variant="primary" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
             Start over
           </Button>

@@ -2,10 +2,12 @@ import { Bird, Download, KeyRound, Link2, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
 import { core, onCoreEvent } from "../core";
-import { setState, useStore } from "../lib/store";
+import { forgetServer, isDesktop, saveRecoveryKit, serverOrigin, thisClient } from "../lib/desktop";
+import { setState, toast, useStore } from "../lib/store";
 
 function defaultBrowserName() {
   const ua = navigator.userAgent;
+  if (isDesktop) return /Mac OS X|Macintosh/.test(ua) ? "Desktop app on Mac" : /Windows/.test(ua) ? "Desktop app on Windows" : "Desktop app on Linux";
   const browser = /Firefox\//.test(ua) ? "Firefox" : /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone" : /Linux/.test(ua) ? "Linux" : "";
   return os ? `${browser} on ${os}` : browser;
@@ -91,21 +93,19 @@ export function Onboarding() {
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Can't reach the server</h1>
         <p className="mt-2 text-[15px] leading-relaxed text-muted">{setup.error} Check that the Volery server is running, then try again.</p>
-        <Button className="mt-6" onClick={() => location.reload()}>
-          Try again
-        </Button>
+        <div className="mt-6 flex gap-2">
+          <Button onClick={() => location.reload()}>Try again</Button>
+          {isDesktop && <Button onClick={forgetServer}>Change server</Button>}
+        </div>
       </Shell>
     );
   }
 
   if (step === "kit" && created) {
     const download = () => {
-      const blob = new Blob(
-        [
-          `Volery recovery kit\n\nAccount: ${created.me.accountId}\nServer: ${location.origin}\n\nRecovery key:\n${created.kit}\n\nAnyone with this key can read your Volery history. Keep it offline.\n`,
-        ],
-        { type: "text/plain" },
-      );
+      const text = `Volery recovery kit\n\nAccount: ${created.me.accountId}\nServer: ${serverOrigin()}\n\nRecovery key:\n${created.kit}\n\nAnyone with this key can read your Volery history. Keep it offline.\n`;
+      if (isDesktop) return void saveRecoveryKit(text).catch((e) => toast(`Couldn't save the file: ${String(e)}`, "error"));
+      const blob = new Blob([text], { type: "text/plain" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = "volery-recovery-kit.txt";
@@ -159,7 +159,7 @@ export function Onboarding() {
             });
           }}
         >
-          <Field label="Name this browser">
+          <Field label={`Name ${thisClient}`}>
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
           </Field>
           {setup.signup === "token" && (
@@ -211,7 +211,7 @@ export function Onboarding() {
               spellCheck={false}
             />
           </Field>
-          <Field label="Name this browser">
+          <Field label={`Name ${thisClient}`}>
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           {error && <p className="text-[14px] text-danger">{error}</p>}
@@ -231,7 +231,7 @@ export function Onboarding() {
   if (step === "link") {
     return (
       <Shell>
-        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Link this browser</h1>
+        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Link {thisClient}</h1>
         {!linkCode ? (
           <>
             {error && <p className="mt-4 text-[14px] text-danger">{error}</p>}
@@ -293,10 +293,19 @@ export function Onboarding() {
       <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Welcome to Volery</h1>
       <div className="mt-8 flex flex-col gap-3">
         {canCreate && <Option primary icon={Sparkles} title="Create an account" onClick={() => setStep("create")} />}
-        <Option icon={Link2} title="Link this browser" onClick={() => setStep("link")} />
+        <Option icon={Link2} title={`Link ${thisClient}`} onClick={() => setStep("link")} />
         <Option icon={KeyRound} title="Use a recovery key" onClick={() => setStep("recover")} />
       </div>
-      {setup.serverName && <p className="mt-8 text-[13px] text-muted">{setup.serverName} server</p>}
+      {isDesktop ? (
+        <p className="mt-8 text-[13px] text-muted">
+          {serverOrigin()} ·{" "}
+          <button className="text-accent hover:underline" onClick={forgetServer}>
+            Change server
+          </button>
+        </p>
+      ) : (
+        setup.serverName && <p className="mt-8 text-[13px] text-muted">{setup.serverName} server</p>
+      )}
     </Shell>
   );
 }

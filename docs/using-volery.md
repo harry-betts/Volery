@@ -182,3 +182,17 @@ If **Settings → Recovery key** says "One step left: confirm your recovery key"
 | / | Show the agent's slash commands |
 | Ctrl+Enter (⌘+Enter) | Add a review comment in a workspace |
 | Esc | Close search, a dialog or the slash command list |
+
+## Desktop app
+
+Volery also runs as an app, with the same interface as the website. The interface is built into the app, so it opens instantly and only talks to your server for data.
+
+Get it from the [latest release](https://github.com/harry-betts/Volery/releases/latest) (`.AppImage`, `.deb` or `.rpm` for Linux, `.dmg` for macOS, `-setup.exe` for Windows; not code-signed yet, so macOS and Windows warn on first open), or on Linux build and install it from a checkout:
+
+```bash
+scripts/install-desktop.sh
+```
+
+On first start, enter the address you open Volery at. Then choose **Link this app** and paste the code into **Settings → Browsers → Link a browser** in a browser that's already signed in.
+
+While the app is open it shows a system notification when an agent finishes or needs your approval and the window isn't in front. Turn that off in **Settings**.

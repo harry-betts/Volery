@@ -229,7 +229,7 @@ function shallowEqual(a: unknown, b: unknown, depth = 3): boolean {
   return ka.length === kb.length && ka.every((k) => shallowEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth - 1));
 }
 
-function subscribe(cb: () => void) {
+export function subscribe(cb: () => void) {
   subs.add(cb);
   return () => subs.delete(cb);
 }

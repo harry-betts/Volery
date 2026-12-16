@@ -1,0 +1,47 @@
+#!/usr/bin/env sh
+# Builds the Volery desktop app from this checkout and installs it for the
+# current user (Linux): the binary in ~/.local/bin, plus a launcher entry.
+#   scripts/install-desktop.sh              build and install, or update
+#   scripts/install-desktop.sh --uninstall  remove it (your keys and settings stay)
+# Needs Rust, Node, wasm-bindgen and WebKitGTK 4.1 with its headers
+# (Arch: webkit2gtk-4.1; Debian/Ubuntu: libwebkit2gtk-4.1-dev; Fedora: webkit2gtk4.1-devel).
+set -eu
+cd "$(dirname "$0")/.."
+
+[ "$(uname -s)" = Linux ] || { echo "error: this installs on Linux; on macOS and Windows use the app from the GitHub release" >&2; exit 1; }
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+bin=$HOME/.local/bin/volery-desktop
+# Named after the app's window class, so docks match the window to its icon.
+entry=$data/applications/volery-desktop.desktop
+icon=$data/icons/hicolor/512x512/apps/volery-desktop.png
+
+if [ "${1:-}" = --uninstall ]; then
+  rm -f "$bin" "$entry" "$icon"
+  echo "Removed the Volery desktop app."
+  exit 0
+fi
+
+[ -d ui/node_modules ] || npm --prefix ui ci
+npm --prefix ui run -s wasm
+npm --prefix ui run -s build
+target=${CARGO_TARGET_DIR:-$PWD/desktop/target}
+CARGO_TARGET_DIR=$target cargo build --release --locked --manifest-path desktop/Cargo.toml
+
+mkdir -p "$(dirname "$bin")" "$(dirname "$entry")" "$(dirname "$icon")"
+# Replaced by rename, so updating works while the app is open.
+install -m 755 "$target/release/volery-desktop" "$bin.new"
+mv -f "$bin.new" "$bin"
+install -m 644 ui/public/icon-512.png "$icon"
+cat > "$entry" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Volery
+Comment=Your AI agents, on your own devices
+Exec="$bin"
+Icon=volery-desktop
+Terminal=false
+Categories=Development;
+StartupWMClass=volery-desktop
+DESKTOP
+command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$data/applications" || true
+echo "Installed. Open Volery from your apps, or run: $bin"

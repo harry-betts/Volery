@@ -6,7 +6,7 @@ import { core, onCoreEvent } from "../core";
 const supported = typeof navigator !== "undefined" && "serviceWorker" in navigator && typeof window !== "undefined" && "PushManager" in window;
 
 /** Goes to `url` inside the app, without reloading it (the router follows popstate). */
-function openInApp(url: string) {
+export function openInApp(url: string) {
   if (location.pathname + location.search + location.hash === url) return;
   const idx = ((history.state as { idx?: number } | null)?.idx ?? 0) + 1;
   history.pushState({ usr: null, key: Math.random().toString(36).slice(2, 10), idx }, "", url);

@@ -2,6 +2,8 @@ import { Bell, CheckCircle2, History, KeyRound, Link2, LogOut, Monitor, Trash2 }
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
+import { isDesktop, thisClient } from "../lib/desktop";
+import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
 import { core } from "../core";
 import { disablePush, enablePush } from "../lib/notifications";
 import { ISSUES_URL, REPO_URL } from "../lib/project";
@@ -13,6 +15,30 @@ const RETENTION = [
   { days: 90, label: "90 days" },
   { days: 365, label: "1 year" },
 ];
+
+function DesktopNotificationsCard() {
+  const [on, setOn] = useState(desktopNotificationsOn);
+  const run = (next: boolean) => {
+    setDesktopNotifications(next);
+    setOn(next);
+  };
+  return (
+    <Card title="Notifications" icon={Bell}>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">Get notified when an agent finishes or needs your approval, while Volery is open in the background.</p>
+      {on ? (
+        <div className="flex items-center gap-3">
+          <CheckCircle2 className="size-[18px] text-ok" />
+          <span className="flex-1 text-[14.5px]">On for this app.</span>
+          <Button onClick={() => run(false)}>Turn off</Button>
+        </div>
+      ) : (
+        <Button variant="primary" onClick={() => run(true)}>
+          Turn on notifications
+        </Button>
+      )}
+    </Card>
+  );
+}
 
 function NotificationsCard() {
   const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -477,7 +503,7 @@ export function Settings() {
             <div key={c.id} className="flex items-center gap-3 py-2.5">
               <div className="min-w-0 flex-1">
                 <div className="text-[14.5px]">
-                  {c.name} {c.isMe && <span className="text-[12.5px] text-accent">· this browser</span>}
+                  {c.name} {c.isMe && <span className="text-[12.5px] text-accent">· {thisClient}</span>}
                 </div>
                 <div className="text-[12.5px] text-muted">
                   Safety code <code>{c.safetyCode}</code>
@@ -507,12 +533,12 @@ export function Settings() {
 
       <RecoveryCard admin={admin} browsers={clients.length} upgradeNeeded={upgradeNeeded} busy={rosterBusy} setBusy={setRosterBusy} onLink={() => setLinking(true)} />
 
-      <NotificationsCard />
+      {isDesktop ? <DesktopNotificationsCard /> : <NotificationsCard />}
 
       <HistoryCard admin={admin} />
 
-      <Card title="Sign out of this browser" icon={LogOut}>
-        <p className="text-[14px] leading-relaxed text-muted">If this computer is shared or being given away, also remove this browser from another one.</p>
+      <Card title={`Sign out of ${thisClient}`} icon={LogOut}>
+        <p className="text-[14px] leading-relaxed text-muted">If this computer is shared or being given away, also remove {thisClient} from another one.</p>
         <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
           Sign out and delete keys
         </Button>
@@ -564,7 +590,7 @@ export function Settings() {
         </Modal>
       )}
       {forget && (
-        <Modal title="Sign out of this browser?" onClose={() => setForget(false)}>
+        <Modal title={`Sign out of ${thisClient}?`} onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">
             {clients.length > 1
               ? "You'll need another browser or your recovery key to get back in."

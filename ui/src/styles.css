@@ -378,3 +378,13 @@
     line-height: 1.65;
   }
 }
+
+/* WebKitGTK draws <select> as a GTK widget, grey box and all; draw it like the other browsers do. */
+html[data-webkitgtk] select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 18px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238a909e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 5px center;
+}

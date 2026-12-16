@@ -10,6 +10,7 @@ import { core } from "../core";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { PermissionDefault } from "../generated/PermissionDefault";
 import { type CatalogAgent, missingAgents } from "../lib/agentCatalog";
+import { serverOrigin } from "../lib/desktop";
 import { INSTALL_PS1_URL, INSTALL_SCRIPT_URL } from "../lib/project";
 import { setNote, toast, useStore } from "../lib/store";
 
@@ -111,7 +112,7 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
         </p>
         <CodeBox
           label={windows ? "Run in PowerShell on the device" : "Run in a terminal on the device"}
-          text={windows ? `& ([scriptblock]::Create((irm ${INSTALL_PS1_URL}))) -Upgrade` : `curl -fsSL ${INSTALL_SCRIPT_URL} | VOLERY_SERVER=${location.origin} sh -s -- --upgrade`}
+          text={windows ? `& ([scriptblock]::Create((irm ${INSTALL_PS1_URL}))) -Upgrade` : `curl -fsSL ${INSTALL_SCRIPT_URL} | VOLERY_SERVER=${serverOrigin()} sh -s -- --upgrade`}
         />
       </div>
     );

@@ -80,6 +80,7 @@ npm --prefix ui run typecheck
 | `crates/server` | `volery-server`: routing and SQLite storage |
 | `crates/daemon` | `voleryd`: agents over ACP, policy, approvals, the orchestrator, the mock agent |
 | `ui/` | The React web app |
+| `desktop/` | The desktop app: the same UI in a native window (Tauri) |
 | `deploy/` | Installers, Dockerfiles, Caddyfile, `docker-compose.yml` |
 | `docs/` | User guides, and design decisions in `docs/decisions/` |
 
