@@ -106,10 +106,6 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          <ol className="list-decimal space-y-1 pl-5 text-[14px] leading-relaxed text-fg-soft">
-            <li>Open the sign-in page {deviceName} gives you below, and sign in there.</li>
-            <li>If it shows you a code, paste it here. Some providers only ask you to confirm a code on their page instead.</li>
-          </ol>
           {links.main ? (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <a
@@ -134,7 +130,7 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
               )}
             </div>
           ) : (
-            !ended && <p className="text-[13.5px] text-muted">The link shows up here once {deviceName} prints it. If the terminal asks you something first, answer it there.</p>
+            !ended && <p className="text-[13.5px] text-muted">Waiting for the sign-in link… If the terminal below asks you something, answer it there.</p>
           )}
           <form
             className="flex flex-col gap-2 sm:flex-row"
@@ -170,10 +166,6 @@ export function SignIn({ device, agent, onClose }: { device: string; agent: stri
               }}
             />
           </div>
-          <p className="text-[12.5px] leading-relaxed text-muted">
-            This runs {info?.name}'s own sign-in on {deviceName}; the credentials stay there, with the agent. You can also type in the terminal directly (Esc or Tab moves out of
-            it).
-          </p>
           {ended && (
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface-2 px-3.5 py-2.5 text-[13.5px]" role="status">
               {endError ? (

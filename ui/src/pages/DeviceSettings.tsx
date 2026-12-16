@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronDown, ExternalLink, FolderOpen, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ExternalLink, FolderOpen, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { FolderPicker } from "../components/DeviceTools";
@@ -32,11 +32,10 @@ function errText(e: unknown) {
   return e instanceof Error ? e.message : String(e);
 }
 
-function Section({ title, children, hint }: { title: string; hint?: string; children: React.ReactNode }) {
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
       <h2 className="text-[16px] font-semibold">{title}</h2>
-      {hint && <p className="mt-1 text-[14px] leading-relaxed text-muted">{hint}</p>}
       <div className="mt-4">{children}</div>
     </section>
   );
@@ -58,10 +57,10 @@ type UpdateStatus = {
   chatsOutdated: boolean;
 };
 
-const UPDATE_MODES: [UpdateMode, string, string][] = [
-  ["patch", "Automatically (default)", "Takes new fixes that work with your server as they're released. Bigger releases wait until you've updated your server."],
-  ["server", "When I update my server", "Installs the same version as your server, and nothing newer."],
-  ["never", "Never", "Stays on this version until you press Update now."],
+const UPDATE_MODES: [UpdateMode, string][] = [
+  ["patch", "Automatically (default)"],
+  ["server", "When I update my server"],
+  ["never", "Never"],
 ];
 
 /** Which voleryd the device runs, and whether it keeps itself up to date. */
@@ -102,14 +101,13 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
     }
   };
 
-  if (!online) return <p className="text-[14px] text-muted">{version ? `Version ${version}. ` : ""}Update settings appear when the device is online.</p>;
+  if (!online) return <p className="text-[14px] text-muted">{version ? `Version ${version}. ` : ""}The device is offline.</p>;
   if (tooOld) {
     const windows = /windows/i.test(os);
     return (
       <div className="flex flex-col gap-3">
         <p className="text-[14px] leading-relaxed text-fg-soft">
-          This device's voleryd{version ? ` (${version})` : ""} is from before devices could update themselves. Update your server, then run this on the device once. After that it
-          keeps itself up to date.
+          This device's voleryd{version ? ` (${version})` : ""} is too old to update itself. Update your server, then run this on the device once.
         </p>
         <CodeBox
           label={windows ? "Run in PowerShell on the device" : "Run in a terminal on the device"}
@@ -128,9 +126,7 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
   // A 0.1.2 voleryd only has "on" (follow the server) and "off".
   const old = !st.mode;
   const mode: UpdateMode = st.mode ?? (st.auto === false ? "never" : "server");
-  const modes = UPDATE_MODES.filter(([m]) => !old || m !== "patch").map(
-    ([m, label, hint]) => [m, old && m === "server" ? "When I update my server (default)" : label, hint] as const,
-  );
+  const modes = UPDATE_MODES.filter(([m]) => !old || m !== "patch").map(([m, label]) => [m, old && m === "server" ? "When I update my server (default)" : label] as const);
   const server = old ? st.latest : st.server;
 
   return (
@@ -161,10 +157,10 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
       {st.error && <p className="text-[13.5px] leading-relaxed text-danger">{st.error}</p>}
       {st.rolledBack && (
         <p className="rounded-lg bg-surface-2 px-3.5 py-3 text-[13.5px] leading-relaxed text-fg-soft">
-          Version {st.rolledBack} didn't work on this device, so it went back to {st.version}. It won't try {st.rolledBack} again by itself.
+          Version {st.rolledBack} didn't work on this device, so it went back to {st.version}.
         </p>
       )}
-      <Field label="Install updates" hint={modes.find(([m]) => m === mode)?.[2]}>
+      <Field label="Install updates">
         <select
           className={`${inputClass} sm:max-w-xs`}
           value={mode}
@@ -180,12 +176,9 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
       </Field>
       {st.chatsOutdated && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 px-3.5 py-3">
-          <p className="min-w-[14rem] flex-1 text-[13.5px] leading-relaxed text-fg-soft">
-            Chats on this device are still running on the previous version. They move to the new one{" "}
-            {mode !== "never" ? "by themselves once no chats are open" : "when you restart them"}.
-          </p>
+          <p className="min-w-[14rem] flex-1 text-[13.5px] leading-relaxed text-fg-soft">Open chats are still on the previous version.</p>
           {admin && (
-            <Button disabled={busy} onClick={() => void call("update.restart_chats")} title="Open chats reconnect on the new version. Open terminals are closed.">
+            <Button disabled={busy} onClick={() => void call("update.restart_chats")} title="This closes open terminals.">
               Restart them now
             </Button>
           )}
@@ -272,7 +265,7 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
     }
   };
 
-  if (!online) return <p className="text-[14px] text-muted">Connect the device to set up its built-in orchestrator.</p>;
+  if (!online) return <p className="text-[14px] text-muted">The device is offline.</p>;
   if (!cfg && !error) return <Spinner />;
   const providerLabel = PROVIDERS.find((x) => x.id === kind)!.label;
 
@@ -280,8 +273,7 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
   if (!admin) {
     return (
       <p className="text-[14px] leading-relaxed text-muted">
-        {cfg?.configured ? `Built-in orchestrator: ${cfg.model} via ${providerLabel}.` : "The built-in orchestrator isn't set up; tasks use an agent installed on this device."}{" "}
-        {MEMBER_NOTE}
+        {cfg?.configured ? `Built-in orchestrator: ${cfg.model} via ${providerLabel}.` : "The built-in orchestrator isn't set up."} {MEMBER_NOTE}
       </p>
     );
   }
@@ -290,9 +282,6 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
     return (
       <div className="flex flex-col items-start gap-2">
         {error && <p className="text-[13.5px] text-danger">{error}</p>}
-        <p className="text-[14px] leading-relaxed text-muted">
-          Tasks are coordinated by an agent installed here, such as Claude Code. Or use Volery's own orchestrator with a model and key of your choice.
-        </p>
         <Button size="sm" onClick={() => setOpen(true)}>
           <ChevronDown className="size-4" /> Use the built-in orchestrator (needs an API key)
         </Button>
@@ -337,7 +326,7 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
           </Field>
         )}
         {kind === "anthropic" && (
-          <Field label="Effort" hint="Higher thinks harder and costs more.">
+          <Field label="Effort">
             <select className={inputClass} value={effort} onChange={(e) => setEffort(e.target.value)}>
               {EFFORTS.map(([v, label]) => (
                 <option key={v} value={v}>
@@ -348,7 +337,7 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
           </Field>
         )}
         {kind !== "ollama" && (
-          <Field label="API key" hint={cfg?.hasKey ? "A key is saved. Leave empty to keep it." : "Sent encrypted to the device and stored only there."}>
+          <Field label="API key" hint={cfg?.hasKey ? "Leave empty to keep the saved key." : undefined}>
             <input
               className={inputClass}
               type="password"
@@ -375,10 +364,6 @@ function OrchestratorModel({ id, online, admin }: { id: string; online: boolean;
           </Button>
         )}
       </div>
-      <p className="text-[13px] leading-relaxed text-muted">
-        {kind === "ollama" ? "Runs on this device; nothing leaves it." : "Calls go from this device to the provider with your key; you pay the provider directly."} The orchestrator
-        can only use the devices you pick for a task, and can't approve agents' requests itself.
-      </p>
     </div>
   );
 }
@@ -416,9 +401,7 @@ function AgentCatalog({ id, name, online, installed }: { id: string; name: strin
       // The device looks for agents before it answers, so the reply is up to date.
       const r = (await core.rpc(id, "agents.refresh")) as { agents?: { id: string; name: string }[] } | null;
       const found = newAgents(installed, r?.agents ?? []);
-      toast(
-        found.length ? `Found ${listNames(found)}.` : `No new agents found on ${name}. If you just installed one there, restart voleryd so it looks in the new install folder.`,
-      );
+      toast(found.length ? `Found ${listNames(found)}.` : `No new agents found on ${name}. If you just installed one, restart voleryd on the device.`);
     } catch (e) {
       toast(errText(e), "error");
     } finally {
@@ -449,9 +432,6 @@ function AgentCatalog({ id, name, online, installed }: { id: string; name: strin
       </div>
       {open && (
         <div className="mt-2">
-          <p className="text-[13.5px] leading-relaxed text-muted">
-            Install one on the device with its command, then press Check again. Volery picks it up and you can sign it in here.
-          </p>
           <div className="divide-y divide-border">
             {shown.map((a) => (
               <CatalogRow key={a.id} a={a} />
@@ -476,9 +456,9 @@ function AgentsList({ id, online, admin }: { id: string; online: boolean; admin:
   return (
     <div>
       {!reported ? (
-        <p className="text-[14px] text-muted">No list of agents yet. It appears once the device has been online.</p>
+        <p className="text-[14px] text-muted">No agents reported yet.</p>
       ) : agents.length === 0 ? (
-        <p className="text-[14px] text-muted">No agents found on this device. Install one below.</p>
+        <p className="text-[14px] text-muted">No agents found.</p>
       ) : (
         <div className="divide-y divide-border">
           {agents.map((a) => (
@@ -487,7 +467,7 @@ function AgentsList({ id, online, admin }: { id: string; online: boolean; admin:
                 <div className="text-[14.5px]">{a.name}</div>
                 <div className="text-[12.5px] text-muted">
                   {[
-                    a.signed_in === false ? "Not signed in" : a.signed_in == null && a.can_sign_in ? "Volery can't check its sign-in" : null,
+                    a.signed_in === false ? "Not signed in" : a.signed_in == null && a.can_sign_in ? "Sign-in unknown" : null,
                     a.version,
                     a.models.length > 0 ? `${a.models.length} model${a.models.length === 1 ? "" : "s"}` : null,
                   ]
@@ -671,7 +651,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
     }
   }, [current, status]);
 
-  if (!p) return <p className="text-[14px] text-muted">No permissions to show yet. They appear once the device has been online.</p>;
+  if (!p) return <p className="text-[14px] text-muted">No permissions reported yet.</p>;
   if (!admin) {
     return (
       <div className="flex flex-col gap-3">
@@ -710,9 +690,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
         {dangerousOnly ? (
           <Field
             label="When a task starts one…"
-            hint={
-              taskAsk(p) === "ask" ? "Everyday commands just run. Deleting things, sudo, stopping services, pushing code and touching keys or system files still ask." : undefined
-            }
+            hint={taskAsk(p) === "ask" ? "Asks before deleting, sudo, stopping services, pushing code, or touching keys or system files." : undefined}
           >
             <select
               className={inputClass}
@@ -751,7 +729,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
       </div>
       <FolderList device={id} online={online} value={p.allowed_cwds} onChange={(v) => edit({ allowed_cwds: v })} />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Max chats at once" hint="1 to 32.">
+        <Field label="Max chats at once">
           <NumberInput min={1} max={32} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
         </Field>
         <Field label="Deny unanswered requests after (minutes)">
@@ -778,13 +756,9 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
               </label>
             ))}
           </div>
-          <span className="text-[12.5px] text-muted">If none are ticked, all installed agents are allowed.</span>
+          <span className="text-[12.5px] text-muted">If none are ticked, all are allowed.</span>
         </div>
       )}
-      <p className="flex items-start gap-2 text-[13px] leading-relaxed text-muted">
-        <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" />
-        The device only accepts these settings signed by your account, so the server can't change them. A policy.local.json file on the device can make them stricter.
-      </p>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="primary" disabled={busy || !dirty} onClick={() => void save()}>
           {busy ? <Spinner /> : "Save policy"}
@@ -802,7 +776,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
               </>
             ) : status === "stricter" ? (
               <>
-                <CheckCircle2 className="size-4 text-ok" /> Applied on {name}; settings in a file there keep some of it stricter
+                <CheckCircle2 className="size-4 text-ok" /> Applied on {name}. policy.local.json there keeps some settings stricter.
               </>
             ) : (
               <>
@@ -948,10 +922,7 @@ function DeviceSettingsFor({ id }: { id: string }) {
               <code>{d.safetyCode}</code>
             </dd>
           </dl>
-          <Field
-            label="Notes for the orchestrator"
-            hint="What this device is for and where things are. The orchestrator sees this in tasks. Stored encrypted and shared with your other browsers."
-          >
+          <Field label="Notes for the orchestrator">
             <textarea
               className={`${inputClass} h-20 resize-y py-2`}
               value={note}
@@ -966,23 +937,22 @@ function DeviceSettingsFor({ id }: { id: string }) {
         <Updates id={id} os={info?.os ?? ""} version={info?.version} online={online} admin={admin} />
       </Section>
 
-      <Section title="Agents" hint="AI agents installed on this device. Sign them in to their providers from here; the credentials stay on the device.">
+      <Section title="Agents">
         <AgentsList id={id} online={online} admin={admin} />
       </Section>
 
-      <Section title="Permissions" hint="What the agents on this device may do without asking.">
+      <Section title="Permissions">
         <PolicyEditor id={id} name={d.name} online={online} admin={admin} />
         <AlwaysAllowed id={id} online={online} admin={admin} />
       </Section>
 
-      <Section title="Tasks across devices" hint="A device that hosts tasks runs the orchestrator, which splits one request over several devices. Best on one that's always on.">
+      <Section title="Tasks across devices">
         <TaskHosting id={id} host={d.orchestratorHost} online={online} admin={admin} busy={busy} setHost={(on) => void edit("orchestrator", on ? "on" : "off")} />
       </Section>
 
       {admin && (
         <Section title="Remove device">
-          <p className="text-[14px] leading-relaxed text-muted">It's disconnected at once and can't reconnect, and your other devices ignore it.</p>
-          <Button variant="danger" className="mt-3" onClick={() => setConfirm(true)}>
+          <Button variant="danger" onClick={() => setConfirm(true)}>
             <Trash2 className="size-4" /> Remove {d.name}
           </Button>
         </Section>
@@ -990,7 +960,7 @@ function DeviceSettingsFor({ id }: { id: string }) {
 
       {confirm && (
         <Modal title={`Remove ${d.name}?`} onClose={() => setConfirm(false)}>
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">You can add it again later with Add a device. Its chat history stays readable here.</p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">It will be disconnected at once. Its chat history is kept.</p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setConfirm(false)}>Cancel</Button>
             <Button variant="danger" disabled={busy} onClick={() => void edit("revoke")}>

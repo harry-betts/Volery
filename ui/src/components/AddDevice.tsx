@@ -71,7 +71,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       (e) => {
         // The code is used up: drop the failed attempt and offer a new code.
         setState((s) => ({ enrolPending: s.enrolPending.filter((p) => p.token !== pending.token) }));
-        setError(`A device tried to join, but its identity check failed (${errText(e)}). It was not added. Get a new code and run the command again.`);
+        setError(`A device failed its identity check (${errText(e)}) and wasn't added. Get a new code and run the command again.`);
       },
     );
   }, [pending, verified]);
@@ -120,7 +120,6 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
         <div className="flex flex-col items-center py-6 text-center">
           <CheckCircle2 className="size-12 text-ok" />
           <p className="mt-3 text-[15.5px] text-fg">{name} is now one of your devices.</p>
-          <p className="mt-1 text-[14px] text-muted">It will show as online in a moment.</p>
           <Button variant="primary" className="mt-6" onClick={onClose}>
             Done
           </Button>
@@ -132,12 +131,12 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
             <div className="text-[13.5px] text-muted">{verified.os}</div>
           </div>
           <div>
-            <p className="text-[14.5px] leading-relaxed text-fg-soft">The terminal on that machine shows a safety code. Check it matches:</p>
+            <p className="text-[14.5px] leading-relaxed text-fg-soft">Check that the machine's terminal shows this code:</p>
             <div className="mt-3 flex items-center gap-3 rounded-xl border border-ok/40 bg-ok-soft p-4">
               <ShieldCheck className="size-6 shrink-0 text-ok" />
               <code className="text-[19px] tracking-[0.08em] text-fg">{verified.safetyCode}</code>
             </div>
-            <p className="mt-2 text-[13px] text-muted">If it doesn't match, don't approve. Something else is trying to join.</p>
+            <p className="mt-2 text-[13px] text-muted">If it's different, don't approve.</p>
           </div>
           <Field label="Device name">
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
@@ -151,9 +150,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">
-            Run this on the machine you want to add. It installs voleryd, Volery's background service, and asks to join your account.
-          </p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">Run this on the machine you want to add.</p>
           {commands && !expired ? (
             <>
               <div role="group" aria-label="Operating system" className="flex self-start rounded-lg border border-border bg-surface-2 p-0.5">
@@ -190,10 +187,10 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
           )}
           {code && !error && !expired && (
             <div className="mt-2 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">
-              <Spinner className="text-accent" /> Waiting for the device to check in. The code works once and expires in 15 minutes.
+              <Spinner className="text-accent" /> Waiting for the device… The code expires in 15 minutes.
             </div>
           )}
-          {expired && !error && <p className="rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired. Get a new one and run the new command.</p>}
+          {expired && !error && <p className="rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired.</p>}
           <div className="flex justify-end gap-2">
             {(expired || error) && (
               <Button onClick={newCode}>
@@ -206,9 +203,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       )}
       {confirmStop && joining && (
         <Modal title="Stop adding this device?" onClose={() => setConfirmStop(false)}>
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">
-            {verified?.hostname ?? "The device"} is waiting for your approval. If you stop now it won't be added, and you'll need a new code to try again.
-          </p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">{verified?.hostname ?? "The device"} won't be added.</p>
           <div className="mt-6 flex justify-end gap-2">
             <Button variant="danger" onClick={onClose}>
               Stop adding

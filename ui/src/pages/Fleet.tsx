@@ -101,9 +101,7 @@ export function Devices() {
             )
           }
         >
-          Run one command on a server, laptop or Pi. Its AI agents (Claude Code, Codex, Gemini CLI, GitHub Copilot, Cursor and more) become reachable from here, end-to-end
-          encrypted.
-          {!admin && " Only admin browsers can add devices."}
+          {!admin && "Only admin browsers can add devices."}
         </Empty>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">

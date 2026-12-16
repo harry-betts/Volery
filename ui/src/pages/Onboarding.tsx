@@ -1,4 +1,4 @@
-import { Bird, Download, KeyRound, Link2, ShieldCheck, Sparkles } from "lucide-react";
+import { Bird, Download, KeyRound, Link2, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
 import { core, onCoreEvent } from "../core";
@@ -114,10 +114,7 @@ export function Onboarding() {
     return (
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Save your recovery key</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">
-          Your messages are end-to-end encrypted. If you lose every browser you use Volery in, this key is the only way back in. Nobody, including the server's owner, can reset it
-          for you.
-        </p>
+        <p className="mt-2 text-[15px] leading-relaxed text-muted">If you lose this key and every signed-in browser, you lose your account. It can't be reset.</p>
         <div className="mt-6 rounded-xl border border-border bg-surface p-5">
           <code className="block text-center text-[17px] leading-[1.9] tracking-[0.06em] text-fg">{created.kit}</code>
         </div>
@@ -138,7 +135,7 @@ export function Onboarding() {
         </div>
         <label className="mt-6 flex cursor-pointer items-start gap-3 text-[14.5px]">
           <input type="checkbox" className="mt-1 size-4 accent-[var(--accent)]" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
-          <span>I've stored this key somewhere safe, like a password manager or on paper.</span>
+          <span>I've stored this key somewhere safe.</span>
         </label>
         <Button variant="primary" className="mt-6 w-full" disabled={!saved} onClick={() => setState({ phase: "member", me: created.me })}>
           Continue
@@ -151,9 +148,6 @@ export function Onboarding() {
     return (
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Create your account</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">
-          This browser creates its own post-quantum keys. They never leave it unencrypted, and the server only ever sees encrypted data.
-        </p>
         <form
           className="mt-6 flex flex-col gap-4"
           onSubmit={(e) => {
@@ -165,11 +159,11 @@ export function Onboarding() {
             });
           }}
         >
-          <Field label="Name this browser" hint="So you can tell your browsers apart later.">
+          <Field label="Name this browser">
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
           </Field>
           {setup.signup === "token" && (
-            <Field label="Sign-up code" hint="This server only lets people with a code create accounts.">
+            <Field label="Sign-up code">
               <input className={inputClass} value={token} onChange={(e) => setToken(e.target.value)} />
             </Field>
           )}
@@ -197,7 +191,6 @@ export function Onboarding() {
     return (
       <Shell>
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Recover your account</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">Enter the recovery key you saved when you created your account.</p>
         <form
           className="mt-6 flex flex-col gap-4"
           onSubmit={(e) => {
@@ -241,7 +234,6 @@ export function Onboarding() {
         <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Link this browser</h1>
         {!linkCode ? (
           <>
-            <p className="mt-2 text-[15px] leading-relaxed text-muted">You'll get a code to enter in a browser that's already signed in.</p>
             {error && <p className="mt-4 text-[14px] text-danger">{error}</p>}
             <div className="mt-6 flex gap-2">
               <Button onClick={cancelLink}>Back</Button>
@@ -252,20 +244,16 @@ export function Onboarding() {
           </>
         ) : (
           <>
-            <ol className="mt-3 flex list-decimal flex-col gap-2 pl-5 text-[15px] leading-relaxed text-fg-soft">
-              <li>In a browser that's already signed in, open Settings → Browsers → Link a browser.</li>
-              <li>Paste this code there:</li>
-            </ol>
+            <p className="mt-3 text-[15px] leading-relaxed text-fg-soft">In a signed-in browser, open Settings → Browsers → Link a browser and paste this code:</p>
             {linkExpired ? (
-              <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired or is no longer valid. Get a new one.</p>
+              <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired.</p>
             ) : (
               <>
                 <div className="mt-4">
                   <CodeBox text={linkCode.code} />
                 </div>
                 <p className="mt-4 text-[14px] leading-relaxed text-muted">
-                  Name it <span className="text-fg">“{name.trim() || defaultBrowserName()}”</span> there, so you can tell your browsers apart. Before approving, that browser shows
-                  a safety code: it should be <code className="text-fg">{linkCode.safetyCode}</code>.
+                  Only approve if the other browser shows this safety code: <code className="text-fg">{linkCode.safetyCode}</code>
                 </p>
                 <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
                   <Spinner /> Waiting for approval…
@@ -286,18 +274,15 @@ export function Onboarding() {
     );
   }
 
-  const Option = ({ icon: Icon, title, text, onClick, primary }: { icon: typeof Sparkles; title: string; text: string; onClick: () => void; primary?: boolean }) => (
+  const Option = ({ icon: Icon, title, onClick, primary }: { icon: typeof Sparkles; title: string; onClick: () => void; primary?: boolean }) => (
     <button
       onClick={onClick}
-      className={`flex w-full items-start gap-4 rounded-xl border p-4 text-left transition-colors ${primary ? "border-accent/50 bg-accent-soft hover:border-accent" : "border-border bg-surface hover:border-border-strong"}`}
+      className={`flex w-full items-center gap-4 rounded-xl border p-4 text-left transition-colors ${primary ? "border-accent/50 bg-accent-soft hover:border-accent" : "border-border bg-surface hover:border-border-strong"}`}
     >
       <div className={`grid size-10 shrink-0 place-items-center rounded-lg ${primary ? "bg-accent text-accent-fg" : "bg-surface-2 text-fg-soft"}`}>
         <Icon className="size-5" />
       </div>
-      <div>
-        <div className="text-[15.5px] font-semibold text-fg">{title}</div>
-        <div className="mt-0.5 text-[14px] leading-relaxed text-muted">{text}</div>
-      </div>
+      <div className="text-[15.5px] font-semibold text-fg">{title}</div>
     </button>
   );
 
@@ -305,18 +290,13 @@ export function Onboarding() {
   return (
     <Shell>
       {setup.notice && <p className="mb-6 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[14px] leading-relaxed text-fg-soft">{setup.notice}</p>}
-      <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Your machines, one conversation away.</h1>
-      <p className="mt-3 text-[15.5px] leading-relaxed text-muted">
-        Chat with the AI agent on any of your devices, or give one task to several of them at once. Everything is end-to-end encrypted with post-quantum cryptography.
-      </p>
+      <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Welcome to Volery</h1>
       <div className="mt-8 flex flex-col gap-3">
-        {canCreate && <Option primary icon={Sparkles} title="Create an account" text="Start fresh. Takes a few seconds." onClick={() => setStep("create")} />}
-        <Option icon={Link2} title="Link this browser" text="Already using Volery elsewhere? Approve this browser from there." onClick={() => setStep("link")} />
-        <Option icon={KeyRound} title="Use a recovery key" text="Lost access to your other browsers? Restore with your key." onClick={() => setStep("recover")} />
+        {canCreate && <Option primary icon={Sparkles} title="Create an account" onClick={() => setStep("create")} />}
+        <Option icon={Link2} title="Link this browser" onClick={() => setStep("link")} />
+        <Option icon={KeyRound} title="Use a recovery key" onClick={() => setStep("recover")} />
       </div>
-      <p className="mt-8 flex items-center gap-2 text-[13px] text-muted">
-        <ShieldCheck className="size-4 text-ok" /> {setup.serverName ?? "Volery"} server · it can't read your messages
-      </p>
+      {setup.serverName && <p className="mt-8 text-[13px] text-muted">{setup.serverName} server</p>}
     </Shell>
   );
 }

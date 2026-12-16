@@ -85,11 +85,7 @@ function sameKey(sub: PushSubscription, key: Uint8Array): boolean {
 export async function enablePush(serverKey: string): Promise<void> {
   const permission = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
   if (permission !== "granted") {
-    throw new Error(
-      permission === "denied"
-        ? "Notifications are blocked for this site. Allow them in your browser's site settings, then try again."
-        : "Notifications weren't allowed. Choose Allow when your browser asks.",
-    );
+    throw new Error(permission === "denied" ? "Notifications are blocked. Allow them in your browser's site settings." : "Notifications weren't allowed.");
   }
   const reg = await activeRegistration();
   const key = b64ToBytes(serverKey);
@@ -108,10 +104,10 @@ export async function enablePush(serverKey: string): Promise<void> {
   }
   if (!sub) {
     const why = last instanceof Error ? last.message : String(last);
-    throw new Error(`Your browser couldn't reach its notification service (${why}). Check your connection and try again.`);
+    throw new Error(`Couldn't reach your browser's notification service (${why}).`);
   }
   const j = sub.toJSON();
-  if (!j.keys?.p256dh || !j.keys.auth) throw new Error("Your browser didn't finish turning on notifications. Try again.");
+  if (!j.keys?.p256dh || !j.keys.auth) throw new Error("Couldn't turn on notifications. Try again.");
   await core.pushSubscribed({ endpoint: sub.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
 }
 

@@ -41,7 +41,7 @@ function NotificationsCard() {
       if (on) await enablePush(serverKey!);
       else await disablePush();
       setOn(on);
-      if (on) toast("Notifications on. Your devices encrypt them for this browser only.");
+      if (on) toast("Notifications on.");
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
     } finally {
@@ -51,10 +51,7 @@ function NotificationsCard() {
 
   return (
     <Card title="Notifications" icon={Bell}>
-      <p className="mb-3 text-[14px] leading-relaxed text-muted">
-        Get notified when an agent needs your approval or finishes, even with Volery closed. Your devices encrypt each notification for this browser; neither the server nor your
-        browser's push service can read it.
-      </p>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">Get notified when an agent finishes or needs your approval.</p>
       {!supported ? (
         <p className="text-[14px] text-muted">This browser doesn't support web notifications.</p>
       ) : serverKey === null ? (
@@ -90,7 +87,7 @@ function HistoryCard({ admin }: { admin: boolean }) {
   const options = days !== null && !RETENTION.some((o) => o.days === days) ? [...RETENTION, { days, label: `${days} days` }] : RETENTION;
   return (
     <Card title="History" icon={History}>
-      <p className="mb-3 text-[14px] leading-relaxed text-muted">Chats with no activity for this long are deleted from the server, for every browser.</p>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">Chats idle for longer than this are permanently deleted.</p>
       <Field label="Keep chat history">
         <select
           className={inputClass}
@@ -136,7 +133,7 @@ function errText(e: unknown): string {
 function RecoveryKeyInput({ value, onChange, disabled, autoFocus }: { value: string; onChange: (v: string) => void; disabled?: boolean; autoFocus?: boolean }) {
   const n = kitLength(value);
   return (
-    <Field label="Recovery key" hint={n > 0 && n !== KIT_CHARS ? `${n} of ${KIT_CHARS} characters` : "The 14 groups of 4 from your recovery kit. Dashes and spaces are optional."}>
+    <Field label="Recovery key" hint={n > 0 && n !== KIT_CHARS ? `${n} of ${KIT_CHARS} characters` : undefined}>
       <textarea
         className={`${inputClass} h-20 resize-none py-2 font-mono text-[14px] tracking-[0.04em]`}
         value={value}
@@ -174,20 +171,11 @@ function RecoveryCard({
   const [working, setWorking] = useState(false);
   return (
     <Card title="Recovery key" icon={KeyRound}>
-      <p className="text-[14px] leading-relaxed text-fg-soft">
-        Your recovery key is the code of 14 groups of 4 characters in the recovery kit you saved when you created this account. It gets you back in if you lose every browser linked
-        here: open Volery on a new browser and choose <span className="font-medium text-fg">Use a recovery key</span>.
-      </p>
-      <p className="mt-2 text-[13.5px] leading-relaxed text-muted">
-        Volery doesn't store it and can't reset it. Keep it offline, such as in a password manager or printed. Without the key and without a linked browser, your history can't be
-        recovered.
-      </p>
+      <p className="text-[14px] leading-relaxed text-fg-soft">If you lose your recovery key and every linked browser, you lose your account. It can't be reset.</p>
       <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[13.5px]">
         {browsers > 1 ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : <KeyRound className="size-4 shrink-0 text-warn" />}
         <span className="flex-1">
-          {browsers > 1
-            ? `You also have ${browsers - 1} other linked browser${browsers > 2 ? "s" : ""}, another way back in.`
-            : "This is your only linked browser. Linking a second one gives you another way back in."}
+          {browsers > 1 ? `You have ${browsers - 1} other linked browser${browsers > 2 ? "s" : ""}.` : "This is your only linked browser. Link another in case you lose it."}
         </span>
         {admin && browsers <= 1 && (
           <Button size="sm" onClick={onLink}>
@@ -200,8 +188,7 @@ function RecoveryCard({
         <div className="mt-4 rounded-lg border border-warn/40 bg-warn-soft px-3 py-3">
           <div className="text-[14px] font-medium">One step left: confirm your recovery key</div>
           <p className="mt-1 text-[13.5px] leading-relaxed text-fg-soft">
-            This account was created with an older version of Volery, where every linked browser can open the backup of your account keys, not just the recovery key. Enter the key
-            once to lock the backup to it, so a browser you remove can't use the backup to get back in. Nothing else changes, and the key isn't stored or sent.
+            Your account is from an older version of Volery. Enter your recovery key once, or browsers you remove could get back in.
           </p>
           {!entering ? (
             <Button className="mt-3" onClick={() => setEntering(true)}>
@@ -221,7 +208,7 @@ function RecoveryCard({
                     () => {
                       setKit("");
                       setEntering(false);
-                      toast("Recovery key confirmed. Removed browsers are now locked out for good.");
+                      toast("Recovery key confirmed.");
                     },
                     (err) => setError(errText(err)),
                   )
@@ -256,8 +243,8 @@ function RecoveryCard({
 }
 
 const ROLE_HELP = {
-  admin: "Can add and remove devices and browsers, change who is an admin, change settings and delete history.",
-  member: "Can chat, approve agent requests and work in workspaces, but can't change devices, browsers or settings.",
+  admin: "Can manage devices, browsers, admins, settings and history.",
+  member: "Can chat, approve agent requests and work in workspaces.",
 };
 
 /** Admin or member, shown as two choices with the current one selected. */
@@ -314,7 +301,7 @@ function RemoveBrowser({
       }
       setWorking("removing");
       await core.rosterEdit("revoke", target.id);
-      toast(`${target.name} removed. Account keys replaced.`);
+      toast(`${target.name} removed.`);
       onClose();
     } catch (e) {
       setError(errText(e));
@@ -326,14 +313,11 @@ function RemoveBrowser({
 
   return (
     <Modal title={`Remove ${target.name}?`} onClose={() => !working && onClose()}>
-      <p className="text-[14.5px] leading-relaxed text-fg-soft">
-        That browser loses access straight away. The account keys are replaced too, so it can't read anything new even if it kept a copy of the old ones. Your other browsers get
-        the new keys automatically.
-      </p>
+      <p className="text-[14.5px] leading-relaxed text-fg-soft">That browser loses access straight away.</p>
       {upgradeNeeded && (
         <div className="mt-4 flex flex-col gap-3">
           <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
-            {target.name} can only be fully locked out after you enter your recovery key. Without it, that browser could still open the backup of your account keys.
+            Enter your recovery key, or {target.name} could still get back in.
           </p>
           <RecoveryKeyInput value={kit} onChange={setKit} disabled={!!working} autoFocus />
         </div>
@@ -421,7 +405,7 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
       >
         {checked === null ? (
           <>
-            <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser, open Volery and choose “Link this browser”. Paste the code it shows here.</p>
+            <p className="text-[14.5px] leading-relaxed text-fg-soft">On the new browser, choose “Link this browser” and paste its code here.</p>
             <Field label="Link code">
               <input className={`${inputClass} font-mono text-[13px]`} value={code} onChange={(e) => setCode(e.target.value)} autoFocus spellCheck={false} />
             </Field>
@@ -431,26 +415,19 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
             <div className="rounded-lg border border-border bg-surface-2 px-4 py-3">
               <div className="text-[13px] text-muted">Safety code of the browser asking to join</div>
               <code className="mt-1 block text-[18px] font-semibold tracking-[0.06em] text-fg">{checked}</code>
-              <p className="mt-2 text-[13.5px] leading-relaxed text-fg-soft">
-                Check that the new browser shows the same code. If it doesn't, cancel: someone else may be trying to join.
-              </p>
+              <p className="mt-2 text-[13.5px] leading-relaxed text-fg-soft">If the new browser shows a different code, cancel.</p>
             </div>
-            <Field label="Name it" hint="The new browser suggests one, such as “Firefox on Mac”.">
+            <Field label="Name it">
               <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()} autoFocus />
             </Field>
             <label className="flex items-start gap-3 rounded-lg border border-border p-3">
               <input type="checkbox" checked={admin} onChange={(e) => setAdmin(e.target.checked)} className="mt-1 accent-[var(--accent)]" />
               <span className="text-[14px] leading-relaxed">
                 <span className="font-medium">Admin</span>
-                <span className="block text-[13px] text-muted">
-                  Can add and remove devices and browsers, change settings and delete history. Untick for a teammate who should only chat, approve agent requests and work in
-                  workspaces.
-                </span>
+                <span className="block text-[13px] text-muted">{ROLE_HELP.admin}</span>
               </span>
             </label>
-            <p className="text-[13px] leading-relaxed text-muted">
-              The new browser gets a copy of your account keys, encrypted so only it can open them: it can read your history.
-            </p>
+            <p className="text-[13px] leading-relaxed text-muted">The new browser will be able to read your chat history.</p>
           </>
         )}
         <div className="flex justify-end gap-2">
@@ -512,16 +489,9 @@ export function Settings() {
       >
         {!keysCurrent && (
           <p className="mb-3 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13.5px] leading-relaxed text-fg-soft">
-            Another browser replaced the account keys after removing a browser, and this one is waiting for them. Open Volery on that browser (or any other up-to-date browser of
-            yours) and this one gets the new keys within a minute. If none of your other browsers is available, sign out here and recover with your recovery key.
+            This browser is waiting for new account keys. Open Volery in another of your browsers, or sign out here and use your recovery key.
           </p>
         )}
-        <dl className="mb-2 grid gap-1 text-[13px] leading-relaxed text-muted sm:grid-cols-[5.5rem_1fr]">
-          <dt className="font-medium text-fg-soft">Admin</dt>
-          <dd>{ROLE_HELP.admin}</dd>
-          <dt className="font-medium text-fg-soft">Member</dt>
-          <dd>{ROLE_HELP.member}</dd>
-        </dl>
         <div className="divide-y divide-border">
           {clients.map((c) => (
             <div key={c.id} className="flex items-center gap-3 py-2.5">
@@ -529,7 +499,7 @@ export function Settings() {
                 <div className="text-[14.5px]">
                   {c.name} {c.isMe && <span className="text-[12.5px] text-accent">· this browser</span>}
                 </div>
-                <div className="text-[12.5px] text-muted" title="A short fingerprint of this browser's keys. It should match the code under Encryption on that browser.">
+                <div className="text-[12.5px] text-muted">
                   Safety code <code>{c.safetyCode}</code>
                 </div>
               </div>
@@ -544,7 +514,7 @@ export function Settings() {
                   variant="ghost"
                   disabled={rosterBusy}
                   onClick={() => setRemoving({ id: c.id, name: c.name })}
-                  title="Remove this browser and replace the account keys"
+                  title="Remove browser"
                   aria-label={`Remove ${c.name}`}
                 >
                   <Trash2 className="size-4" />
@@ -592,28 +562,18 @@ export function Settings() {
               <Row label="Account ID" value={<code className="text-[12.5px]">{me?.accountId}</code>} />
               <Row label="Device list version" value={version ?? "—"} />
             </div>
-            <p className="mt-3 text-[13px] leading-relaxed text-muted">
-              Everything runs in this browser, using the same Rust code as your devices. The server stores only encrypted data and signed public keys.
-            </p>
           </>
         )}
       </Card>
 
       <Card title="Sign out of this browser" icon={LogOut}>
-        <p className="text-[14px] leading-relaxed text-muted">
-          Deletes this browser's keys, so it can no longer open your account. It stays listed under Browsers until you remove it there from another browser.
-        </p>
-        <p className="mt-2 text-[13.5px] leading-relaxed text-muted">
-          On a shared, lost or sold computer, remove it from another browser as well: that also replaces the account keys, so a copy of the old ones made before signing out is
-          useless.
-        </p>
+        <p className="text-[14px] leading-relaxed text-muted">If this computer is shared or being given away, also remove this browser from another one.</p>
         <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
           Sign out and delete keys
         </Button>
       </Card>
 
       <p className="pb-2 text-center text-[13px] text-muted">
-        Volery is open source.{" "}
         <a href={REPO_URL} target="_blank" rel="noreferrer" className="text-accent hover:underline">
           Source code
         </a>
@@ -662,8 +622,8 @@ export function Settings() {
         <Modal title="Sign out of this browser?" onClose={() => setForget(false)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">
             {clients.length > 1
-              ? "You can get back in later by linking this browser again from another one, or with your recovery key."
-              : "This is your only linked browser. Without your recovery key you won't be able to get back into your account."}
+              ? "You'll need another browser or your recovery key to get back in."
+              : "This is your only linked browser. Without your recovery key, you'll lose your account."}
           </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setForget(false)}>Cancel</Button>

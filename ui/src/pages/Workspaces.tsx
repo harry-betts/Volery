@@ -16,11 +16,11 @@ import { liveDevices, pendingApprovals, timeAgo, toast, useStore } from "../lib/
 type Item = WorkspaceRow & { device: string };
 type Column = "approval" | "running" | "review" | "idle";
 
-const COLUMNS: { id: Column; title: string; hint: string }[] = [
-  { id: "approval", title: "Needs approval", hint: "An agent is waiting for you" },
-  { id: "running", title: "Running", hint: "Agents at work" },
-  { id: "review", title: "Ready for review", hint: "Changes or commits to look at" },
-  { id: "idle", title: "Idle", hint: "No changes yet" },
+const COLUMNS: { id: Column; title: string }[] = [
+  { id: "approval", title: "Needs approval" },
+  { id: "running", title: "Running" },
+  { id: "review", title: "Ready for review" },
+  { id: "idle", title: "Idle" },
 ];
 
 function basename(p: string) {
@@ -43,9 +43,6 @@ function NewWorkspace({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="New workspace" onClose={onClose} wide>
-      <p className="mb-4 text-[14px] leading-relaxed text-muted">
-        The agent works on its own branch in a separate copy of the repository folder, so your copy isn't touched and several agents can work at once.
-      </p>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Device">
           <select className={inputClass} value={device} onChange={(e) => setDevice(e.target.value)}>
@@ -163,7 +160,6 @@ export function Workspaces() {
     <div className="flex h-full flex-col px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Workspaces"
-        subtitle="Coding work on your devices, each on its own branch."
         actions={
           onlineIds && (
             <div className="flex gap-2">
@@ -178,7 +174,7 @@ export function Workspaces() {
         }
       />
       {onlineIds && offline.length > 0 && items !== null && items.length > 0 && (
-        <p className="mb-3 text-[13px] text-muted">Not shown: workspaces on {offline.join(", ")} (offline).</p>
+        <p className="mb-3 text-[13px] text-muted">Offline: {offline.join(", ")}. Their workspaces aren't shown.</p>
       )}
       {devices.length === 0 ? (
         <Empty
@@ -190,9 +186,7 @@ export function Workspaces() {
               </Button>
             )
           }
-        >
-          In a workspace, an agent works on its own branch of a git repository on one of your devices. Add a device first.
-        </Empty>
+        />
       ) : items === null ? (
         <Spinner />
       ) : items.length === 0 ? (
@@ -206,9 +200,7 @@ export function Workspaces() {
             )
           }
         >
-          {onlineIds
-            ? `Start one to have an agent work on a branch of a repository.${offline.length ? ` Workspaces on ${offline.join(", ")} show when ${offline.length === 1 ? "it's" : "they're"} online.` : ""}`
-            : `Your devices are offline. Their workspaces show up here when they're back.`}
+          {onlineIds ? offline.length > 0 && `Offline: ${offline.join(", ")}.` : "Your devices are offline."}
         </Empty>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -220,7 +212,6 @@ export function Workspaces() {
                   <div className="flex items-center gap-2 text-[14px] font-semibold">
                     {c.title} <span className="text-[12.5px] font-normal tabular-nums text-muted">{list.length}</span>
                   </div>
-                  <div className="text-[12.5px] text-muted">{c.hint}</div>
                 </header>
                 <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2">
                   {list.map((it) => {

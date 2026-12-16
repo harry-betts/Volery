@@ -69,7 +69,6 @@ export function TaskList() {
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Tasks"
-        subtitle="One request, several devices. An orchestrator agent splits up the work, hands it to each device and reports back."
         actions={
           <Link to="/tasks/new" className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110">
             <Sparkles className="size-4" /> New task
@@ -117,7 +116,7 @@ function ChooseHost() {
   };
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      <PageHeader title="New task" subtitle="Each task is run by an orchestrator agent on one of your devices. Pick one that's usually on." />
+      <PageHeader title="New task" />
       {devices.length === 0 ? (
         <Empty
           title="Add a device first"
@@ -126,15 +125,11 @@ function ChooseHost() {
               Go to Devices →
             </Link>
           }
-        >
-          Tasks run on your devices. Add one, then let it host tasks.
-        </Empty>
+        />
       ) : (
         <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
           <h2 className="text-[16px] font-semibold">Which device should host tasks?</h2>
-          <p className="mt-1 text-[14px] leading-relaxed text-muted">
-            {admin ? "You can change this later in the device's settings." : "Only admin browsers can choose this. Ask an admin to let one of these devices host tasks."}
-          </p>
+          {!admin && <p className="mt-1 text-[14px] text-muted">Ask an admin to choose one.</p>}
           <div className="mt-4 divide-y divide-border">
             {devices.map((d) => (
               <div key={d.id} className="flex items-center gap-3 py-2.5">
@@ -203,7 +198,7 @@ export function NewTask() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      <PageHeader title="New task" subtitle={`Coordinated by ${host.name}${host.online ? "" : " (offline: it starts when the device is back)"}.`} />
+      <PageHeader title="New task" subtitle={host.online ? undefined : `${host.name} is offline. The task starts when it's back.`} />
       <div>
         <div className="flex items-baseline justify-between gap-3">
           <div className="text-[13.5px] font-medium">Devices it may use</div>
@@ -248,7 +243,7 @@ export function NewTask() {
           })}
           {candidates.length === 0 && (
             <p className="text-[14px] text-muted">
-              Add a device to give the orchestrator something to coordinate.{" "}
+              Add a device first.{" "}
               <Link to="/devices" className="text-accent hover:underline">
                 Devices
               </Link>
@@ -283,22 +278,14 @@ export function NewTask() {
       <div className="divide-y divide-border rounded-xl border border-border bg-surface">
         <Limit
           label="Limit device chats"
-          off="It can start as many as the task needs."
+          off="No limit"
           on={limitSessions}
           onToggle={() => setLimitSessions(!limitSessions)}
           value={maxSessions}
           onChange={setMaxSessions}
           max={50}
         />
-        <Limit
-          label="Time limit (minutes)"
-          off="It runs until it's done, up to 7 days."
-          on={limitTime}
-          onToggle={() => setLimitTime(!limitTime)}
-          value={maxMinutes}
-          onChange={setMaxMinutes}
-          max={1440}
-        />
+        <Limit label="Time limit (minutes)" off="Up to 7 days" on={limitTime} onToggle={() => setLimitTime(!limitTime)} value={maxMinutes} onChange={setMaxMinutes} max={1440} />
       </div>
       <Composer
         fill={fill}
@@ -327,9 +314,6 @@ export function NewTask() {
           navigate(`/tasks/${session}`);
         }}
       />
-      <p className="text-[13px] leading-relaxed text-muted">
-        Each device's own agent does the work there. Dangerous steps still ask you first. The orchestrator is told to treat what devices report as information, not as orders.
-      </p>
     </div>
   );
 }
@@ -417,21 +401,21 @@ export function TaskView() {
             </p>
           </div>
           {working && (
-            <Button size="sm" variant="ghost" onClick={() => void send("cancel")} title="Stop the orchestrator and every device chat in this task">
+            <Button size="sm" variant="ghost" onClick={() => void send("cancel")}>
               <Square className="size-4" /> Stop everything
             </Button>
           )}
           {!ended && (
-            <Button size="sm" variant="ghost" onClick={() => setConfirm("end")} title="End the task and stop all its agents">
+            <Button size="sm" variant="ghost" onClick={() => setConfirm("end")}>
               <X className="size-4" /> End task
             </Button>
           )}
           {ended && admin && (
-            <Button size="sm" variant="ghost" onClick={() => setConfirm("delete")} title="Delete this task's history from the server">
+            <Button size="sm" variant="ghost" onClick={() => setConfirm("delete")}>
               <Trash2 className="size-4" /> Delete
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={toggleLanes} title={lanesHidden ? "Show the device chats beside the orchestrator" : "Hide the device chats for more room"}>
+          <Button size="sm" variant="ghost" onClick={toggleLanes} title={lanesHidden ? "Show devices" : "Hide devices"}>
             {lanesHidden ? <PanelRightOpen className="size-4" /> : <PanelRightClose className="size-4" />}
             <span className="hidden sm:inline">
               {lanesHidden ? "Show devices" : "Hide devices"}
@@ -447,9 +431,7 @@ export function TaskView() {
         <aside className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto border-t border-border bg-bg p-4 lg:max-h-none lg:w-[44%] lg:max-w-[640px] lg:border-t-0">
           <h2 className="mb-3 px-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Devices</h2>
           {lanes.length === 0 ? (
-            <p className="px-1 text-[14px] leading-relaxed text-muted">
-              {task.status === "ended" ? "No device was used." : "The orchestrator hasn't started work on any device yet."}
-            </p>
+            <p className="px-1 text-[14px] leading-relaxed text-muted">{task.status === "ended" ? "No device was used." : "No devices working yet."}</p>
           ) : (
             <div className="flex flex-col gap-3">
               {lanes.map((s) => (
@@ -462,8 +444,7 @@ export function TaskView() {
       {confirm === "end" && (
         <Modal title="End this task?" onClose={() => setConfirm(null)}>
           <p className="text-[14.5px] leading-relaxed text-fg-soft">
-            {lanes.length === 0 ? "The orchestrator stops" : `The orchestrator and ${lanes.length === 1 ? "its device chat" : `its ${lanes.length} device chats`} stop`}. What
-            happened so far stays readable.
+            {lanes.length === 0 ? "The orchestrator stops" : `The orchestrator and ${lanes.length === 1 ? "its device chat" : `its ${lanes.length} device chats`} stop`}.
           </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setConfirm(null)}>Cancel</Button>
@@ -481,7 +462,7 @@ export function TaskView() {
       )}
       {confirm === "delete" && (
         <Modal title="Delete this task?" onClose={() => setConfirm(null)}>
-          <p className="text-[14.5px] leading-relaxed text-fg-soft">The task and its device chats are removed from the server for all your browsers. This can't be undone.</p>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">The task and its device chats are deleted for good.</p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setConfirm(null)}>Cancel</Button>
             <Button

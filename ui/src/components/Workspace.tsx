@@ -107,7 +107,7 @@ function Review({ device, cwd, session, active }: { device: string; cwd: string;
       const sent = await sendPrompt(session, { type: "prompt", text });
       setComments([]);
       if (sent) toast(`Sent ${comments.length} comment${comments.length === 1 ? "" : "s"} to the agent.`);
-      else toast("The comments didn't send. They're in the chat, marked not sent, to retry from there.", "error");
+      else toast("The comments didn't send. Retry from the chat.", "error");
     } catch (e) {
       toast(errText(e), "error");
     }
@@ -116,7 +116,7 @@ function Review({ device, cwd, session, active }: { device: string; cwd: string;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b border-border px-4 py-2 text-[13px] text-muted">
-        <span className="flex-1">{files ? `${files.length} file${files.length === 1 ? "" : "s"} changed since the workspace started` : "Changes"}</span>
+        <span className="flex-1">{files ? `${files.length} file${files.length === 1 ? "" : "s"} changed` : "Changes"}</span>
         <Button size="sm" variant="ghost" onClick={load} disabled={busy} title="Refresh">
           <RefreshCw className={clsx("size-4", busy && "animate-spin")} />
         </Button>
@@ -258,9 +258,6 @@ function Run({ device, cwd }: { device: string; cwd: string }) {
         </Button>
       </form>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {runs.length === 0 && (
-          <p className="py-8 text-center text-[14px] text-muted">Commands run in this workspace's folder on the device. Each one is stopped after 10 minutes.</p>
-        )}
         <div className="flex flex-col gap-3">
           {runs.map((r, i) => (
             <div key={i} className="overflow-hidden rounded-lg border border-border">
@@ -390,7 +387,7 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
               >
                 {busy === "pr" ? "Opening…" : "Open pull request"}
               </Button>
-              <p className="mt-1.5 text-[12.5px] text-muted">Opened with the GitHub CLI (gh) on the device, which must be signed in there. Push your commits first.</p>
+              <p className="mt-1.5 text-[12.5px] text-muted">Push your commits first. Needs gh signed in on the device.</p>
             </div>
           </>
         )}
@@ -401,8 +398,8 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
           <div className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger-soft p-3">
             <p className="text-[13.5px] text-fg-soft">
               {discard === "changes"
-                ? "This workspace has uncommitted changes. Archiving deletes them along with the workspace folder; the branch and its commits are kept."
-                : `The repository this workspace came from no longer exists on the device. Archiving deletes the workspace folder ${row.workspace.path} and anything in it.`}
+                ? "Archiving deletes this workspace's uncommitted changes. Commits are kept."
+                : `The repository no longer exists. Archiving deletes ${row.workspace.path} and everything in it.`}
             </p>
             <div className="flex gap-2">
               <Button
@@ -427,7 +424,7 @@ function Git({ device, row, title, active, onArchived }: { device: string; row: 
           <Button
             variant="ghost"
             disabled={!!busy}
-            title="Deletes the workspace folder on the device. The branch and its commits are kept."
+            title="Deletes the workspace folder. The branch is kept."
             onClick={() =>
               void act(
                 "archive",

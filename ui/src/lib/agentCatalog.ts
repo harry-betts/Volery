@@ -23,7 +23,7 @@ export const POPULAR_AGENTS: CatalogAgent[] = [
     vendor: "Anthropic",
     install: "curl -fsSL https://claude.ai/install.sh | bash",
     docs: "https://github.com/agentclientprotocol/claude-agent-acp",
-    note: "Also needs Node.js: Volery uses it to fetch the small adapter Claude Code needs.",
+    note: "Also needs Node.js.",
   },
   { id: "codex", name: "Codex", vendor: "OpenAI", install: "npm i -g @openai/codex", docs: "https://github.com/agentclientprotocol/codex-acp" },
   {
@@ -32,7 +32,7 @@ export const POPULAR_AGENTS: CatalogAgent[] = [
     vendor: "Google",
     install: "npm i -g @google/gemini-cli",
     docs: "https://geminicli.com/docs/cli/acp-mode/",
-    note: "Needs a paid Gemini API key or Vertex AI. With a personal Google account, use Antigravity CLI instead.",
+    note: "Needs a paid Gemini API key or Vertex AI.",
   },
   {
     id: "github-copilot",

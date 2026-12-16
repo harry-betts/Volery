@@ -181,7 +181,7 @@ export function ChangesPanel({ device, cwd, onClose }: { device: string; cwd: st
             </pre>
           </div>
         ))}
-        {diff?.truncated && <p className="text-[12.5px] text-muted">These changes are large; only the first 1 MB is shown.</p>}
+        {diff?.truncated && <p className="text-[12.5px] text-muted">Only the first 1 MB is shown.</p>}
       </div>
     </Modal>
   );

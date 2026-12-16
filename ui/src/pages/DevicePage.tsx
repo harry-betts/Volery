@@ -45,9 +45,7 @@ function DeleteChat({ session, onClose }: { session: SessionState; onClose: () =
   };
   return (
     <Modal title={`Delete “${session.title || "Untitled"}”?`} onClose={() => !busy && onClose()}>
-      <p className="text-[14.5px] leading-relaxed text-fg-soft">
-        {running ? "The chat is ended first, which stops its agent. " : ""}Its history is removed from the server for all your browsers. This can't be undone.
-      </p>
+      <p className="text-[14.5px] leading-relaxed text-fg-soft">{running ? "This stops the agent. " : ""}The history is deleted for good.</p>
       <div className="mt-6 flex justify-end gap-2">
         <Button disabled={busy} onClick={onClose}>
           Cancel
@@ -184,7 +182,7 @@ function MissingChat({ device }: { device: string }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
       {connection === "offline" ? (
-        <p className="text-[15px] text-muted">Not connected to the server. The chat shows here once the connection is back.</p>
+        <p className="text-[15px] text-muted">Not connected to the server.</p>
       ) : loading ? (
         <>
           <Spinner />
@@ -193,7 +191,6 @@ function MissingChat({ device }: { device: string }) {
       ) : (
         <>
           <p className="text-[16px] font-medium text-fg">This chat no longer exists.</p>
-          <p className="max-w-md text-[14px] text-muted">It may have been deleted from another browser.</p>
           <Link to={`/device/${device}`} className="mt-2 text-[14px] font-medium text-accent hover:underline">
             Start a new chat
           </Link>
@@ -316,13 +313,11 @@ function NewChat({ device }: { device: string }) {
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 pb-6 pt-10 text-center sm:px-6 sm:pt-14 xl:max-w-4xl 2xl:pt-24">
           <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Start a chat with {name}</h2>
-          <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
-            {!online
-              ? "This device is offline. Your message will wait for it."
-              : agents.length
-                ? "The agent runs on that machine with its own tools. Anything risky asks you first."
-                : "No agents were found on this device. Install a supported agent there (Claude Code, Codex, Gemini CLI, OpenCode, Goose and others), then check again in Device settings."}
-          </p>
+          {(!online || !agents.length) && (
+            <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
+              {!online ? "This device is offline. Your message will wait for it." : "No agents found. Install one from Device settings."}
+            </p>
+          )}
           {current?.signed_in === false && (
             <div className="mt-6 flex items-center gap-3 rounded-xl border border-warn/40 bg-warn-soft px-4 py-3 text-left text-[14px]">
               <span className="flex-1 text-fg-soft">
@@ -402,7 +397,7 @@ function NewChat({ device }: { device: string }) {
               <section className="rounded-xl border border-border bg-surface p-5">
                 <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Where it works</h3>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field label="Folder" hint="Empty means the home folder.">
+                  <Field label="Folder">
                     <div className="flex gap-2">
                       <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
                       <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
@@ -410,7 +405,7 @@ function NewChat({ device }: { device: string }) {
                       </Button>
                     </div>
                   </Field>
-                  <Field label="Branch (optional)" hint="New or existing. The agent works in a separate git worktree, so the folder itself isn't changed.">
+                  <Field label="Branch (optional)">
                     <div className="relative">
                       <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
                       <input
@@ -565,7 +560,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
               </p>
             </div>
             {ws ? (
-              <Button size="sm" variant="ghost" onClick={() => setPanel(!panel)} title="Review, run commands, commit and open a PR">
+              <Button size="sm" variant="ghost" onClick={() => setPanel(!panel)} title="Workspace">
                 <PanelRight className="size-4" /> <span className="hidden sm:inline">Workspace</span>
               </Button>
             ) : (
@@ -583,22 +578,19 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             )}
             {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
             {ended && admin && (
-              <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete this chat's history from the server">
+              <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete chat">
                 <Trash2 className="size-4" /> <span className="hidden sm:inline">Delete</span>
               </Button>
             )}
             {deleting && <DeleteChat session={session} onClose={() => setDeleting(false)} />}
             {!ended && (
-              <Button size="sm" variant="ghost" onClick={() => setEnding(true)} title="End this chat and stop the agent">
+              <Button size="sm" variant="ghost" onClick={() => setEnding(true)} title="End chat">
                 <X className="size-4" /> <span className="hidden sm:inline">End chat</span>
               </Button>
             )}
             {ending && (
               <Modal title="End this chat?" onClose={() => setEnding(false)}>
-                <p className="text-[14.5px] leading-relaxed text-fg-soft">
-                  {name} stops{session.status === "working" ? " what it's doing" : ""} and you can't send more messages here. The history stays, and you can start a new chat in the
-                  same folder.
-                </p>
+                <p className="text-[14.5px] leading-relaxed text-fg-soft">This stops {name}. You won't be able to send more messages here.</p>
                 <div className="mt-6 flex justify-end gap-2">
                   <Button onClick={() => setEnding(false)}>Cancel</Button>
                   <Button
@@ -696,9 +688,7 @@ function DeviceTerminal({ device, name, online, admin }: { device: string; name:
   if (!admin || !online)
     return (
       <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center">
-        <p className="max-w-md text-[15px] leading-relaxed text-muted">
-          {!admin ? "Only admin browsers can open a terminal on a device." : `${name} is offline. The terminal opens when it's back.`}
-        </p>
+        <p className="max-w-md text-[15px] leading-relaxed text-muted">{!admin ? "Only admin browsers can open a terminal." : `${name} is offline.`}</p>
       </div>
     );
   return (

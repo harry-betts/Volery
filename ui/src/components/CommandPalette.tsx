@@ -95,7 +95,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
       ...(onAddDevice ? [{ id: "add-device", label: "Add a device", icon: Plus, run: onAddDevice, keywords: "enrol join install" }] : []),
       { id: "theme", label: "Toggle light / dark theme", icon: SunMoon, run: onToggleTheme },
     ];
-    if (!followsSystem) base.push({ id: "theme-system", label: "Match the system's light or dark setting", icon: SunMoon, run: () => setTheme(null), keywords: "theme auto" });
+    if (!followsSystem) base.push({ id: "theme-system", label: "Use system theme", icon: SunMoon, run: () => setTheme(null), keywords: "theme auto" });
     for (const d of devices) {
       base.push({ id: `chat-${d.id}`, label: `New chat on ${d.name}`, icon: MessageSquarePlus, run: go(`/device/${d.id}`), keywords: "start agent" });
       if (getState().roster?.iAmAdmin)
@@ -173,7 +173,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
                 setOpen(false);
               }
             }}
-            placeholder="Search chats, messages, devices, actions…"
+            placeholder="Search…"
             className="h-13 min-w-0 flex-1 bg-transparent py-3.5 text-[15.5px] text-fg outline-none placeholder:text-muted"
             aria-label="Search"
           />

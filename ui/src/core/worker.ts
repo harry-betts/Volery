@@ -592,7 +592,7 @@ function adoptChain(c: Client, chain: Uint8Array[]) {
   } catch (e) {
     console.warn("roster chain rejected:", e);
     if (!/^(Error: )?[a-z]/.test(String(e))) throw e;
-    throw new Error("The list of devices and browsers the server sent didn't pass verification, so Volery didn't use it. Reload the page to try again.");
+    throw new Error("The server sent a device list that failed verification. Reload the page to try again.");
   }
 }
 
@@ -890,8 +890,7 @@ const methods: RpcMethods = {
       if (old) await kvSet(`client-unreadable-${Date.now()}`, old);
       await kvDel("client");
       client = null;
-      notice =
-        "This browser had keys from an older version of Volery that this version can't read. They were set aside. Recover with your recovery key, or link this browser from another one.";
+      notice = "This browser's keys are from an older version of Volery. Use your recovery key, or link this browser from another one.";
     }
     try {
       const info = await anonRequest((id) => Client.frameSimple(id, "info"));

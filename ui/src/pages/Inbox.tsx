@@ -99,7 +99,6 @@ export function Inbox() {
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
         title="Inbox"
-        subtitle="What needs you, across all your devices."
         actions={
           reply.length > 0 && (
             <Button size="sm" variant="ghost" onClick={() => reply.forEach((x) => markSeen(x.id, x.lastActivity))}>
@@ -118,9 +117,7 @@ export function Inbox() {
               </Link>
             )
           }
-        >
-          {hasDevices ? "Approvals, replies and running work from every device show up here." : "Add a device, then chat with its agent from here."}
-        </Empty>
+        />
       ) : (
         <div className="flex flex-col gap-8">
           <Section title="Needs your approval" count={approvals.length}>

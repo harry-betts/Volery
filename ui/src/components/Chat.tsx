@@ -17,7 +17,6 @@ import {
   ImagePlus,
   ListChecks,
   LoaderCircle,
-  Lock,
   Minus,
   MoreHorizontal,
   RotateCcw,
@@ -230,7 +229,7 @@ function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>;
                 setTimeout(() => setCopied(false), 1500);
               })
             }
-            title="Copy this reply (Markdown)"
+            title="Copy reply"
           >
             {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />} {copied ? "Copied" : "Copy"}
           </button>
@@ -564,24 +563,24 @@ function permissionWording(kind: string | undefined, summary: string) {
     case "execute":
       return {
         title: "Run this command?",
-        hint: "This exact command runs without asking again in this chat. A different command still asks.",
+        hint: "Don't ask again for this exact command in this chat.",
       };
     case "edit":
       return path
-        ? { title: "Change this file?", hint: "Further edits to this file don't ask again in this chat. Other files still ask." }
-        : { title: "Change files?", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+        ? { title: "Change this file?", hint: "Don't ask again for edits to this file in this chat." }
+        : { title: "Change files?", hint: "Don't ask again for this exact request in this chat." };
     case "delete":
-      return { title: "Delete this?", hint: "The same deletion doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Delete this?", hint: "Don't ask again for this exact deletion in this chat." };
     case "move":
-      return { title: "Move or rename this?", hint: "The same move doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Move or rename this?", hint: "Don't ask again for this exact move in this chat." };
     case "read":
       return path
-        ? { title: "Read this file?", hint: "Reading this file doesn't ask again in this chat. Other files still ask." }
-        : { title: "Read files?", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+        ? { title: "Read this file?", hint: "Don't ask again for reading this file in this chat." }
+        : { title: "Read files?", hint: "Don't ask again for this exact request in this chat." };
     case "fetch":
-      return { title: "Fetch from the web?", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Fetch from the web?", hint: "Don't ask again for this exact request in this chat." };
     default:
-      return { title: "Approval needed", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Approval needed", hint: "Don't ask again for this exact request in this chat." };
   }
 }
 
@@ -674,11 +673,7 @@ export function PermissionCard({
             Allow for this chat
           </Button>
           {canAlways && (
-            <Button
-              disabled={busy}
-              onClick={() => void answer("allow", "always")}
-              title={`Doesn't ask again for exactly this, in any chat on ${deviceName}. You can undo it in Device settings.`}
-            >
+            <Button disabled={busy} onClick={() => void answer("allow", "always")} title={`Never ask again for this on ${deviceName}. You can undo it in Device settings.`}>
               Always allow
             </Button>
           )}
@@ -895,8 +890,6 @@ async function toAttachment(f: File): Promise<Attachment> {
 /** Thrown from `onSend` to keep the draft in the box without an error message
  * (the caller has already said what to do, e.g. opened the sign-in dialog). */
 export class KeepDraft extends Error {}
-
-const ENCRYPTION = "End-to-end encrypted with post-quantum keys (X-Wing key exchange, Ed25519 + ML-DSA-65 signatures).";
 
 export function Composer({
   onSend,
@@ -1119,15 +1112,7 @@ export function Composer({
         {allowImages && (
           <>
             <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files).then(() => (e.target.value = ""))} />
-            <Button
-              size="sm"
-              variant="ghost"
-              className="size-8 px-0"
-              onClick={() => file.current?.click()}
-              disabled={disabled}
-              title="Attach images (or paste them)"
-              aria-label="Attach images"
-            >
+            <Button size="sm" variant="ghost" className="size-8 px-0" onClick={() => file.current?.click()} disabled={disabled} title="Attach images" aria-label="Attach images">
               <ImagePlus className="size-4" />
             </Button>
           </>
@@ -1182,15 +1167,8 @@ export function Composer({
               </div>
             </details>
           )}
-          {!modes.length && !selects.length && (
-            <span className="flex items-center gap-1.5 text-[12px] text-muted" title={ENCRYPTION}>
-              <Lock className="size-3.5" /> End-to-end encrypted
-            </span>
-          )}
         </div>
-        <span className={clsx("hidden shrink-0 text-[12px] text-muted", working || !(modes.length || selects.length) ? "md:inline" : "")}>
-          {working ? (hasText ? "Enter: send when it's done · Alt+Enter: stop it and send" : "The agent is working") : "Enter to send · Shift+Enter for a new line"}
-        </span>
+        {working && hasText && <span className="hidden shrink-0 text-[12px] text-muted md:inline">Enter: send when it's done · Alt+Enter: stop it and send</span>}
         {working && onStop && (
           <Button size="sm" onClick={onStop} aria-label="Stop the agent" className="size-8 px-0" title="Stop the agent">
             <Square className="size-3.5 fill-current" />
