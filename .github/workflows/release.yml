@@ -293,7 +293,7 @@ jobs:
       matrix:
         include:
           - { name: Linux, runner: ubuntu-22.04, bundles: "deb,rpm,appimage" }
-          - { name: macOS, runner: macos-latest, bundles: dmg }
+          - { name: macOS, runner: macos-latest, bundles: "app,dmg" }
           - { name: Windows, runner: windows-latest, bundles: nsis }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -321,6 +321,12 @@ jobs:
           npx -y @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":null}}'
           mkdir -p ../out
           find target/release/bundle -type f -name 'Volery*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} ../out/ \;
+          # What the macOS app downloads to update itself. (On Linux and Windows
+          # that's the AppImage and the installer.)
+          if [ "$RUNNER_OS" = macOS ]; then
+            v=$(node -p 'require("../ui/package.json").version')
+            tar -czf "../out/Volery_${v}_aarch64.app.tar.gz" -C target/release/bundle/macos Volery.app
+          fi
           ls -l ../out
       - uses: actions/upload-artifact@v4
         with:
@@ -329,14 +335,19 @@ jobs:
 
   desktop-release:
     name: Desktop app (add to the release)
-    needs: [desktop, release]
+    needs: [version, desktop, release]
     # Whichever platforms built get uploaded.
     if: ${{ !cancelled() && github.ref_type == 'tag' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
+    env:
+      # From scripts/setup-app-updates.sh. Without them the apps are still
+      # published, just with nothing for them to update themselves from.
+      SIGNED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.VOLERY_APP_UPDATE_KEY != '' }}
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: out
@@ -345,3 +356,22 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" out/* --clobber --repo "$GITHUB_REPOSITORY"
+      - if: env.SIGNED == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: env.SIGNED == 'true'
+        name: Build the signer
+        run: |
+          cargo build --release --locked -p voleryd --bin volery-release
+          npm install --prefix "$RUNNER_TEMP/tauri" --no-save @tauri-apps/cli@2
+      # After everything that builds or downloads code, so only the two signers see the keys.
+      - if: env.SIGNED == 'true'
+        name: Sign the updates and write latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          VOLERY_APP_UPDATE_KEY: ${{ secrets.VOLERY_APP_UPDATE_KEY }}
+        run: scripts/sign-app-updates.sh out '${{ needs.version.outputs.version }}' "$RUNNER_TEMP/tauri/node_modules/.bin/tauri" target/release/volery-release
+      - if: env.SIGNED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" out/latest.json --clobber --repo "$GITHUB_REPOSITORY"

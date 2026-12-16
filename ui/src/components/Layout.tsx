@@ -1,10 +1,11 @@
 import clsx from "clsx";
-import { Bird, FolderGit2, Inbox, LayoutGrid, ListTodo, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, WifiOff, X } from "lucide-react";
+import { Bird, Download, FolderGit2, Inbox, LayoutGrid, ListTodo, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { isUnread, liveDevices, pendingApprovals, useStore } from "../lib/store";
 import { useCollapsed, useMinWidth } from "../lib/collapsed";
 import { usePhone } from "../lib/ios";
+import { useDesktopUpdate } from "../lib/desktopUpdate";
 import { useTheme } from "../lib/theme";
 import { AddDevice } from "./AddDevice";
 import { CommandPalette } from "./CommandPalette";
@@ -135,6 +136,7 @@ export function Layout() {
   const mini = wide && collapsed;
   const location = useLocation();
   const phone = usePhone();
+  const update = useDesktopUpdate();
   useEffect(() => setDrawer(false), [location.key]);
   useEffect(() => {
     if (!drawer) return;
@@ -251,6 +253,11 @@ export function Layout() {
               )}
             </nav>
             <Connection mini />
+            {update.version && (
+              <NavLink to="/settings" className={clsx(iconButton, "mx-auto mb-2 text-accent")} title={`Version ${update.version} is available`} aria-label="Update available">
+                <Download className="size-[17px]" />
+              </NavLink>
+            )}
             <div className="flex flex-col items-center gap-1 border-t border-border py-3">
               <NavLink to="/settings" className={railClass} title="Settings" aria-label="Settings">
                 <Settings className="size-[17px]" strokeWidth={1.8} />
@@ -346,6 +353,11 @@ export function Layout() {
             </nav>
 
             <Connection />
+            {update.version && (
+              <NavLink to="/settings" className="mx-3 mb-3 flex h-9 items-center gap-2.5 rounded-lg bg-accent-soft px-3 text-[13.5px] font-medium text-accent">
+                <Download className="size-4" /> Update available
+              </NavLink>
+            )}
             <div className="flex items-center gap-1 border-t border-border p-3">
               <NavLink to="/settings" className={(a) => clsx(navClass(a), "flex-1")}>
                 <Settings className="size-[17px]" strokeWidth={1.8} />

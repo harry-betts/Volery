@@ -17,6 +17,7 @@
 #![deny(missing_docs)]
 
 pub mod aead;
+pub mod app_update;
 pub mod encoding;
 pub mod hash;
 pub mod error;

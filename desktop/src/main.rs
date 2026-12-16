@@ -4,6 +4,8 @@
 //! notifications, saving the recovery kit, and sending links to the browser.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod update;
+
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, webview::NewWindowResponse};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
@@ -89,8 +91,22 @@ fn main() {
         .plugin(tauri_plugin_window_state::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
-        .invoke_handler(tauri::generate_handler![notify, save_recovery_kit])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![notify, save_recovery_kit, update::update_check, update::update_install])
         .setup(|app| {
+            // For testing updates from a terminal: install and exit, no window.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("VOLERY_TEST_UPDATE_INSTALL").is_some() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    match update::install(&handle).await {
+                        Ok(()) => println!("installed"),
+                        Err(e) => println!("refused: {e}"),
+                    }
+                    handle.exit(0);
+                });
+                return Ok(());
+            }
             let nav = app.handle().clone();
             let popup = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())

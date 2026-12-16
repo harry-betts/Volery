@@ -5,6 +5,8 @@
 //!   volery-release keygen <secret-key-file>          new key; prints the public key
 //!   volery-release sign <secret-key-file> <SHA256SUMS>   writes SHA256SUMS.sig
 //!   volery-release verify <public-key-hex> <SHA256SUMS>  checks SHA256SUMS.sig
+//!   volery-release sign-app <secret-key-file> <version> <target> <file>
+//!                                                    prints a desktop update's signature
 //!
 //! Keep the secret key file offline (e.g. on a hardware-encrypted USB stick).
 //! The signature covers the checksum file, which covers every binary.
@@ -46,6 +48,13 @@ fn main() {
             fs::write(sig_path(sums), hex::encode(s.as_bytes())).unwrap_or_else(|e| die(e));
             eprintln!("Signed {sums} -> {}", sig_path(sums));
         }
+        ["sign-app", key, version, target, file] => {
+            let seed = Zeroizing::new(hex::decode(fs::read_to_string(key).unwrap_or_else(|e| die(e)).trim()).unwrap_or_else(|e| die(e)));
+            let seed: &[u8; 64] = seed.as_slice().try_into().unwrap_or_else(|_| die("bad secret key file"));
+            let file = fs::read(file).unwrap_or_else(|e| die(e));
+            let s = volery_crypto::app_update::sign(&SigningKey::from_seed(seed), version, target, &file).unwrap_or_else(|e| die(e));
+            println!("{}", hex::encode(s.as_bytes()));
+        }
         ["verify", pk, sums] => {
             let vk = VerifyingKey::from_bytes(&hex::decode(pk).unwrap_or_else(|e| die(e))).unwrap_or_else(|e| die(e));
             let msg = fs::read(sums).unwrap_or_else(|e| die(e));
@@ -57,7 +66,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage:\n  volery-release keygen <secret-key-file>\n  volery-release sign <secret-key-file> <SHA256SUMS>\n  volery-release verify <public-key-hex> <SHA256SUMS>");
+            eprintln!("usage:\n  volery-release keygen <secret-key-file>\n  volery-release sign <secret-key-file> <SHA256SUMS>\n  volery-release verify <public-key-hex> <SHA256SUMS>\n  volery-release sign-app <secret-key-file> <version> <target> <file>");
             exit(2);
         }
     }

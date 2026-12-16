@@ -74,9 +74,11 @@ You can also choose **Use a recovery key**.
 
 ## Update
 
-Updating your server doesn't update the apps. **Settings** in the app says when it's older than your server.
+Updating your server doesn't update the apps.
 
-- **Desktop**: install the new release over the old one. If you built it, `git pull` and run `scripts/install-desktop.sh` again.
+- **macOS, Windows, and the Linux AppImage**: when there's a new release the app shows **Update available**. Choose **Update and restart** in **Settings**. An update is only installed if it's signed with Volery's release keys, including a post-quantum (Ed25519 + ML-DSA-65) signature.
+- **`.deb` and `.rpm`**: install the new package over the old one.
+- **Built from a checkout**: `git pull` and run `scripts/install-desktop.sh` again.
 - **iPhone and iPad**: build or sideload it again.
 
 You stay signed in.

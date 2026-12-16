@@ -6,6 +6,7 @@ import { isIOS } from "../lib/ios";
 import { appVersion, isApp, isDesktop, newerThan, thisClient } from "../lib/desktop";
 import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
 import { core } from "../core";
+import { installUpdate, useDesktopUpdate } from "../lib/desktopUpdate";
 import { disablePush, enablePush } from "../lib/notifications";
 import { ISSUES_URL, RELEASES_URL, REPO_URL } from "../lib/project";
 import { toast, useStore } from "../lib/store";
@@ -48,14 +49,32 @@ function AppUpdateCard() {
   useEffect(() => {
     if (online) void core.serverVersion().then(setServer);
   }, [online]);
+  const update = useDesktopUpdate();
+  if (update.version)
+    return (
+      <Card title="Update this app" icon={Download}>
+        <p className="text-[14px] leading-relaxed text-muted">
+          Version {update.version} is available. You have {appVersion}.
+        </p>
+        <Button variant="primary" className="mt-3" disabled={update.installing} onClick={installUpdate}>
+          {update.installing ? (
+            <>
+              <Spinner /> Updating…
+            </>
+          ) : (
+            "Update and restart"
+          )}
+        </Button>
+      </Card>
+    );
   if (!server || !newerThan(server, appVersion)) return null;
   return (
     <Card title="Update this app" icon={Download}>
       <p className="text-[14px] leading-relaxed text-muted">
         This app is on {appVersion} and your server is on {server}. New features arrive when you update the app.
       </p>
-      {/* There's no download for iOS: it's built and sideloaded. */}
-      {!isIOS && (
+      {/* Not for iOS (built and sideloaded), or an app that updates itself and has found nothing yet. */}
+      {!isIOS && !update.enabled && (
         <a
           href={RELEASES_URL}
           target="_blank"
