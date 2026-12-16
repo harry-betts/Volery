@@ -140,7 +140,9 @@ export function NewTask() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const candidates = devices.filter((d) => d.id !== host?.id);
+  // The orchestrating device works on tasks like the others (voleryd 0.1.4 and later), listed first.
+  const hostCanWork = versionAtLeast(hostInfo?.version, [0, 1, 4]);
+  const candidates = [...devices].sort((a, b) => Number(b.id === host?.id) - Number(a.id === host?.id)).filter((d) => d.id !== host?.id || hostCanWork);
   const hostAgents = hostInfo?.agents ?? [];
   // The built-in orchestrator is the natural choice when it's set up.
   const chosenAgent = (hostAgents.some((a) => a.id === agent) ? agent : "") || hostAgents.find((a) => a.id === "volery-orchestrator")?.id || hostAgents[0]?.id || "";
@@ -153,7 +155,18 @@ export function NewTask() {
     <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader title="New task" subtitle={`Coordinated by ${host.name}${host.online ? "" : " (offline: it starts when the device is back)"}.`} />
       <div>
-        <div className="text-[13.5px] font-medium">Devices it may use</div>
+        <div className="flex items-baseline justify-between gap-3">
+          <div className="text-[13.5px] font-medium">Devices it may use</div>
+          {candidates.length > 1 && (
+            <button
+              className="text-[13px] font-medium text-accent hover:underline"
+              onClick={() => setPicked(new Set(using.length === candidates.length ? [] : candidates.map((d) => d.id)))}
+            >
+              {using.length === candidates.length ? "Clear" : "Select all"}
+            </button>
+          )}
+        </div>
+        {!hostCanWork && hostInfo && <p className="mt-1 text-[13px] text-muted">To include {host.name} itself, update voleryd on it to 0.1.4 or later.</p>}
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           {candidates.map((d) => {
             const on = picked.has(d.id);
@@ -174,7 +187,10 @@ export function NewTask() {
               >
                 <input type="checkbox" readOnly checked={on} className="pointer-events-none accent-[var(--accent)]" tabIndex={-1} />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[14.5px] font-medium">{d.name}</div>
+                  <div className="flex items-center gap-2 text-[14.5px] font-medium">
+                    {d.name}
+                    {d.id === host.id && <Badge tone="accent">Orchestrator</Badge>}
+                  </div>
                   <div className="truncate text-[12.5px] text-muted">{(info[d.id]?.agents ?? []).map((a) => a.name).join(", ") || "no agents reported"}</div>
                 </div>
               </button>
@@ -182,7 +198,7 @@ export function NewTask() {
           })}
           {candidates.length === 0 && (
             <p className="text-[14px] text-muted">
-              Add another device to give the orchestrator something to coordinate.{" "}
+              Add a device to give the orchestrator something to coordinate.{" "}
               <Link to="/devices" className="text-accent hover:underline">
                 Devices
               </Link>
@@ -252,6 +268,13 @@ export function NewTask() {
       </p>
     </div>
   );
+}
+
+function versionAtLeast(v: string | undefined, min: [number, number, number]) {
+  const p = v?.split(".").map(Number);
+  if (!p || p.length !== 3 || p.some(Number.isNaN)) return false;
+  for (let i = 0; i < 3; i++) if (p[i] !== min[i]) return p[i] > min[i];
+  return true;
 }
 
 function Lane({ s }: { s: SessionState }) {

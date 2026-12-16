@@ -711,6 +711,39 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     assert_eq!(calls.len(), 4, "list, start, wait, report: {calls:#?}");
     assert!(calls.iter().all(|c| c.contains("key=test-key") && c.contains("version=2026-10-21") && c.contains("beta=server-side-fallback-2026-07-01")), "{calls:#?}");
 
+    // The orchestrating device can be one of the task's devices: it gets a chat
+    // of its own like the others, and reports back to the orchestrator.
+    // (The earlier tasks end first: the device only runs a few chats at once.)
+    for done in [osid, osid2] {
+        b.say(done, Payload::SessionClose).await;
+        b.until(30, |(s, _, p)| *s == Some(done) && matches!(p, Payload::SessionEnd { .. })).await;
+    }
+    b.say(child, Payload::SessionClose).await;
+    b.until(30, |(s, _, p)| *s == Some(child) && matches!(p, Payload::SessionEnd { .. })).await;
+    let hl = volery_core::id_hex(&homelab);
+    let grant = volery_core::grant::sign(
+        &b.acct.identity,
+        &TaskGrantBody { task_id: "t4".into(), host: hl.clone(), devices: vec![hl.clone()], expires_at: volery_core::now_ms() / 1000 + 600 },
+    )
+    .unwrap();
+    let task = TaskSpec {
+        task_id: "t4".into(),
+        devices: vec![TaskDevice { id: hl, name: "homelab".into(), notes: String::new(), agents: vec!["mock".into()] }],
+        max_sessions: 2,
+        max_minutes: 10,
+        grant: Some(grant),
+    };
+    let osid3 = b.open(homelab, "mock", "run the docker cleanup", Some(task)).await;
+    let (own, _, _) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid3) && matches!(p, Payload::SessionOpen { origin: Some(o), .. } if o.task_id == "t4")).await;
+    let own = own.unwrap();
+    let (_, _, req) = b.until(30, |(s, _, p)| *s == Some(own) && matches!(p, Payload::PermissionRequest { .. })).await;
+    let Payload::PermissionRequest { request_id, orchestrated, .. } = req else { unreachable!() };
+    assert!(orchestrated, "it follows the rules for the orchestrator's chats");
+    b.say(own, Payload::PermissionResponse { request_id, decision: Decision::Allow, scope: Scope::Once }).await;
+    b.until(60, is_turn_end(osid3)).await;
+    let report = b.text_of(osid3);
+    assert!(report.contains("1 device session(s) finished") && report.contains("318 GB"), "orchestrator report: {report}");
+
     // A task without a grant is refused by the host.
     let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None };
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
@@ -853,6 +886,9 @@ async fn the_install_command_adds_a_device() {
     };
     let log = std::fs::File::create(home.join("install.log")).unwrap();
     let install = cmd
+        // Never this machine's own Volery: the installer upgrades any service it finds under these.
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
         .env("VOLERY_HOME", &home)
         .env("VOLERY_PREFIX", &prefix)
         .env("VOLERY_MOCK_AGENT", "1")

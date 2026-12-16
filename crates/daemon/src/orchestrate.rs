@@ -51,9 +51,12 @@ impl Status {
     }
 }
 
-/// A session this host opened on another device.
+/// A session this host opened for a task, on another device or on itself.
 pub struct Child {
-    pub sess: Session,
+    /// `None` for a session on this host itself: both ends are this process,
+    /// so it has one `Session`, the one in `Daemon::sessions` (two would seal
+    /// under the same key and sender).
+    pub sess: Option<Session>,
     pub orchestrator_session: Id,
     pub device: TaskDevice,
     pub turns: Vec<String>,
@@ -153,11 +156,14 @@ impl Daemon {
                     .devices
                     .iter()
                     .map(|d| {
-                        let on = volery_core::id_from_hex(&d.id).is_ok_and(|id| online.contains(&id) || id == self.me.id);
+                        let id = volery_core::id_from_hex(&d.id).ok();
+                        let me = id == Some(self.me.id);
+                        let on = id.is_some_and(|id| online.contains(&id)) || me;
                         format!(
-                            "- {} (id {}) — {}; agents: {}{}",
+                            "- {} (id {}){} — {}; agents: {}{}",
                             d.name,
                             d.id,
+                            if me { " [the machine you are running on]" } else { "" },
                             if on { "online" } else { "offline (messages wait until it's back)" },
                             if d.agents.is_empty() { "none".into() } else { d.agents.join(", ") },
                             if d.notes.is_empty() { String::new() } else { format!("; notes: {}", d.notes) }
@@ -179,14 +185,17 @@ impl Daemon {
                 if child.status == Status::Ended {
                     return fail("that session has ended; start a new one");
                 }
-                match child.sess.seal(&self.me, &payload) {
-                    Ok(env) => self.outbox.push_back(env),
-                    Err(e) => return fail(format!("could not send: {e}")),
-                }
                 if tool == "fleet_send" {
                     child.status = Status::Working;
                 }
-                self.flush().await;
+                match child.sess.as_mut().map(|s| s.seal(&self.me, &payload)) {
+                    Some(Ok(env)) => {
+                        self.outbox.push_back(env);
+                        self.flush().await;
+                    }
+                    Some(Err(e)) => return fail(format!("could not send: {e}")),
+                    None => self.tell_own_child(cid, payload).await,
+                }
                 ok(if tool == "fleet_send" { "Sent." } else { "Cancel requested." })
             }
             "fleet_wait" => {
@@ -238,9 +247,6 @@ impl Daemon {
             return fail("prompt is required");
         };
         let Ok(dev_id) = volery_core::id_from_hex(&dev.id) else { return fail("bad device id") };
-        if dev_id == self.me.id {
-            return fail("that's the orchestrator host itself; do this work directly");
-        }
         if self.roster.entry(&dev_id).is_none_or(|e| e.role != Role::Device) {
             return fail("that device is no longer part of the account");
         }
@@ -290,14 +296,20 @@ impl Daemon {
             t.children += 1;
         }
         let name = dev.name.clone();
+        let own = dev_id == self.me.id;
+        let (sess, own_sess) = if own { (None, Some(sess)) } else { (Some(sess), None) };
         self.children.insert(cid, Child { sess, orchestrator_session: osid, device: dev, turns: vec![], current: String::new(), status: Status::Working, pending_permission: None, last_message: String::new(), tools: vec![], files: Default::default() });
+        if let Some(sess) = own_sess {
+            // The server doesn't send a device its own messages: open it here.
+            self.open_session(cid, sess, Some(self.me.id), self.me.id, open).await;
+        }
         ok(format!("Started session {} on {name}. Use fleet_wait to wait for its result.", volery_core::id_hex(&cid)))
     }
 
     pub(crate) async fn on_child_envelope(&mut self, cid: Id, env: &Envelope, role: Role) {
         let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
-        let Some(child) = self.children.get_mut(&cid) else { return };
-        let payload = match child.sess.receive(env, &unwrap, &self.roster) {
+        let Some(sess) = self.children.get_mut(&cid).and_then(|c| c.sess.as_mut()) else { return };
+        let payload = match sess.receive(env, &unwrap, &self.roster) {
             Ok(Received::New(p)) => p,
             Ok(Received::Duplicate) => return,
             Err(e) => {
@@ -305,6 +317,18 @@ impl Daemon {
                 return;
             }
         };
+        self.observe_child(cid, payload, role);
+    }
+
+    /// Something for a task's session on this host itself, from its orchestrator.
+    async fn tell_own_child(&mut self, cid: Id, payload: Payload) {
+        // Recorded so browsers see it, then handled as if it had arrived.
+        self.record(&cid, payload.clone()).await;
+        self.on_session_payload(cid, Role::Device, self.me.id, payload).await;
+    }
+
+    pub(crate) fn observe_child(&mut self, cid: Id, payload: Payload, role: Role) {
+        let Some(child) = self.children.get_mut(&cid) else { return };
         // Only the device's own messages describe its work; client messages
         // (approvals, the user's own prompts) are just noted.
         match payload {
@@ -361,11 +385,14 @@ impl Daemon {
         let ids: Vec<Id> = self.children.iter().filter(|(_, c)| c.orchestrator_session == osid).map(|(id, _)| *id).collect();
         let ids_empty = ids.is_empty();
         for id in ids {
-            if let Some(mut c) = self.children.remove(&id)
-                && c.status != Status::Ended
-                && let Ok(env) = c.sess.seal(&self.me, &Payload::Cancel)
-            {
-                self.outbox.push_back(env);
+            let Some(c) = self.children.remove(&id).filter(|c| c.status != Status::Ended) else { continue };
+            match c.sess {
+                Some(mut s) => {
+                    if let Ok(env) = s.seal(&self.me, &Payload::Cancel) {
+                        self.outbox.push_back(env);
+                    }
+                }
+                None => self.tell_own_child(id, Payload::Cancel).await,
             }
         }
         self.waiters.retain(|w| w.orchestrator_session != osid);

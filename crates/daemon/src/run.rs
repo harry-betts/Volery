@@ -429,7 +429,7 @@ impl Daemon {
                     .children
                     .iter()
                     .filter(|(_, c)| c.orchestrator_session == *id)
-                    .map(|(cid, c)| PersistedChild { sid: hex(cid), device: c.device.clone(), keys: export_keys(&c.sess), status: status_name(c.status).into(), last_message: c.last_message.clone() })
+                    .map(|(cid, c)| PersistedChild { sid: hex(cid), device: c.device.clone(), keys: c.sess.as_ref().map(export_keys).unwrap_or_default(), status: status_name(c.status).into(), last_message: c.last_message.clone() })
                     .collect(),
             })
             .collect();
@@ -464,7 +464,7 @@ impl Daemon {
             });
             for c in p.children {
                 let (Ok(cid), Ok(dev)) = (volery_core::id_from_hex(&c.sid), volery_core::id_from_hex(&c.device.id)) else { continue };
-                let csess = Session::restore(self.account, cid, Recipients::endpoint_and_clients(dev), &import_keys(&c.keys));
+                let csess = (dev != self.me.id).then(|| Session::restore(self.account, cid, Recipients::endpoint_and_clients(dev), &import_keys(&c.keys)));
                 self.children.insert(
                     cid,
                     crate::orchestrate::Child {
@@ -527,12 +527,16 @@ impl Daemon {
         }
     }
 
-    async fn record(&mut self, sid: &Id, payload: Payload) {
+    pub(crate) async fn record(&mut self, sid: &Id, payload: Payload) {
         let me = &self.me;
         let Some(live) = self.sessions.get_mut(sid) else { return };
         match live.sess.seal(me, &payload) {
             Ok(env) => self.outbox.push_back(env),
             Err(e) => tracing::error!("seal failed: {e}"),
+        }
+        // A task's session on this host itself: its orchestrator learns of it here.
+        if self.children.get(sid).is_some_and(|c| c.sess.is_none()) {
+            self.observe_child(*sid, payload, Role::Device);
         }
         self.flush().await;
     }
@@ -845,7 +849,8 @@ impl Daemon {
                 }
             }
             (_, Some(sid)) => {
-                if self.children.contains_key(&sid) {
+                // (A task's session on this host itself is handled like any other below.)
+                if self.children.get(&sid).is_some_and(|c| c.sess.is_some()) {
                     self.on_child_envelope(sid, &env, sender.role).await;
                     if h.kind == Kind::Rekey {
                         // Keep the child's newest key: it's needed to read it after a restart.
@@ -905,7 +910,7 @@ impl Daemon {
         }
     }
 
-    async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
+    pub(crate) async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
         self.sessions.insert(
             sid,
             Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false, preparing: false, held: vec![] },
@@ -1113,7 +1118,7 @@ impl Daemon {
         }
     }
 
-    async fn on_session_payload(&mut self, sid: Id, role: Role, from: Id, payload: Payload) {
+    pub(crate) async fn on_session_payload(&mut self, sid: Id, role: Role, from: Id, payload: Payload) {
         let sh = hex(&sid);
         match payload {
             Payload::Prompt { text, images } => {

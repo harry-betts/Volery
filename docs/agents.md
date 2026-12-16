@@ -280,7 +280,7 @@ Terminals, committing, pushing, opening pull requests, running commands and arch
 
 ## The built-in orchestrator
 
-A **task** is one request that Volery splits across several of your machines. One device hosts the task and runs an orchestrator: an agent that starts chats on the other devices, follows them, and reports back.
+A **task** is one request that Volery splits across several of your machines. One device hosts the task and runs an orchestrator: an agent that starts chats on the devices you pick, follows them, and reports back. The host can be one of those devices: its part of the work runs in a chat of its own, like everyone else's.
 
 The orchestrator can be any agent installed on the host, such as Claude Code. Or you can use Volery's own **built-in orchestrator**, which calls a model with an API key you provide.
 
@@ -306,7 +306,7 @@ What to expect:
 
 - Calls go from the machine to the provider with your key, and you pay the provider directly.
 - Your key is sent end-to-end encrypted to the machine and stored only there, readable only by your user. The web app can see whether a key is saved, never the key itself.
-- The orchestrator's only tools are the ones for the task: it can start and follow chats on the devices you picked, within the task's limits on chats and time. It can't run commands or touch files on the host itself.
+- The orchestrator's only tools are the ones for the task: it can start and follow chats on the devices you picked, within the task's limits on chats and time. It can't run commands or touch files itself; for work on the host, pick the host as one of the task's devices.
 - It can't approve anything. When a device asks for permission, you answer.
 - A task stops once it has used 2 million tokens (input and output together).
 - With newer Claude models, if the model declines a request, Anthropic retries it on another model automatically.
