@@ -173,7 +173,11 @@ When you're finished, **Archive workspace** deletes the workspace's folder on th
 
 ## Use a terminal
 
-The **Terminal** tab of a workspace gives you a shell on the device, in that workspace's folder. It's end-to-end encrypted like your chats.
+Open a device and choose **Terminal** at the top for a shell on it, in its home folder. No SSH, open ports or keys to set up: it goes over the same connection as your chats, end-to-end encrypted. You can also press Ctrl+K (⌘K on a Mac) and type "terminal".
+
+It runs as the user `voleryd` runs as, so use `sudo` as you normally would. Only admin browsers can open one.
+
+For a shell in a project you're working on, use the **Terminal** tab of its workspace, which starts in that workspace's folder.
 
 The shell keeps running when you close the panel or leave the page; when you come back, you're reattached to it. If it exits, choose **New terminal**.
 

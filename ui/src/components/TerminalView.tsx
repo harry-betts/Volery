@@ -233,7 +233,7 @@ export function TerminalView({
     ro.observe(host.current);
 
     // Redraw from the latest snapshot, then follow live output.
-    let drewSnapshot = false;
+    let sawLive = false;
     let disposed = false;
     const dec = new TextDecoder();
     void core.loadHistory(sid).catch(() => {
@@ -248,14 +248,15 @@ export function TerminalView({
       const ev: CoreEvent = e.ev;
       if (ev.session !== sid) return;
       const p = ev.payload;
-      if (p.type === "terminal_snapshot" && !drewSnapshot) {
-        drewSnapshot = true;
-        term.reset();
+      // History has a snapshot every so often: each replaces the last, until output arrives live.
+      if (p.type === "terminal_snapshot" && !sawLive) {
+        // Cleared through the write queue: reset() would run before earlier snapshots are drawn.
+        term.write("\x1bc");
         const bytes = fromB64(p.data);
         term.write(bytes);
         output.current?.(dec.decode(bytes));
       } else if (p.type === "agent_update" && ev.kind === "live") {
-        drewSnapshot = true;
+        sawLive = true;
         for (const u of p.updates as { sessionUpdate?: string; data?: string }[])
           if (u.sessionUpdate === "terminal_output" && u.data) {
             const bytes = fromB64(u.data);

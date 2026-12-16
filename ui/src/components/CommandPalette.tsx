@@ -1,7 +1,7 @@
 // ⌘K / Ctrl+K: jump anywhere or start something, from the keyboard.
 
 import clsx from "clsx";
-import { Inbox, LayoutGrid, ListTodo, MessageSquarePlus, Monitor, MessagesSquare, Plus, Search, Settings, Sparkles, SunMoon } from "lucide-react";
+import { Inbox, LayoutGrid, ListTodo, MessageSquarePlus, Monitor, MessagesSquare, Plus, Search, Settings, Sparkles, SquareTerminal, SunMoon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { setTheme, useTheme } from "../lib/theme";
@@ -98,6 +98,8 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
     if (!followsSystem) base.push({ id: "theme-system", label: "Match the system's light or dark setting", icon: SunMoon, run: () => setTheme(null), keywords: "theme auto" });
     for (const d of devices) {
       base.push({ id: `chat-${d.id}`, label: `New chat on ${d.name}`, icon: MessageSquarePlus, run: go(`/device/${d.id}`), keywords: "start agent" });
+      if (getState().roster?.iAmAdmin)
+        base.push({ id: `term-${d.id}`, label: `Terminal on ${d.name}`, icon: SquareTerminal, run: go(`/device/${d.id}/terminal`), keywords: "shell ssh console command line" });
       base.push({ id: `dev-${d.id}`, label: `${d.name} settings`, hint: "Device", icon: Monitor, run: go(`/device/${d.id}/settings`), keywords: "policy" });
     }
     for (const x of sessions) {

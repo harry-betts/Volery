@@ -744,6 +744,21 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let report = b.text_of(osid3);
     assert!(report.contains("1 device session(s) finished") && report.contains("318 GB"), "orchestrator report: {report}");
 
+    // A terminal opens even with the device at its chat limit: it's how a person fixes a busy machine.
+    if !cfg!(windows) {
+        b.set_policy(homelab, DevicePolicy { max_sessions: 1, ..Default::default() }).await;
+        b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { policy, .. } if policy.max_sessions == 1)).await;
+        let chat = b.open(homelab, "mock", "hello", None).await;
+        let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(chat) && matches!(p, Payload::Error { .. })).await;
+        assert!(matches!(e, Payload::Error { message } if message.contains("at most 1")), "the device is at its limit");
+        let term = b.open(homelab, "terminal", "", None).await;
+        let (_, _, first) = b.until(20, |(s, f, p)| *s == Some(term) && *f == homelab && matches!(p, Payload::AgentUpdate { .. } | Payload::TerminalSnapshot { .. } | Payload::Error { .. })).await;
+        assert!(!matches!(first, Payload::Error { .. }), "the terminal wasn't refused: {first:?}");
+        b.say(term, Payload::SessionClose).await;
+        b.set_policy(homelab, DevicePolicy::default()).await;
+        b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { policy, .. } if policy.max_sessions == DevicePolicy::default().max_sessions)).await;
+    }
+
     // A task without a grant is refused by the host.
     let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None };
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;

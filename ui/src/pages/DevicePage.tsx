@@ -1,13 +1,14 @@
 import type { AgentOption } from "../generated/AgentOption";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
-import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, PanelRight, Settings2, Sparkles, Trash2, X } from "lucide-react";
+import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, PanelRight, Settings2, Sparkles, SquareTerminal, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
 import { ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { SignIn } from "../components/SignIn";
+import { TerminalView } from "../components/TerminalView";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
@@ -689,10 +690,30 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   );
 }
 
+/** A shell on the device, in its home folder. */
+function DeviceTerminal({ device, name, online, admin }: { device: string; name: string; online: boolean; admin: boolean }) {
+  if (!admin || !online)
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center px-6 text-center">
+        <p className="max-w-md text-[15px] leading-relaxed text-muted">
+          {!admin ? "Only admin browsers can open a terminal on a device." : `${name} is offline. The terminal opens when it's back.`}
+        </p>
+      </div>
+    );
+  return (
+    <div className="flex min-h-0 flex-1 p-3">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border">
+        <TerminalView key={device} device={device} cwd="" />
+      </div>
+    </div>
+  );
+}
+
 export function DevicePage() {
   const { id, sid, tab } = useParams();
   const device = useStore((s) => s.roster?.endpoints.find((e) => e.id === id));
   const online = useStore((s) => (id ? s.online.has(id) : false));
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const session = useStore((s) => (sid ? s.sessions[sid] : undefined));
   const [chats, setChats] = useState(false);
   // Wide screens: the chat list is a column that can be hidden for more room.
@@ -710,7 +731,7 @@ export function DevicePage() {
           </Badge>
         )}
         <span className="flex-1" />
-        {tab !== "settings" && (
+        {!tab && (
           <button
             type="button"
             onClick={() => setChats(true)}
@@ -720,7 +741,7 @@ export function DevicePage() {
             <List className="size-4" /> Chats
           </button>
         )}
-        {tab !== "settings" && listHidden && (
+        {!tab && listHidden && (
           <button
             type="button"
             onClick={() => setListHidden(false)}
@@ -737,6 +758,15 @@ export function DevicePage() {
         >
           <MessageSquarePlus className="size-4" /> <span className="hidden sm:inline">New chat</span>
         </Link>
+        {admin && (
+          <Link
+            to={tab === "terminal" ? `/device/${id}` : `/device/${id}/terminal`}
+            className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px]", tab === "terminal" ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
+            title={`A terminal on ${device.name}`}
+          >
+            <SquareTerminal className="size-4" /> <span className="hidden sm:inline">Terminal</span>
+          </Link>
+        )}
         <Link
           to={tab === "settings" ? `/device/${id}` : `/device/${id}/settings`}
           className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px]", tab === "settings" ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
@@ -744,7 +774,9 @@ export function DevicePage() {
           <Settings2 className="size-4" /> <span className="hidden sm:inline">Device settings</span>
         </Link>
       </div>
-      {tab === "settings" ? (
+      {tab === "terminal" ? (
+        <DeviceTerminal device={id} name={device.name} online={online} admin={admin} />
+      ) : tab === "settings" ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <DeviceSettings id={id} />
         </div>

@@ -95,6 +95,8 @@ pub(crate) struct Live {
 /// What survives a `voleryd` restart for each session.
 #[derive(Serialize, Deserialize)]
 struct PersistedSession {
+    #[serde(default)]
+    agent: String,
     sid: String,
     endpoints: Vec<String>,
     keys: Vec<(u32, String)>,
@@ -415,6 +417,7 @@ impl Daemon {
             .iter()
             .map(|(id, l)| PersistedSession {
                 sid: hex(id),
+                agent: l.agent.clone(),
                 endpoints: l.sess.recipients.endpoints.iter().map(hex).collect(),
                 keys: export_keys(&l.sess),
                 orchestrator: l.orchestrator.as_ref().map(hex),
@@ -491,7 +494,7 @@ impl Daemon {
                     task,
                     state: "idle",
                     fleet_token: p.fleet_token,
-                    agent: String::new(),
+                    agent: p.agent,
                     login_for: None,
                     controls_seen: true,
                     preparing: false,
@@ -921,7 +924,9 @@ impl Daemon {
             return;
         };
         let policy = self.policy();
-        let active = self.sessions.len() as u32;
+        // Chats only: a person's terminal is how they fix a busy machine, so it neither counts nor is limited.
+        let active = self.sessions.iter().filter(|(id, l)| **id == sid || l.agent != crate::terminal::AGENT_ID).count() as u32;
+        let is_terminal = agent == crate::terminal::AGENT_ID;
         let refuse = if orchestrator.is_some() && (!policy.orchestrator_may_start || origin.is_none()) {
             Some("This device's settings don't let the orchestrator start chats on it.".to_string())
         } else if orchestrator.is_some_and(|o| !self.roster.entry(&o).is_some_and(|e| e.orchestrator_host)) {
@@ -932,9 +937,9 @@ impl Daemon {
                 None => Some("The orchestrator didn't show that you approved this task (no signed task grant), so this device won't run it.".to_string()),
                 Some(g) => volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, now_s()).err().map(|e| format!("This device didn't accept the task's approval (task grant): {e}.")),
             }
-        } else if active > policy.max_sessions {
+        } else if !is_terminal && active > policy.max_sessions {
             Some(format!("This device runs at most {} chats at once. Stop one, then try again.", policy.max_sessions))
-        } else if !policy.allowed_agents.is_empty() && !policy.allowed_agents.contains(&agent) {
+        } else if !is_terminal && !policy.allowed_agents.is_empty() && !policy.allowed_agents.contains(&agent) {
             Some(format!("This device's settings don't allow the agent {agent:?}."))
         } else {
             None
