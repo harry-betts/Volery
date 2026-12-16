@@ -144,7 +144,7 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
           ) : (
             <span className="flex items-center gap-2">
               <CheckCircle2 className="size-4 text-ok" /> Version {st.version}
-              {server === st.version ? ", the same as your server" : server ? `. Your server is on ${server}.` : ""}
+              {server && server !== st.version ? `. Your server is on ${server}.` : ""}
             </span>
           )}
         </div>

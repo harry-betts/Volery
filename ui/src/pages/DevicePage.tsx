@@ -315,7 +315,7 @@ function NewChat({ device }: { device: string }) {
           <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Start a chat with {name}</h2>
           {(!online || !agents.length) && (
             <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
-              {!online ? "This device is offline. Your message will wait for it." : "No agents found. Install one from Device settings."}
+              {!online ? "This device is offline. Your message will wait for it." : "No agents found. Copy an install command from Device settings and run it in the terminal."}
             </p>
           )}
           {current?.signed_in === false && (
