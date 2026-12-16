@@ -40,6 +40,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [platform, setPlatform] = useState<Platform>(guessPlatform);
+  const [confirmStop, setConfirmStop] = useState(false);
   const pending = useStore((s) => (code ? s.enrolPending.find((p) => p.token === code.token) : undefined));
 
   const newCode = useCallback(() => {
@@ -75,6 +76,16 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
     );
   }, [pending, verified]);
 
+  // Once a device has checked in, a stray click, Escape or reload would throw the attempt away.
+  const joining = !!(pending || verified) && !done;
+  const requestClose = () => (joining ? setConfirmStop(true) : onClose());
+  useEffect(() => {
+    if (!joining) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [joining]);
+
   const origin = location.origin;
   const commands = useMemo(
     () =>
@@ -103,7 +114,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <Modal title={done ? "Device added" : verified ? "Approve this device?" : "Add a device"} onClose={onClose} wide>
+    <Modal title={done ? "Device added" : verified ? "Approve this device?" : "Add a device"} onClose={requestClose} wide>
       {error && <p className="mb-4 text-[14px] text-danger">{error}</p>}
       {done ? (
         <div className="flex flex-col items-center py-6 text-center">
@@ -132,7 +143,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
             <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <div className="flex justify-end gap-2">
-            <Button onClick={onClose}>Cancel</Button>
+            <Button onClick={requestClose}>Cancel</Button>
             <Button variant="primary" disabled={busy} onClick={() => void approve()}>
               {busy ? <Spinner /> : "Codes match, add device"}
             </Button>
@@ -189,9 +200,24 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
                 <RefreshCw className="size-4" /> Get a new code
               </Button>
             )}
-            <Button onClick={onClose}>Close</Button>
+            <Button onClick={requestClose}>Close</Button>
           </div>
         </div>
+      )}
+      {confirmStop && joining && (
+        <Modal title="Stop adding this device?" onClose={() => setConfirmStop(false)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            {verified?.hostname ?? "The device"} is waiting for your approval. If you stop now it won't be added, and you'll need a new code to try again.
+          </p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button variant="danger" onClick={onClose}>
+              Stop adding
+            </Button>
+            <Button variant="primary" onClick={() => setConfirmStop(false)}>
+              Keep going
+            </Button>
+          </div>
+        </Modal>
       )}
     </Modal>
   );
