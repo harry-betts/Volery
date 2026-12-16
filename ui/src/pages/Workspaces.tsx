@@ -3,15 +3,15 @@
 
 import clsx from "clsx";
 import { FolderGit2, FolderOpen, GitBranch, Plus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { AddDevice } from "../components/AddDevice";
 import { FolderPicker } from "../components/DeviceTools";
 import { Composer } from "../components/Chat";
-import { type WorkspaceRow, errText, listWorkspaces } from "../components/Workspace";
+import { type WorkspaceRow, listWorkspaces } from "../components/Workspace";
 import { Button, Empty, Field, Modal, PageHeader, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
-import { liveDevices, pendingApprovals, timeAgo, toast, useStore } from "../lib/store";
+import { liveDevices, pendingApprovals, timeAgo, useStore } from "../lib/store";
 
 type Item = WorkspaceRow & { device: string };
 type Column = "approval" | "running" | "review" | "idle";
@@ -118,8 +118,10 @@ export function Workspaces() {
   const names = useStore((s) => Object.fromEntries((s.roster?.endpoints ?? []).map((e) => [e.id, e.name])));
   const sessions = useStore((s) => s.sessions);
   const waiting = useStore((s) => new Set(pendingApprovals(s).map((a) => a.session.id)));
-  const [items, setItems] = useState<Item[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  // Each device answers in its own time: one that doesn't mustn't hold up the rest.
+  const [answers, setAnswers] = useState<Record<string, Item[] | "failed">>({});
+  const [asking, setAsking] = useState<string[]>([]);
+  const round = useRef(0);
   const [creating, setCreating] = useState(false);
   const [adding, setAdding] = useState(false);
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
@@ -131,22 +133,36 @@ export function Workspaces() {
     .join(",");
   const load = useCallback(() => {
     const ids = onlineIds ? onlineIds.split(",") : [];
-    setBusy(true);
-    Promise.all(
-      ids.map((d) =>
-        listWorkspaces(d).then(
-          (rows) => rows.map((r) => ({ ...r, device: d })),
-          () => [] as Item[],
-        ),
-      ),
-    )
-      .then(
-        (all) => setItems(all.flat()),
-        (e) => toast(errText(e), "error"),
-      )
-      .finally(() => setBusy(false));
+    const mine = ++round.current;
+    setAsking(ids);
+    for (const d of ids) {
+      listWorkspaces(d)
+        .then(
+          (rows): Item[] | "failed" => (rows ?? []).map((r) => ({ ...r, device: d })),
+          () => "failed" as const,
+        )
+        .then((answer) => {
+          if (round.current !== mine) return;
+          setAnswers((a) => ({ ...a, [d]: answer }));
+          setAsking((w) => w.filter((x) => x !== d));
+        });
+    }
   }, [onlineIds]);
   useEffect(load, [load]);
+
+  const ids = onlineIds ? onlineIds.split(",") : [];
+  const items = ids.flatMap((d) => {
+    const a = answers[d];
+    return Array.isArray(a) ? a : [];
+  });
+  const busy = asking.length > 0;
+  // Nothing to show until the first device has answered.
+  const loading = busy && !ids.some((d) => answers[d] !== undefined);
+  const list = (xs: string[]) => xs.map((d) => names[d] ?? "a device").join(", ");
+  const silent = ids.filter((d) => answers[d] === "failed" && !asking.includes(d));
+  const notes = [busy && `Waiting for ${list(asking)}…`, silent.length > 0 && `Not responding: ${list(silent)}.`, offline.length > 0 && `Offline: ${offline.join(", ")}.`]
+    .filter(Boolean)
+    .join(" ");
 
   const column = (it: Item): Column => {
     const ss = it.workspace.sessions;
@@ -173,9 +189,7 @@ export function Workspaces() {
           )
         }
       />
-      {onlineIds && offline.length > 0 && items !== null && items.length > 0 && (
-        <p className="mb-3 text-[13px] text-muted">Offline: {offline.join(", ")}. Their workspaces aren't shown.</p>
-      )}
+      {items.length > 0 && notes && <p className="mb-3 text-[13px] text-muted">{notes}</p>}
       {devices.length === 0 ? (
         <Empty
           title="No devices yet"
@@ -187,11 +201,13 @@ export function Workspaces() {
             )
           }
         />
-      ) : items === null ? (
-        <Spinner />
+      ) : loading ? (
+        <p className="flex items-center gap-2.5 text-[14px] text-muted">
+          <Spinner /> Waiting for {list(asking)}…
+        </p>
       ) : items.length === 0 ? (
         <Empty
-          title="No workspaces yet"
+          title={silent.length > 0 && silent.length === ids.length ? "Couldn't load workspaces" : "No workspaces yet"}
           action={
             onlineIds && (
               <Button onClick={() => setCreating(true)}>
@@ -200,7 +216,7 @@ export function Workspaces() {
             )
           }
         >
-          {onlineIds ? offline.length > 0 && `Offline: ${offline.join(", ")}.` : "Your devices are offline."}
+          {onlineIds ? notes : "Your devices are offline."}
         </Empty>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
