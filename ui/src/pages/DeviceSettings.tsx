@@ -534,6 +534,15 @@ function PermissionSelect({ value, onChange }: { value: PermissionDefault; onCha
   );
 }
 
+type TaskAsk = PermissionDefault | "ask_all";
+const TASK_ASK_LABEL: Record<TaskAsk, string> = {
+  ask: "Ask me about dangerous actions",
+  ask_all: "Ask me about everything",
+  allow: PERMISSION_LABEL.allow,
+  deny: PERMISSION_LABEL.deny,
+};
+const taskAsk = (p: DevicePolicy): TaskAsk => (p.orchestrated_permission === "ask" && p.orchestrated_ask_all ? "ask_all" : p.orchestrated_permission);
+
 /** Folders agents may work in: a list, not comma syntax. */
 function FolderList({ device, online, value, onChange }: { device: string; online: boolean; value: string[]; onChange: (v: string[]) => void }) {
   const [text, setText] = useState("");
@@ -603,14 +612,14 @@ function FolderList({ device, online, value, onChange }: { device: string; onlin
 }
 
 /** Read-only view of a policy, for member browsers. */
-function PolicySummary({ p, agentNames }: { p: DevicePolicy; agentNames: Record<string, string> }) {
+function PolicySummary({ p, agentNames, dangerousOnly }: { p: DevicePolicy; agentNames: Record<string, string>; dangerousOnly: boolean }) {
   const kinds = KINDS.filter(([k]) => p.auto_allow_kinds.includes(k)).map(([, l]) => l);
   return (
     <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-[14px] sm:grid-cols-[220px_1fr]">
       <dt className="text-muted">Risky actions in your chats</dt>
       <dd>{PERMISSION_LABEL[p.default_permission]}</dd>
       <dt className="text-muted">In chats the orchestrator starts</dt>
-      <dd>{p.orchestrator_may_start ? PERMISSION_LABEL[p.orchestrated_permission] : "Not allowed"}</dd>
+      <dd>{p.orchestrator_may_start ? (dangerousOnly ? TASK_ASK_LABEL[taskAsk(p)] : PERMISSION_LABEL[p.orchestrated_permission]) : "Not allowed"}</dd>
       <dt className="text-muted">Always allowed</dt>
       <dd>{kinds.length ? kinds.join(", ") : "Nothing"}</dd>
       <dt className="text-muted">Folders</dt>
@@ -628,6 +637,8 @@ function PolicySummary({ p, agentNames }: { p: DevicePolicy; agentNames: Record<
 function PolicyEditor({ id, name, online, admin }: { id: string; name: string; online: boolean; admin: boolean }) {
   const current = useStore((s) => s.info[id]?.policy);
   const agents = useStore((s) => s.info[id]?.agents ?? []);
+  // voleryd 0.1.6 and later can ask only about dangerous actions in tasks.
+  const dangerousOnly = useStore((s) => versionAtLeast(s.info[id]?.version, [0, 1, 6]));
   // The policy the form started from, and the edits on top of it.
   const [base, setBase] = useState<DevicePolicy | null>(current ?? null);
   const [p, setP] = useState<DevicePolicy | null>(current ?? null);
@@ -664,7 +675,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
   if (!admin) {
     return (
       <div className="flex flex-col gap-3">
-        <PolicySummary p={p} agentNames={Object.fromEntries(agents.map((a) => [a.id, a.name]))} />
+        <PolicySummary dangerousOnly={dangerousOnly} p={p} agentNames={Object.fromEntries(agents.map((a) => [a.id, a.name]))} />
         <p className="text-[13px] text-muted">{MEMBER_NOTE}</p>
       </div>
     );
@@ -696,9 +707,36 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
         <Field label="When you start a chat, risky actions…">
           <PermissionSelect value={p.default_permission} onChange={(v) => edit({ default_permission: v })} />
         </Field>
-        <Field label="When the orchestrator starts one…" hint="Stricter by default: these come from an AI, not you.">
-          <PermissionSelect value={p.orchestrated_permission} onChange={(v) => edit({ orchestrated_permission: v })} />
-        </Field>
+        {dangerousOnly ? (
+          <Field
+            label="When a task starts one…"
+            hint={
+              taskAsk(p) === "ask" ? "Everyday commands just run. Deleting things, sudo, stopping services, pushing code and touching keys or system files still ask." : undefined
+            }
+          >
+            <select
+              className={inputClass}
+              value={taskAsk(p)}
+              onChange={(e) =>
+                edit(
+                  e.target.value === "ask_all"
+                    ? { orchestrated_permission: "ask", orchestrated_ask_all: true }
+                    : { orchestrated_permission: e.target.value as PermissionDefault, orchestrated_ask_all: false },
+                )
+              }
+            >
+              {(Object.keys(TASK_ASK_LABEL) as TaskAsk[]).map((k) => (
+                <option key={k} value={k}>
+                  {TASK_ASK_LABEL[k]}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ) : (
+          <Field label="When the orchestrator starts one…">
+            <PermissionSelect value={p.orchestrated_permission} onChange={(v) => edit({ orchestrated_permission: v })} />
+          </Field>
+        )}
       </div>
       <div>
         <div className="text-[13.5px] font-medium">Always allow</div>
@@ -969,4 +1007,10 @@ function DeviceSettingsFor({ id }: { id: string }) {
  * never carries over a half-edited policy or name. */
 export function DeviceSettings({ id }: { id: string }) {
   return <DeviceSettingsFor key={id} id={id} />;
+}
+
+function versionAtLeast(v: string | undefined, min: [number, number, number]) {
+  const n = (v ?? "").split(".").map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < 3; i++) if ((n[i] ?? 0) !== min[i]) return (n[i] ?? 0) > min[i];
+  return true;
 }

@@ -682,6 +682,35 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(60, is_turn_end(osid)).await;
     assert!(b.text_of(osid).contains("318 GB"), "orchestrator reported the result: {}", b.text_of(osid));
 
+    // An everyday command in a task's chat doesn't wait for anyone.
+    for done in [osid, child] {
+        b.say(done, Payload::SessionClose).await;
+        b.until(30, |(s, _, p)| *s == Some(done) && matches!(p, Payload::SessionEnd { .. })).await;
+    }
+    let grant = volery_core::grant::sign(
+        &b.acct.identity,
+        &TaskGrantBody { task_id: "t5".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600 },
+    )
+    .unwrap();
+    let task = TaskSpec {
+        task_id: "t5".into(),
+        devices: vec![TaskDevice { id: volery_core::id_hex(&nas), name: "NAS".into(), notes: String::new(), agents: vec!["mock".into()] }],
+        max_sessions: 2,
+        max_minutes: 10,
+        grant: Some(grant),
+    };
+    let osid5 = b.open(homelab, "mock", "check the uptime", Some(task)).await;
+    let (quiet, _, _) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid5) && matches!(p, Payload::SessionOpen { origin: Some(o), .. } if o.task_id == "t5")).await;
+    let quiet = quiet.unwrap();
+    // No approval from us: it finishes by itself.
+    b.until(60, is_turn_end(osid5)).await;
+    assert!(b.text_of(quiet).contains("up for 41 days"), "the device's chat ran the command: {}", b.text_of(quiet));
+    assert!(!b.log.iter().any(|(s, _, p)| *s == Some(quiet) && matches!(p, Payload::PermissionRequest { .. })), "nothing asked");
+    for done in [osid5, quiet] {
+        b.say(done, Payload::SessionClose).await;
+        b.until(30, |(s, _, p)| *s == Some(done) && matches!(p, Payload::SessionEnd { .. })).await;
+    }
+
     // ---- the built-in orchestrator, with "your own key" (a fake provider) ----
     let (api, seen) = fake_anthropic().await;
     let cfg = b
@@ -714,12 +743,10 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     // The orchestrating device can be one of the task's devices: it gets a chat
     // of its own like the others, and reports back to the orchestrator.
     // (The earlier tasks end first: the device only runs a few chats at once.)
-    for done in [osid, osid2] {
+    for done in [osid2] {
         b.say(done, Payload::SessionClose).await;
         b.until(30, |(s, _, p)| *s == Some(done) && matches!(p, Payload::SessionEnd { .. })).await;
     }
-    b.say(child, Payload::SessionClose).await;
-    b.until(30, |(s, _, p)| *s == Some(child) && matches!(p, Payload::SessionEnd { .. })).await;
     let hl = volery_core::id_hex(&homelab);
     let grant = volery_core::grant::sign(
         &b.acct.identity,

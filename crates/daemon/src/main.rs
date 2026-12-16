@@ -18,6 +18,7 @@ mod acp;
 mod agent;
 mod byok;
 mod config;
+mod danger;
 mod fleet;
 mod ipc;
 mod mock;

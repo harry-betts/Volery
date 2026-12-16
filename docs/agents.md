@@ -307,7 +307,7 @@ What to expect:
 - Calls go from the machine to the provider with your key, and you pay the provider directly.
 - Your key is sent end-to-end encrypted to the machine and stored only there, readable only by your user. The web app can see whether a key is saved, never the key itself.
 - The orchestrator's only tools are the ones for the task: it can start and follow chats on the devices you picked, within the task's limits on chats and time. It can't run commands or touch files itself; for work on the host, pick the host as one of the task's devices.
-- It can't approve anything. When a device asks for permission, you answer.
+- Its own tools never ask for approval. On the devices, only actions that look dangerous ask (each device can be set to ask about everything), and it can't approve those: you answer.
 - A task stops once it has used 2 million tokens (input and output together).
 - With newer Claude models, if the model declines a request, Anthropic retries it on another model automatically.
 

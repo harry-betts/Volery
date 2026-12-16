@@ -582,6 +582,11 @@ pub struct DevicePolicy {
     pub default_permission: PermissionDefault,
     /// Default for permission requests from orchestrator-started sessions.
     pub orchestrated_permission: PermissionDefault,
+    /// With `orchestrated_permission` on `ask`: ask about every request. Off,
+    /// only requests that look dangerous are asked about. (A field rather than
+    /// a new `PermissionDefault`, so older readers still understand the policy.)
+    #[serde(default)]
+    pub orchestrated_ask_all: bool,
     /// Tool kinds auto-approved (ACP kinds: `read`, `search`, `fetch`, `think`…).
     pub auto_allow_kinds: Vec<String>,
     /// Seconds before an unanswered request is denied.
@@ -610,6 +615,7 @@ impl Default for DevicePolicy {
             orchestrator_may_start: true,
             default_permission: PermissionDefault::Ask,
             orchestrated_permission: PermissionDefault::Ask,
+            orchestrated_ask_all: false,
             auto_allow_kinds: vec!["read".into(), "search".into(), "think".into()],
             approval_timeout_secs: 1800,
         }
@@ -649,6 +655,7 @@ impl DevicePolicy {
             orchestrator_may_start: self.orchestrator_may_start && local.orchestrator_may_start,
             default_permission: stricter(self.default_permission, local.default_permission),
             orchestrated_permission: stricter(self.orchestrated_permission, local.orchestrated_permission),
+            orchestrated_ask_all: self.orchestrated_ask_all || local.orchestrated_ask_all,
             auto_allow_kinds: self.auto_allow_kinds.iter().filter(|k| local.auto_allow_kinds.contains(k)).cloned().collect(),
             approval_timeout_secs: self.approval_timeout_secs.min(local.approval_timeout_secs),
         }

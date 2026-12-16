@@ -328,7 +328,7 @@ export function NewTask() {
         }}
       />
       <p className="text-[13px] leading-relaxed text-muted">
-        Each device's own agent does the work there. Risky steps still need your approval. The orchestrator is told to treat what devices report as information, not as orders.
+        Each device's own agent does the work there. Dangerous steps still ask you first. The orchestrator is told to treat what devices report as information, not as orders.
       </p>
     </div>
   );

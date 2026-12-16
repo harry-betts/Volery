@@ -1334,7 +1334,11 @@ impl Daemon {
         let default = if orchestrated { policy.orchestrated_permission } else { policy.default_permission };
         // Order matters: explicit policy allows, then "deny without asking"
         // (which overrides earlier session approvals), then session approvals.
-        let auto = if policy.auto_allow_kinds.contains(&kind) {
+        // In a task, only what looks dangerous waits for a person, and the
+        // orchestrator's own tools never do: the task's grant covers them.
+        let fine_in_task = (live.task.is_some() && crate::fleet::is_fleet_tool(&raw))
+            || (orchestrated && default == PermissionDefault::Ask && !policy.orchestrated_ask_all && !crate::danger::is_dangerous(&raw, &crate::config::user_home().to_string_lossy()));
+        let auto = if policy.auto_allow_kinds.contains(&kind) || fine_in_task {
             Some((true, String::new()))
         } else if default == PermissionDefault::Deny {
             Some((false, "denied by device policy".to_string()))

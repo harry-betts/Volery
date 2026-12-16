@@ -85,7 +85,7 @@ A request nobody answers is denied after a while (30 minutes unless you change i
 Each device has its own rules. Open the device and choose **Device settings**, then go to **Permissions**:
 
 - **When you start a chat, risky actions…**: **Ask me**, **Allow without asking** or **Deny without asking**.
-- **When the orchestrator starts one…**: the same choice for chats an orchestrator opens as part of a task. Stricter by default, because the request comes from an AI, not you.
+- **When a task starts one…**: the same for chats an orchestrator opens as part of a task, plus **Ask me about dangerous actions**, which is the default. Everyday commands (`docker ps`, `df -h`, running tests) and edits to ordinary files in your home folder just run. Deleting things, `sudo`, stopping or restarting services, pushing code, piping a download into a shell, and touching keys, dotfiles or system files still ask. Choose **Ask me about everything** to approve each command and edit.
 - **Always allow**: kinds of action that never need asking, such as **Read files**, **Search** or **Run commands**.
 - **Folders agents may work in**: by default, only the home folder and its subfolders.
 - **Max chats at once**, **Deny unanswered requests after (minutes)**, **The orchestrator may start chats here**, and **Allowed agents**.
@@ -141,7 +141,7 @@ The task opens with the orchestrator's chat on the left and its device chats und
 - **Hide devices** gives the orchestrator's chat more room.
 - When a task has ended, **New task with these devices** starts another.
 
-Each device still applies its own permission rules, so risky steps in a task still come to you. A device only takes part while **The orchestrator may start chats here** is on in its permissions (it is by default).
+Each device still applies its own permission rules. By default a task only stops to ask you about dangerous steps; the orchestrator's own work (looking at your devices, starting and following their chats) never asks. A device only takes part while **The orchestrator may start chats here** is on in its permissions (it is by default).
 
 <details>
 <summary>Help the orchestrator, and use the built-in orchestrator</summary>

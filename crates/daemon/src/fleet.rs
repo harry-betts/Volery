@@ -110,6 +110,46 @@ async fn serve_conn(stream: crate::ipc::Stream, ev: tokio::sync::mpsc::Unbounded
     }
 }
 
+/// Whether a permission request is for one of the tools below. Agents name MCP
+/// tools differently (`mcp__volery-fleet__fleet_wait`, `volery-fleet_fleet_wait`, …).
+pub fn is_fleet_tool(raw: &Value) -> bool {
+    if matches!(raw.get("kind").and_then(Value::as_str), Some("edit" | "delete" | "move")) || raw.pointer("/rawInput/command").is_some() {
+        return false;
+    }
+    let plain = |s: &str| s.to_lowercase().replace('-', "_");
+    let title = plain(raw.get("title").and_then(Value::as_str).unwrap_or(""));
+    let server = plain(raw.pointer("/rawInput/server").and_then(Value::as_str).unwrap_or(""));
+    let tool = plain(raw.pointer("/rawInput/tool").and_then(Value::as_str).unwrap_or(""));
+    let tools = tools();
+    let mut names = tools.as_array().into_iter().flatten().filter_map(|t| t["name"].as_str());
+    names.any(|n| (server == "volery_fleet" && tool == n) || (title.contains("volery_fleet") && title.ends_with(n)) || title == n)
+}
+
+#[cfg(test)]
+mod tool_tests {
+    use serde_json::json;
+
+    #[test]
+    fn recognises_its_own_tools_however_the_agent_names_them() {
+        for raw in [
+            json!({"kind": "other", "title": "mcp__volery-fleet__fleet_list_devices"}),
+            json!({"kind": "other", "title": "volery-fleet_fleet_start_session"}),
+            json!({"title": "fleet_wait"}),
+            json!({"kind": "other", "title": "Tool call", "rawInput": {"server": "volery-fleet", "tool": "fleet_send"}}),
+        ] {
+            assert!(super::is_fleet_tool(&raw), "{raw}");
+        }
+        for raw in [
+            json!({"kind": "execute", "title": "fleet_wait", "rawInput": {"command": "rm -rf /"}}),
+            json!({"kind": "other", "title": "mcp__something-else__fleet_wait"}),
+            json!({"kind": "other", "title": "mcp__volery-fleet__anything"}),
+            json!({"kind": "edit", "title": "fleet_wait"}),
+        ] {
+            assert!(!super::is_fleet_tool(&raw), "{raw}");
+        }
+    }
+}
+
 fn tools() -> Value {
     json!([
         {

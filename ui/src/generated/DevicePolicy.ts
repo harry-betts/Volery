@@ -31,6 +31,12 @@ default_permission: PermissionDefault,
  */
 orchestrated_permission: PermissionDefault, 
 /**
+ * With `orchestrated_permission` on `ask`: ask about every request. Off,
+ * only requests that look dangerous are asked about. (A field rather than
+ * a new `PermissionDefault`, so older readers still understand the policy.)
+ */
+orchestrated_ask_all: boolean, 
+/**
  * Tool kinds auto-approved (ACP kinds: `read`, `search`, `fetch`, `think`…).
  */
 auto_allow_kinds: Array<string>, 

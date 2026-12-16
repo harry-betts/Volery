@@ -10,7 +10,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
 - **Your browsers hold the keys.** The server never has them. Each browser and each machine has its own keys.
 - **The server can't pretend to be you.** Everything is signed by the browser or machine that sent it. The server can't forge a message, an approval or a new device.
 - **If your server is hacked,** the attacker still can't read your chats or add a device. They can see *metadata* (who talks to whom, when, and roughly how much), and they could serve a tampered web app that steals keys from the browser loading it. See [what Volery can't protect against](#what-volery-cant-protect-against).
-- **Agents ask before running commands or editing files**, unless your device policy says otherwise. You answer in the browser. (Reading and searching are allowed by default.)
+- **Agents ask before running commands or editing files**, unless your device policy says otherwise. You answer in the browser. (Reading and searching are allowed by default, and chats that are part of a task only ask about actions that look dangerous.)
 - **Keep your recovery key safe.** It's the one thing that can restore your account if you lose every browser. Anyone who has it can take over the account and read your history. Store it offline, like a master password.
 - **It's built for the long term.** The encryption and signatures are *post-quantum*: they combine a well-tested classical algorithm with a new one designed to resist future quantum computers. An attacker would have to break both.
 
@@ -52,6 +52,8 @@ Agents run on your machines with the permissions of the user that runs `voleryd`
   - whether the orchestrator may start chats on this machine;
   - what happens to agent requests: ask a person, allow without asking, or deny without asking (separately for chats you start and chats the orchestrator starts);
   - which kinds of request are always allowed. By default that's reading, searching and thinking.
+
+  For chats started by a task, "ask" means "ask about what looks dangerous" unless you choose **Ask me about everything**. What looks dangerous is decided on the device from the command or path, by a list (`crates/daemon/src/danger.rs`). It is there to catch mistakes; it isn't a sandbox, and a determined agent can write a command no list recognises.
 
   "Deny without asking" overrides any earlier "allow for this session". The kinds on the always-allowed list are still allowed.
 - **Local policy.** The machine's owner can add a local file, `policy.local.json`, that only tightens the account policy, never loosens it. If the two disagree completely, the result is "nothing allowed", never "everything allowed".

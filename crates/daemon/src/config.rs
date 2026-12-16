@@ -137,7 +137,14 @@ impl Paths {
     pub fn local_policy(&self) -> DevicePolicy {
         let p = self.p("policy.local.json");
         match std::fs::read(&p) {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
+            Ok(b) => serde_json::from_slice(&b).map(|mut policy: DevicePolicy| {
+                // A file that says "ask" and was written before there were two kinds of asking means all of it.
+                let said = serde_json::from_slice::<serde_json::Value>(&b).is_ok_and(|v| v.get("orchestrated_ask_all").is_some());
+                if !said && policy.orchestrated_permission == volery_protocol::payload::PermissionDefault::Ask {
+                    policy.orchestrated_ask_all = true;
+                }
+                policy
+            }).unwrap_or_else(|e| {
                 tracing::error!("{}: {e}; refusing everything until fixed", p.display());
                 DevicePolicy { allowed_agents: vec!["__none__".into()], max_sessions: 0, orchestrator_may_start: false, ..Default::default() }
             }),
@@ -149,6 +156,7 @@ impl Paths {
                 orchestrator_may_start: true,
                 default_permission: volery_protocol::payload::PermissionDefault::Allow,
                 orchestrated_permission: volery_protocol::payload::PermissionDefault::Allow,
+                orchestrated_ask_all: false,
                 auto_allow_kinds: ["read", "search", "think", "fetch", "edit", "execute", "delete", "move", "other"].map(String::from).to_vec(),
                 approval_timeout_secs: u32::MAX,
             },

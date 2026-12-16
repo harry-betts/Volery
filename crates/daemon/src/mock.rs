@@ -181,6 +181,19 @@ async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled:
         }
     }
 
+    // An everyday command, for trying what doesn't need approval.
+    if lower.contains("uptime") {
+        let call = json!({"toolCallId": "exec-up", "title": "Run command", "kind": "execute", "rawInput": {"command": "uptime"}});
+        update(&out, &sid, json!({"sessionUpdate": "tool_call", "toolCallId": "exec-up", "title": "Run command", "kind": "execute", "status": "pending", "rawInput": {"command": "uptime"}})).await;
+        let r = ask(&out, &waiters, &next, json!({"sessionId": sid, "toolCall": call, "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}, {"optionId": "reject", "name": "Reject", "kind": "reject_once"}]})).await;
+        let ok = r.pointer("/outcome/optionId").and_then(Value::as_str) == Some("allow");
+        update(&out, &sid, json!({"sessionUpdate": "tool_call_update", "toolCallId": "exec-up", "status": if ok {"completed"} else {"failed"},
+            "content": [{"type": "content", "content": {"type": "text", "text": if ok {"up 41 days"} else {"Permission denied"}}}]})).await;
+        if !say(&out, &sid, if ok { "It has been up for 41 days." } else { "I wasn't allowed to check." }, &cancelled, delay).await {
+            return "cancelled";
+        }
+    }
+
     if (lower.contains("markdown") || lower.contains("format")) && !say(&out, &sid, MARKDOWN_SAMPLE, &cancelled, delay).await {
         return "cancelled";
     }
