@@ -13,6 +13,18 @@ case $mode in xcode | ipa | sim) ;; *) echo "usage: scripts/build-ios.sh [xcode|
 xcodebuild -version >/dev/null 2>&1 || { echo "error: install Xcode from the App Store and open it once" >&2; exit 1; }
 cargo tauri --version >/dev/null 2>&1 || cargo install tauri-cli --version '^2' --locked
 
+# Without Homebrew, Tauri fails trying to install CocoaPods and libimobiledevice,
+# neither of which this app uses. Stand-ins satisfy its check.
+if ! command -v brew >/dev/null; then
+  command -v xcodegen >/dev/null || { echo "error: install XcodeGen (https://github.com/yonaskolb/XcodeGen)" >&2; exit 1; }
+  stubs=$(mktemp -d)
+  for t in pod idevicesyslog; do
+    command -v $t >/dev/null || { printf '#!/bin/sh\nexit 0\n' > "$stubs/$t" && chmod +x "$stubs/$t"; }
+  done
+  PATH=$PATH:$stubs
+  export PATH
+fi
+
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim wasm32-unknown-unknown
 [ -d ui/node_modules ] || npm --prefix ui ci
 npm --prefix ui run -s wasm
