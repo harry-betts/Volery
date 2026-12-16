@@ -152,7 +152,10 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [version, linux, macos, windows, ui]
+    # Last, and only if everything else worked, the server image included:
+    # devices update themselves as soon as this exists.
+    needs: [version, linux, macos, windows, ui, image, image-manifest]
+    if: ${{ !cancelled() && !failure() && needs.image.result == 'success' && (needs.image-manifest.result == 'success' || github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,14 +179,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" artifacts/* --title "Volery $GITHUB_REF_NAME" --generate-notes --verify-tag
 
+  # Packs the Linux binaries and web app built above into the server image
+  # (nothing is compiled again), and starts it before it's pushed.
   image:
     name: Server image (${{ matrix.platform }})
-    needs: version
+    needs: [version, linux, ui]
     strategy:
       matrix:
         include:
-          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64 }
-          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64 }
+          - { platform: linux/amd64, runner: ubuntu-latest, arch: amd64, cpu: x86_64 }
+          - { platform: linux/arm64, runner: ubuntu-24.04-arm, arch: arm64, cpu: aarch64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     permissions:
@@ -191,7 +196,41 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-linux-${{ matrix.cpu }}
+          path: built
+      - uses: actions/download-artifact@v4
+        with:
+          name: bin-ui
+          path: built
+      - name: Lay out the image's contents
+        run: |
+          mkdir -p prebuilt/bin prebuilt/downloads prebuilt/ui
+          install -m 755 built/volery-server-linux-${{ matrix.cpu }} prebuilt/bin/volery-server
+          install -m 755 built/voleryd-linux-${{ matrix.cpu }} prebuilt/downloads/
+          cp deploy/install.sh deploy/install.ps1 prebuilt/downloads/
+          (cd prebuilt/downloads && sha256sum voleryd-* install.sh install.ps1 > SHA256SUMS)
+          tar -xzf built/volery-ui.tar.gz -C prebuilt/ui
       - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          build-args: ASSETS=prebuilt
+          load: true
+          tags: volery:check
+      - name: The server starts and serves the app, the API and device downloads
+        run: |
+          docker run -d --name volery-check -p 127.0.0.1:7878:7878 volery:check
+          trap 'docker logs volery-check; docker rm -f volery-check' EXIT
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:7878/healthz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7878/ | grep -q '<title>'
+          curl -fsS http://127.0.0.1:7878/v1/version | grep -qF '${{ needs.version.outputs.version }}'
+          curl -fsS http://127.0.0.1:7878/download/install.sh | head -n 1 | grep -q '^#!/bin/sh'
+          curl -fsS http://127.0.0.1:7878/download/install.ps1 | grep -q 'Volery device installer'
+          curl -fsS -o voleryd http://127.0.0.1:7878/download/voleryd-linux-${{ matrix.cpu }}
+          cmp voleryd built/voleryd-linux-${{ matrix.cpu }}
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -203,6 +242,7 @@ jobs:
           context: .
           file: deploy/Dockerfile
           platforms: ${{ matrix.platform }}
+          build-args: ASSETS=prebuilt
           labels: |
             org.opencontainers.image.source=https://github.com/harry-betts/Volery
             org.opencontainers.image.version=${{ needs.version.outputs.version }}
@@ -220,7 +260,7 @@ jobs:
   image-manifest:
     name: Server image (tags)
     if: github.ref_type == 'tag'
-    needs: [version, image]
+    needs: [version, linux, macos, windows, ui, image]
     runs-on: ubuntu-latest
     permissions:
       packages: write

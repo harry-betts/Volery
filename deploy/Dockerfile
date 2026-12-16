@@ -10,6 +10,11 @@
 # the installers download voleryd from the GitHub release of the server's
 # version; see docs/self-hosting.md, "Devices on other platforms".
 
+# ASSETS=source (the default) compiles everything here. The release workflow
+# has already compiled it all, so it passes ASSETS=prebuilt and a prebuilt/
+# folder holding bin/, downloads/ and ui/.
+ARG ASSETS=source
+
 FROM rust:1-bookworm AS rust
 RUN apt-get update && apt-get install -y --no-install-recommends cmake clang && rm -rf /var/lib/apt/lists/*
 RUN rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli --version 0.2.130 --locked
@@ -47,12 +52,22 @@ COPY crates/protocol/bindings /src/crates/protocol/bindings
 COPY --from=rust /out/pkg src/core/pkg
 RUN npm run build
 
+FROM debian:bookworm-slim AS assets-source
+COPY --from=rust /src/target/release/volery-server /assets/bin/
+COPY --from=device /out/ /assets/downloads/
+COPY --from=ui /src/ui/dist /assets/ui/
+
+FROM debian:bookworm-slim AS assets-prebuilt
+COPY prebuilt /assets/
+
+FROM assets-${ASSETS} AS assets
+
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home /data volery && mkdir -p /data /srv/downloads && chown volery /data
-COPY --from=rust /src/target/release/volery-server /usr/local/bin/
-COPY --from=device /out/ /srv/downloads/
-COPY --from=ui /src/ui/dist /srv/ui
+COPY --from=assets /assets/bin/volery-server /usr/local/bin/
+COPY --from=assets /assets/downloads/ /srv/downloads/
+COPY --from=assets /assets/ui/ /srv/ui/
 ENV VOLERY_LISTEN=0.0.0.0:7878 VOLERY_DB=/data/volery.db VOLERY_UI_DIR=/srv/ui VOLERY_DOWNLOADS_DIR=/srv/downloads
 USER volery
 VOLUME /data

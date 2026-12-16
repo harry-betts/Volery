@@ -121,8 +121,34 @@ jobs:
       - name: Installer upgrade paths
         run: sh scripts/test-install.sh
 
+  # The image takes ~9 minutes to build, so it's only built here when what
+  # builds it changed. Releases always build and test it before publishing.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docker: ${{ steps.c.outputs.docker }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: c
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          docker=false
+          if ! files=$(git diff --name-only "$BASE" HEAD); then
+            docker=true # can't tell (new branch, force push): build it
+          elif echo "$files" | grep -qE '^(deploy/|\.dockerignore$|\.github/workflows/ci\.yml$)'; then
+            docker=true
+          fi
+          echo "docker=$docker" >> "$GITHUB_OUTPUT"
+
   docker:
     name: Server image (build, smoke test)
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
