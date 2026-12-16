@@ -48,10 +48,11 @@ export type Item =
     }
   // `parent`: the tool call of the subagent (Claude's Task/Agent tool) that did it.
   | { kind: "agent"; id: string; text: string; done: boolean; at: number; parent?: string }
-  | { kind: "thought"; id: string; text: string; parent?: string }
+  | { kind: "thought"; id: string; text: string; at?: number; parent?: string }
   | {
       kind: "tool";
       id: string;
+      at?: number;
       toolCallId: string;
       title: string;
       toolKind: string;
@@ -62,10 +63,11 @@ export type Item =
       parent?: string;
       toolName?: string;
     }
-  | { kind: "plan"; id: string; entries: { content: string; status: string }[] }
+  | { kind: "plan"; id: string; at?: number; entries: { content: string; status: string }[] }
   | {
       kind: "permission";
       id: string;
+      at?: number;
       requestId: string;
       tool: string;
       summary: string;
@@ -677,12 +679,13 @@ function onSessionEnvelope(ev: CoreEvent) {
         dropLive((i) => i.kind === "agent" && i.parent === p.parent);
         break;
       case "thought":
-        place(sess, idx, { kind: "thought", id: nid(), text: p.text, parent: p.parent });
+        place(sess, idx, { kind: "thought", id: nid(), text: p.text, at, parent: p.parent });
         dropLive((i) => i.kind === "thought" && i.parent === p.parent);
         break;
       case "tool_call":
         place(sess, idx, {
           parent: p.parent,
+          at,
           kind: "tool",
           id: nid(),
           toolCallId: p.tool_call_id,
@@ -696,7 +699,7 @@ function onSessionEnvelope(ev: CoreEvent) {
         dropLive((i) => i.kind === "tool" && i.toolCallId === p.tool_call_id);
         break;
       case "plan":
-        place(sess, idx, { kind: "plan", id: nid(), entries: p.entries });
+        place(sess, idx, { kind: "plan", id: nid(), at, entries: p.entries });
         dropLive((i) => i.kind === "plan");
         break;
       case "permission_request": {
@@ -704,6 +707,7 @@ function onSessionEnvelope(ev: CoreEvent) {
         place(sess, idx, {
           kind: "permission",
           id: nid(),
+          at,
           requestId: p.request_id,
           tool: p.tool,
           summary: p.summary,

@@ -176,7 +176,9 @@ function UserMessage({ it, session, ended }: { it: Extract<Item, { kind: "user" 
 // Shown on hover or keyboard focus; always on touch screens (no hover there).
 const REVEAL = "opacity-0 transition-opacity focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 
-function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>; agentName: string }) {
+/** `agentName` only on the first thing the agent does after a message to it:
+ * the rest of its turn continues under that name. */
+function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>; agentName: string | null }) {
   const body = useRef<HTMLDivElement>(null);
   const [copied, setCopied] = useState(false);
   // A copy button in the corner of each code block. The Markdown is set as
@@ -200,9 +202,9 @@ function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>;
   }, [it.text]);
   return (
     <div className="group/msg flex gap-3.5">
-      <Avatar who="agent" label="AI" />
+      {agentName ? <Avatar who="agent" label="AI" /> : <div className="w-7 shrink-0" />}
       <div className="min-w-0 flex-1">
-        <Meta name={agentName} at={it.at} />
+        {agentName && <Meta name={agentName} at={it.at} />}
         <div
           ref={body}
           onClick={(e) => {
@@ -748,12 +750,29 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
   // isn't here (an older page, or a reload while it runs) gets a card anyway,
   // where its first step was.
   const { top, steps } = useMemo(() => groupSubagents(shown), [shown]);
+  // Where each of the agent's turns starts: its name goes there, whether it
+  // begins by replying, thinking or running something.
+  const starts = new Set<string>();
+  let named = false;
+  for (const it of top) {
+    if (it.kind === "user") named = false;
+    else if (!named && it.kind !== "note" && (it.kind !== "agent" || it.text.trim())) {
+      starts.add(it.id);
+      named = true;
+    }
+  }
   return (
     <>
       <LoadEarlier session={session} />
       {top.map((it) => (
         // Off-screen items skip layout and paint: long chats stay fast.
         <div key={it.id} className="cv-auto">
+          {starts.has(it.id) && it.kind !== "agent" && (
+            <div className="mb-2 flex gap-3.5">
+              <Avatar who="agent" label="AI" />
+              <Meta name={agentName} at={"at" in it ? (it.at ?? 0) : 0} />
+            </div>
+          )}
           {renderItem(it)}
         </div>
       ))}
@@ -786,7 +805,7 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
       case "user":
         return <UserMessage key={it.id} it={it} session={session.id} ended={session.status === "ended"} />;
       case "agent":
-        return <AgentMessage key={it.id} it={it} agentName={agentName} />;
+        return <AgentMessage key={it.id} it={it} agentName={starts.has(it.id) ? agentName : null} />;
       case "thought":
         return <Thought key={it.id} it={it} />;
       case "tool":
