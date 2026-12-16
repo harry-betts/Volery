@@ -1,8 +1,10 @@
-import { Bird, Download, KeyRound, Link2, Sparkles } from "lucide-react";
+import clsx from "clsx";
+import { Check, ChevronRight, Copy, Download, KeyRound, Link2, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { AuthShell, AuthTitle, Logo, authButton, authInput } from "../components/AuthShell";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
 import { core, onCoreEvent } from "../core";
-import { isIOS, shareTextFile } from "../lib/ios";
+import { isIOS, shareTextFile, usePhone } from "../lib/ios";
 import { forgetServer, isApp, isDesktop, saveRecoveryKit, serverOrigin, thisClient } from "../lib/desktop";
 import { setState, toast, useStore } from "../lib/store";
 
@@ -13,22 +15,6 @@ function defaultBrowserName() {
   const browser = /Firefox\//.test(ua) ? "Firefox" : /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone" : /Linux/.test(ua) ? "Linux" : "";
   return os ? `${browser} on ${os}` : browser;
-}
-
-function Shell({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="grid min-h-dvh place-items-center bg-bg px-4 py-10 shell:h-dvh shell:overflow-y-auto shell:pt-[calc(env(safe-area-inset-top)+1.5rem)]">
-      <div className="w-full max-w-[520px]">
-        <div className="mb-8 flex items-center gap-2.5">
-          <div className="grid size-9 place-items-center rounded-xl bg-accent text-accent-fg">
-            <Bird className="size-5" strokeWidth={2.2} />
-          </div>
-          <span className="text-[19px] font-semibold tracking-[-0.01em]">Volery</span>
-        </div>
-        {children}
-      </div>
-    </div>
-  );
 }
 
 type Step = "choose" | "create" | "kit" | "recover" | "link";
@@ -46,6 +32,8 @@ export function Onboarding() {
   const [linkCode, setLinkCode] = useState<{ code: string; safetyCode: string } | null>(null);
   const [linkExpired, setLinkExpired] = useState(false);
   const [copied, setCopied] = useState(false);
+  const phone = usePhone();
+  const input = `${inputClass} ${authInput}`;
 
   // The core says when a link code stops working (after 15 minutes, or the server forgot it).
   useEffect(() => {
@@ -92,14 +80,22 @@ export function Onboarding() {
 
   if (setup.error && step === "choose") {
     return (
-      <Shell>
-        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Can't reach the server</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">{setup.error} Check that the Volery server is running, then try again.</p>
-        <div className="mt-6 flex gap-2">
-          <Button onClick={() => location.reload()}>Try again</Button>
-          {isApp && <Button onClick={forgetServer}>Change server</Button>}
-        </div>
-      </Shell>
+      <AuthShell
+        footer={
+          <>
+            <Button variant="primary" className={authButton} onClick={() => location.reload()}>
+              Try again
+            </Button>
+            {isApp && (
+              <Button className={authButton} onClick={forgetServer}>
+                Change server
+              </Button>
+            )}
+          </>
+        }
+      >
+        <AuthTitle sub={`${setup.error} Check that the Volery server is running, then try again.`}>Can't reach the server</AuthTitle>
+      </AuthShell>
     );
   }
 
@@ -115,14 +111,20 @@ export function Onboarding() {
       a.click();
     };
     return (
-      <Shell>
-        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Save your recovery key</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">If you lose this key and every browser and app you're signed in on, you lose your account. It can't be reset.</p>
-        <div className="mt-6 rounded-xl border border-border bg-surface p-5">
-          <code className="block text-center text-[17px] leading-[1.9] tracking-[0.06em] text-fg">{created.kit}</code>
+      <AuthShell
+        footer={
+          <Button variant="primary" className={authButton} disabled={!saved} onClick={() => setState({ phase: "member", me: created.me })}>
+            Continue
+          </Button>
+        }
+      >
+        <AuthTitle sub="If you lose this key and every browser and app you're signed in on, you lose your account. It can't be reset.">Save your recovery key</AuthTitle>
+        <div className="mt-6 rounded-xl border border-border bg-surface p-5 phone:px-4">
+          <code className="block select-all text-center text-[17px] leading-[1.9] tracking-[0.06em] text-fg phone:text-[16px] phone:tracking-[0.04em]">{created.kit}</code>
         </div>
-        <div className="mt-3 flex gap-2">
+        <div className="mt-3 flex gap-2 phone:grid phone:grid-cols-2">
           <Button
+            className={authButton}
             onClick={() =>
               void navigator.clipboard.writeText(created.kit).then(() => {
                 setCopied(true);
@@ -130,28 +132,45 @@ export function Onboarding() {
               })
             }
           >
-            {copied ? "Copied" : "Copy"}
+            {copied ? <Check className="size-4" /> : <Copy className="size-4" />} {copied ? "Copied" : "Copy"}
           </Button>
-          <Button onClick={download}>
-            <Download className="size-4" /> {isIOS ? "Save to Files" : "Download as a file"}
+          <Button className={authButton} onClick={download}>
+            <Download className="size-4" /> {isIOS ? "Save to Files" : phone ? "Download" : "Download as a file"}
           </Button>
         </div>
-        <label className="mt-6 flex cursor-pointer items-start gap-3 text-[14.5px]">
-          <input type="checkbox" className="mt-1 size-4 accent-[var(--accent)]" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
+        <label
+          className={clsx(
+            "mt-6 flex cursor-pointer items-start gap-3 text-[14.5px]",
+            "phone:items-center phone:rounded-xl phone:border phone:px-4 phone:py-3.5 phone:text-[15.5px]",
+            saved ? "phone:border-accent/50 phone:bg-accent-soft" : "phone:border-border phone:bg-surface",
+          )}
+        >
+          <input type="checkbox" className="mt-1 size-4 shrink-0 accent-[var(--accent)] phone:mt-0 phone:size-5" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
           <span>I've stored this key somewhere safe.</span>
         </label>
-        <Button variant="primary" className="mt-6 w-full" disabled={!saved} onClick={() => setState({ phase: "member", me: created.me })}>
-          Continue
-        </Button>
-      </Shell>
+      </AuthShell>
     );
   }
 
   if (step === "create") {
     return (
-      <Shell>
-        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Create your account</h1>
+      <AuthShell
+        onBack={() => setStep("choose")}
+        footer={
+          <Button variant="primary" type="submit" form="create" disabled={busy} className={authButton}>
+            {busy ? (
+              <>
+                <Spinner /> Generating keys…
+              </>
+            ) : (
+              "Create account"
+            )}
+          </Button>
+        }
+      >
+        <AuthTitle>Create your account</AuthTitle>
         <form
+          id="create"
           className="mt-6 flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -162,39 +181,33 @@ export function Onboarding() {
             });
           }}
         >
-          <Field label={`Name ${thisClient}`}>
-            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          <Field label={`Name ${thisClient}`} hint="So you can tell your browsers and apps apart in Settings.">
+            <input className={input} value={name} onChange={(e) => setName(e.target.value)} autoFocus={!phone} enterKeyHint="done" />
           </Field>
           {setup.signup === "token" && (
             <Field label="Sign-up code">
-              <input className={inputClass} value={token} onChange={(e) => setToken(e.target.value)} />
+              <input className={input} value={token} onChange={(e) => setToken(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
             </Field>
           )}
           {error && <p className="text-[14px] text-danger">{error}</p>}
-          <div className="flex gap-2">
-            <Button type="button" onClick={() => setStep("choose")}>
-              Back
-            </Button>
-            <Button variant="primary" type="submit" disabled={busy} className="flex-1">
-              {busy ? (
-                <>
-                  <Spinner /> Generating keys…
-                </>
-              ) : (
-                "Create account"
-              )}
-            </Button>
-          </div>
         </form>
-      </Shell>
+      </AuthShell>
     );
   }
 
   if (step === "recover") {
     return (
-      <Shell>
-        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Recover your account</h1>
+      <AuthShell
+        onBack={() => setStep("choose")}
+        footer={
+          <Button variant="primary" type="submit" form="recover" disabled={busy || kit.trim().length < 20} className={authButton}>
+            {busy ? <Spinner /> : "Recover"}
+          </Button>
+        }
+      >
+        <AuthTitle>Recover your account</AuthTitle>
         <form
+          id="recover"
           className="mt-6 flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
@@ -206,109 +219,143 @@ export function Onboarding() {
         >
           <Field label="Recovery key">
             <textarea
-              className={`${inputClass} h-24 resize-none py-2 font-mono text-[14px] tracking-[0.04em]`}
+              className={`${input} h-24 resize-none py-2 font-mono text-[14px] tracking-[0.04em] phone:h-28 phone:py-3`}
               value={kit}
               onChange={(e) => setKit(e.target.value)}
               placeholder="XXXX-XXXX-…"
-              autoFocus
+              autoFocus={!phone}
               spellCheck={false}
+              autoCapitalize="characters"
+              autoCorrect="off"
+              autoComplete="off"
             />
           </Field>
           <Field label={`Name ${thisClient}`}>
-            <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+            <input className={input} value={name} onChange={(e) => setName(e.target.value)} enterKeyHint="done" />
           </Field>
           {error && <p className="text-[14px] text-danger">{error}</p>}
-          <div className="flex gap-2">
-            <Button type="button" onClick={() => setStep("choose")}>
-              Back
-            </Button>
-            <Button variant="primary" type="submit" disabled={busy || kit.trim().length < 20} className="flex-1">
-              {busy ? <Spinner /> : "Recover"}
-            </Button>
-          </div>
         </form>
-      </Shell>
+      </AuthShell>
     );
   }
 
   if (step === "link") {
     return (
-      <Shell>
-        <h1 className="text-[24px] font-semibold tracking-[-0.015em]">Link {thisClient}</h1>
-        {!linkCode ? (
-          <>
-            {error && <p className="mt-4 text-[14px] text-danger">{error}</p>}
-            <div className="mt-6 flex gap-2">
-              <Button onClick={cancelLink}>Back</Button>
-              <Button variant="primary" className="flex-1" disabled={busy} onClick={startLink}>
-                {busy ? <Spinner /> : "Get a link code"}
+      <AuthShell
+        onBack={cancelLink}
+        footer={
+          !linkCode || linkExpired ? (
+            <Button variant="primary" className={authButton} disabled={busy} onClick={startLink}>
+              {busy ? <Spinner /> : linkExpired ? "Get a new link code" : "Get a link code"}
+            </Button>
+          ) : (
+            // On a phone the code's own Copy button is small: a big one too.
+            phone && (
+              <Button
+                variant="primary"
+                className={authButton}
+                onClick={() =>
+                  void navigator.clipboard.writeText(linkCode.code).then(() => {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1500);
+                  })
+                }
+              >
+                {copied ? <Check className="size-4" /> : <Copy className="size-4" />} {copied ? "Copied" : "Copy code"}
               </Button>
-            </div>
-          </>
-        ) : (
-          <>
-            <p className="mt-3 text-[15px] leading-relaxed text-fg-soft">Where you're already signed in, open Settings → Browsers and apps → Link, and paste this code:</p>
-            {linkExpired ? (
-              <p className="mt-4 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired.</p>
-            ) : (
-              <>
-                <div className="mt-4">
-                  <CodeBox text={linkCode.code} />
+            )
+          )
+        }
+      >
+        <AuthTitle sub={!linkCode ? `Use a browser or app where you're already signed in to let ${thisClient} in. Your keys are copied over end-to-end encrypted.` : undefined}>
+          Link {thisClient}
+        </AuthTitle>
+        {error && <p className="mt-4 text-[14px] text-danger">{error}</p>}
+        {linkCode && (
+          <ol className="mt-6 flex flex-col gap-5">
+            <li className="flex gap-3">
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-surface-3 text-[13px] font-semibold tabular-nums">1</span>
+              <p className="pt-px text-[15px] leading-relaxed text-fg-soft">
+                Where you're already signed in, open <b className="font-medium text-fg">Settings → Browsers and apps → Link</b>.
+              </p>
+            </li>
+            <li className="flex gap-3">
+              <span className="grid size-6 shrink-0 place-items-center rounded-full bg-surface-3 text-[13px] font-semibold tabular-nums">2</span>
+              <div className="min-w-0 flex-1">
+                <p className="pt-px text-[15px] leading-relaxed text-fg-soft">Paste this code there:</p>
+                {linkExpired ? (
+                  <p className="mt-3 rounded-lg bg-surface-2 px-3.5 py-3 text-[14px] text-muted">This code has expired.</p>
+                ) : (
+                  <div className="mt-3">
+                    <CodeBox text={linkCode.code} />
+                  </div>
+                )}
+              </div>
+            </li>
+            {!linkExpired && (
+              <li className="flex gap-3">
+                <span className="grid size-6 shrink-0 place-items-center rounded-full bg-surface-3 text-[13px] font-semibold tabular-nums">3</span>
+                <div className="min-w-0 flex-1">
+                  <p className="pt-px text-[15px] leading-relaxed text-fg-soft">Approve it only if it shows this safety code:</p>
+                  <p className="mt-2 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-center font-mono text-[17px] tracking-[0.06em] text-fg">{linkCode.safetyCode}</p>
                 </div>
-                <p className="mt-4 text-[14px] leading-relaxed text-muted">
-                  Only approve if it shows this safety code: <code className="text-fg">{linkCode.safetyCode}</code>
-                </p>
-                <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
-                  <Spinner /> Waiting for approval…
-                </p>
-              </>
+              </li>
             )}
-            <div className="mt-6 flex gap-2">
-              <Button onClick={cancelLink}>Back</Button>
-              {linkExpired && (
-                <Button variant="primary" className="flex-1" disabled={busy} onClick={startLink}>
-                  {busy ? <Spinner /> : "Get a new link code"}
-                </Button>
-              )}
-            </div>
-          </>
+          </ol>
         )}
-      </Shell>
+        {linkCode && !linkExpired && (
+          <p className="mt-6 flex items-center gap-2 text-[14px] text-muted">
+            <Spinner /> Waiting for approval…
+          </p>
+        )}
+      </AuthShell>
     );
   }
 
-  const Option = ({ icon: Icon, title, onClick, primary }: { icon: typeof Sparkles; title: string; onClick: () => void; primary?: boolean }) => (
+  const Option = ({ icon: Icon, title, sub, onClick, primary }: { icon: typeof Sparkles; title: string; sub: string; onClick: () => void; primary?: boolean }) => (
     <button
       onClick={onClick}
-      className={`flex w-full items-center gap-4 rounded-xl border p-4 text-left transition-colors ${primary ? "border-accent/50 bg-accent-soft hover:border-accent" : "border-border bg-surface hover:border-border-strong"}`}
+      className={clsx(
+        "flex w-full items-center gap-4 rounded-xl border p-4 text-left transition-colors active:scale-[0.99]",
+        primary ? "border-accent/50 bg-accent-soft hover:border-accent" : "border-border bg-surface hover:border-border-strong",
+      )}
     >
-      <div className={`grid size-10 shrink-0 place-items-center rounded-lg ${primary ? "bg-accent text-accent-fg" : "bg-surface-2 text-fg-soft"}`}>
+      <div className={clsx("grid size-10 shrink-0 place-items-center rounded-lg", primary ? "bg-accent text-accent-fg" : "bg-surface-2 text-fg-soft")}>
         <Icon className="size-5" />
       </div>
-      <div className="text-[15.5px] font-semibold text-fg">{title}</div>
+      <div className="min-w-0 flex-1">
+        <div className="text-[15.5px] font-semibold text-fg phone:text-[16px]">{title}</div>
+        <div className="text-[13.5px] leading-snug text-muted phone:text-[14px]">{sub}</div>
+      </div>
+      <ChevronRight className="size-4 shrink-0 text-muted" />
     </button>
   );
 
   const canCreate = setup.signup !== "first" || !setup.hasAccounts;
   return (
-    <Shell>
+    <AuthShell>
+      {phone && (
+        <div className="mb-6 mt-4">
+          <Logo big />
+        </div>
+      )}
       {setup.notice && <p className="mb-6 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[14px] leading-relaxed text-fg-soft">{setup.notice}</p>}
-      <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Welcome to Volery</h1>
+      <AuthTitle sub="Use the AI agents on all your machines, end-to-end encrypted.">Welcome to Volery</AuthTitle>
       <div className="mt-8 flex flex-col gap-3">
-        {canCreate && <Option primary icon={Sparkles} title="Create an account" onClick={() => setStep("create")} />}
-        <Option icon={Link2} title={`Link ${thisClient}`} onClick={() => setStep("link")} />
-        <Option icon={KeyRound} title="Use a recovery key" onClick={() => setStep("recover")} />
+        {canCreate && <Option primary icon={Sparkles} title="Create an account" sub="New to Volery on this server." onClick={() => setStep("create")} />}
+        <Option icon={Link2} title={`Link ${thisClient}`} sub="You're already signed in on another device." onClick={() => setStep("link")} />
+        <Option icon={KeyRound} title="Use a recovery key" sub="You're not signed in anywhere else." onClick={() => setStep("recover")} />
       </div>
       {isApp ? (
-        <p className="mt-8 text-[13px] text-muted">
-          {serverOrigin()} ·{" "}
-          <button className="text-accent hover:underline" onClick={forgetServer}>
+        <p className="mt-8 text-[13px] text-muted phone:text-[14px]">
+          <span className="break-all">{serverOrigin()}</span> ·{" "}
+          <button className="text-accent hover:underline phone:py-2" onClick={forgetServer}>
             Change server
           </button>
         </p>
       ) : (
         setup.serverName && <p className="mt-8 text-[13px] text-muted">{setup.serverName} server</p>
       )}
-    </Shell>
+    </AuthShell>
   );
 }

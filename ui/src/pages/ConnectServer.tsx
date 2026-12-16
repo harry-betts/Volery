@@ -1,13 +1,15 @@
-import { Bird } from "lucide-react";
 import { useState } from "react";
+import { AuthShell, AuthTitle, Logo, authButton, authInput } from "../components/AuthShell";
 import { Button, Field, Spinner, inputClass } from "../components/ui";
 import { connectTo, parseServer } from "../lib/desktop";
+import { usePhone } from "../lib/ios";
 
-/** The desktop app's first screen: which Volery server to use. */
+/** The apps' first screen: which Volery server to use. */
 export function ConnectServer() {
   const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const phone = usePhone();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,41 +26,43 @@ export function ConnectServer() {
   };
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-bg px-4 py-10 shell:h-dvh shell:overflow-y-auto shell:pt-[calc(env(safe-area-inset-top)+1.5rem)]">
-      <div className="w-full max-w-[520px]">
-        <div className="mb-8 flex items-center gap-2.5">
-          <div className="grid size-9 place-items-center rounded-xl bg-accent text-accent-fg">
-            <Bird className="size-5" strokeWidth={2.2} />
-          </div>
-          <span className="text-[19px] font-semibold tracking-[-0.01em]">Volery</span>
+    <AuthShell
+      footer={
+        <Button variant="primary" type="submit" form="connect" disabled={busy || !address.trim()} className={authButton}>
+          {busy ? (
+            <>
+              <Spinner /> Connecting…
+            </>
+          ) : (
+            "Connect"
+          )}
+        </Button>
+      }
+    >
+      {phone && (
+        <div className="mb-6 mt-4">
+          <Logo big />
         </div>
-        <h1 className="text-[26px] font-semibold tracking-[-0.02em]">Connect to your server</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-muted">Enter the address you open Volery at in your browser.</p>
-        <form className="mt-6 flex flex-col gap-4" onSubmit={(e) => void submit(e)}>
-          <Field label="Server address">
-            <input
-              className={inputClass}
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="volery.example.com"
-              autoFocus
-              inputMode="url"
-              spellCheck={false}
-              autoCapitalize="off"
-            />
-          </Field>
-          {error && <p className="text-[14px] leading-relaxed text-danger">{error}</p>}
-          <Button variant="primary" type="submit" disabled={busy || !address.trim()}>
-            {busy ? (
-              <>
-                <Spinner /> Connecting…
-              </>
-            ) : (
-              "Connect"
-            )}
-          </Button>
-        </form>
-      </div>
-    </div>
+      )}
+      <AuthTitle sub="Enter the address you open Volery at in your browser.">Connect to your server</AuthTitle>
+      <form id="connect" className="mt-6 flex flex-col gap-4" onSubmit={(e) => void submit(e)}>
+        <Field label="Server address">
+          <input
+            className={`${inputClass} ${authInput}`}
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="volery.example.com"
+            autoFocus={!phone}
+            inputMode="url"
+            enterKeyHint="go"
+            autoComplete="url"
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+          />
+        </Field>
+        {error && <p className="text-[14px] leading-relaxed text-danger">{error}</p>}
+      </form>
+    </AuthShell>
   );
 }
