@@ -123,6 +123,39 @@ pub fn is_voleryd_cmdline(args: &[String], sub: &str) -> bool {
     exe.starts_with("voleryd") && args.get(1).is_some_and(|a| a == sub)
 }
 
+/// Whether a shell started by `parent` is running something in the foreground
+/// (its terminal belongs to another process group than the shell's own).
+/// When that can't be told, the answer is yes.
+pub fn has_foreground_job(parent: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = std::fs::read_dir("/proc") else { return true };
+        dir.flatten().any(|e| {
+            let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else { return false };
+            // After the name: state ppid pgrp session tty_nr tpgid
+            let Some((_, rest)) = stat.rsplit_once(')') else { return false };
+            let f: Vec<i32> = rest.split_whitespace().skip(1).take(5).filter_map(|x| x.parse().ok()).collect();
+            matches!(f[..], [ppid, pgrp, _, _, tpgid] if ppid == parent && tpgid > 0 && tpgid != pgrp)
+        })
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        let Ok(o) = std::process::Command::new("ps").args(["-A", "-o", "ppid=,pgid=,tpgid="]).output() else { return true };
+        if !o.status.success() {
+            return true;
+        }
+        String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+            let f: Vec<i32> = l.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            matches!(f[..], [ppid, pgrp, tpgid] if ppid == parent && tpgid > 0 && tpgid != pgrp)
+        })
+    }
+    #[cfg(windows)]
+    {
+        let _ = parent;
+        true
+    }
+}
+
 /// Ends `pid`: politely first on Unix (SIGTERM), then for sure.
 pub fn stop(pid: i32, force: bool) {
     #[cfg(unix)]

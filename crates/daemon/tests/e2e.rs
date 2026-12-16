@@ -500,6 +500,29 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text, .. } if *s == Some(sid2) => Some(text.clone()), _ => None }).collect();
     assert!(reply.contains("are you back") && reply.contains("[mode: plan, model: mock-large]"), "resumed with its settings: {reply}");
 
+    // ---- after an update, sessiond moves to the new version by itself: not while
+    // an agent is mid-reply, and straight after. Open chats carry on. ----
+    b.say(sid2, Payload::Prompt { text: "run the cleanup".into(), images: vec![] }).await;
+    let (_, _, req) = b.until(20, |(s, _, p)| *s == Some(sid2) && matches!(p, Payload::PermissionRequest { .. })).await;
+    let Payload::PermissionRequest { request_id, .. } = req else { unreachable!() };
+    let sessiond_pid = || std::fs::read_to_string(nas_home.join("sessiond.pid")).unwrap_or_default();
+    let old = sessiond_pid();
+    std::fs::write(nas_home.join("sessiond.version"), "0.0.0").unwrap();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(sessiond_pid(), old, "no restart while the agent is in the middle of a reply");
+    b.say(sid2, Payload::PermissionResponse { request_id, decision: Decision::Allow, scope: Scope::Once }).await;
+    b.until(30, is_turn_end(sid2)).await;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while sessiond_pid() == old || sessiond_pid().is_empty() {
+        assert!(Instant::now() < deadline, "sessiond wasn't restarted once the chats were idle; {}", device_logs());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let before = b.log.len();
+    b.say(sid2, Payload::Prompt { text: "still with me".into(), images: vec![] }).await;
+    b.until(30, is_turn_end(sid2)).await;
+    let reply: String = b.log[before..].iter().filter_map(|(s, _, p)| match p { Payload::AgentMessage { text, .. } if *s == Some(sid2) => Some(text.clone()), _ => None }).collect();
+    assert!(reply.contains("still with me") && reply.contains("[mode: plan, model: mock-large]"), "the chat carried on after the update: {reply}");
+
     // ---- a new chat in its own workspace: what's sent while the worktree is
     // still being checked out (a first message with images, Stop) isn't lost ----
     {

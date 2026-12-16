@@ -603,11 +603,7 @@ fn after_update_note(dir: &std::path::Path) -> String {
         let full = format!("voleryd stop; Stop-Process -Id (Get-Content '{}'); voleryd run --background", pid_file.display());
         return match (sessiond::running_pid().is_some(), sessiond::has_open_sessions()) {
             (false, _) => "Restart voleryd to use it: voleryd stop; voleryd run --background".into(),
-            (true, true) => format!(
-                "Restart voleryd to use it: voleryd stop; voleryd run --background\n\
-                 Chats open on this device keep running in the agent supervisor (sessiond), so they use the previous version until it restarts. \
-                 When they're done, restart both (in PowerShell): {full}"
-            ),
+            (true, true) => "Restart voleryd to use it: voleryd stop; voleryd run --background\nOpen chats switch to it by themselves once no agent is replying.".into(),
             (true, false) => format!("Restart voleryd and its agent supervisor (sessiond) to use it; no chats are open, so nothing is interrupted (in PowerShell): {full}"),
         };
     }
@@ -626,8 +622,7 @@ fn after_update_note(dir: &std::path::Path) -> String {
     if sessiond::has_open_sessions() {
         format!(
             "Restart the service to use it: {restart}\n\
-             Chats open on this device keep running in the agent supervisor (sessiond), which a service restart leaves alone, \
-             so they use the previous version until it restarts. When they're done, restart both with: {full}"
+             Open chats switch to it by themselves once no agent is replying."
         )
     } else {
         format!("Restart the service and its agent supervisor (sessiond) to use it; no chats are open, so nothing is interrupted: {full}")

@@ -54,7 +54,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
             return;
         }
     };
-    let _ = ev.send(SessEvent::Started { agent_name: Some("Terminal".into()), acp_session: String::new() });
+    let _ = ev.send(SessEvent::Started { agent_name: Some("Terminal".into()), acp_session: String::new(), resumable: None });
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();

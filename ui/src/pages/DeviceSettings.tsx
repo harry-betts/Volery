@@ -174,7 +174,8 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
           ))}
         </select>
       </Field>
-      {st.chatsOutdated && (
+      {/* voleryd 0.1.7 and later restarts them by itself. */}
+      {st.chatsOutdated && !versionAtLeast(st.version, [0, 1, 7]) && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 px-3.5 py-3">
           <p className="min-w-[14rem] flex-1 text-[13.5px] leading-relaxed text-fg-soft">Open chats are still on the previous version.</p>
           {admin && (

@@ -731,6 +731,8 @@ impl Daemon {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut status_tick = tokio::time::interval(Duration::from_secs(60));
         let mut status_ticks = 0u64;
+        let mut ticks = 0u64;
+        let mut ready_to_restart = false;
 
         self.connect_sessiond().await;
         tracing::info!(device = %hex(&self.me.id), server = %self.state.server, agents = ?self.agents.iter().map(|a| &a.id).collect::<Vec<_>>(), "voleryd running");
@@ -775,15 +777,26 @@ impl Daemon {
                     self.expire_permissions().await;
                     self.enforce_task_limits().await;
                     self.check_waiters();
+                    ticks += 1;
+                    // Finish an update as soon as nothing would be interrupted.
+                    // Two checks in a row, so a reply that's about to be followed by another isn't cut.
+                    if ticks.is_multiple_of(3) {
+                        let ready = sessiond::outdated()
+                            && !self.updater.on_probation()
+                            && self.probes.is_empty()
+                            && !self.agents_busy()
+                            && !self.sessions.values().any(|l| l.preparing)
+                            && !sessiond::restart_would_interrupt();
+                        if ready && ready_to_restart {
+                            sessiond::restart();
+                        }
+                        ready_to_restart = ready && !ready_to_restart;
+                    }
                 }
                 _ = status_tick.tick() => {
                     status_ticks += 1;
                     if status_ticks.is_multiple_of(15) && self.conn.is_some() {
                         self.updater.check(false, self.ev_tx.clone());
-                    }
-                    // Finish an update once nobody would notice.
-                    if status_ticks > 1 && self.sessions.is_empty() && self.probes.is_empty() && self.updater.mode() != crate::update::Mode::Never && !self.updater.on_probation() && !sessiond::has_open_sessions() && sessiond::outdated() {
-                        sessiond::restart();
                     }
                     if status_ticks % 10 == 1 {
                         self.refresh_sign_in();

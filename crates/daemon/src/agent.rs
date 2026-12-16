@@ -27,7 +27,12 @@ const MAX_TOOL_OUTPUT: usize = 16 * 1024;
 #[allow(clippy::large_enum_variant)]
 pub enum SessEvent {
     /// Agent ready; `acp_session` lets sessiond resume it after a restart.
-    Started { agent_name: Option<String>, acp_session: String },
+    Started {
+        agent_name: Option<String>,
+        acp_session: String,
+        #[serde(default)]
+        resumable: Option<bool>,
+    },
     /// Agent couldn't start.
     Failed { error: String },
     /// Live updates (not stored).
@@ -601,7 +606,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             Some(id) => agent.resume_session(&start.cwd, start.mcp.clone(), id, aev_tx).await,
             None => agent.start_session(&start.cwd, start.mcp.clone(), aev_tx).await,
         }?;
-        let _ = ev.send(SessEvent::Started { agent_name: st.name.clone(), acp_session: st.id.to_string() });
+        let _ = ev.send(SessEvent::Started { agent_name: st.name.clone(), acp_session: st.id.to_string(), resumable: Some(st.resumable) });
         let mut controls = Controls { modes: st.modes.clone(), config_options: st.config_options.clone(), models: st.models.clone(), commands: None };
         // A new chat starts in the agent's asking mode, where it has one
         // (before the first report, so that's the default people see).

@@ -105,7 +105,7 @@ Whether an agent asks at all depends on the agent and its [mode](agents.md#choos
 
 ## Update a device
 
-Devices update themselves. Open chats keep running on the old version until none are open, or until you press **Restart them now**.
+Devices update themselves, as soon as no agent is replying and no terminal is running a command. Open chats carry on.
 
 Choose when under **Device settings → Updates**:
 
@@ -131,7 +131,7 @@ Windows (PowerShell):
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/harry-betts/Volery/main/deploy/install.ps1))) -Upgrade
 ```
 
-If chats are open, they stay on the old version and the installer prints the command to restart `sessiond` once they're done. Restarting `sessiond` (or rebooting) ends any reply in progress and any open terminal.
+Open chats switch to the new version by themselves once no agent is replying.
 
 <details>
 <summary>How updates are checked</summary>

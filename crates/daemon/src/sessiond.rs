@@ -74,6 +74,9 @@ struct Persisted {
     /// A turn was running (a restart interrupts it).
     #[serde(default)]
     busy: bool,
+    /// The agent said it can't continue this session in a new process.
+    #[serde(default)]
+    no_resume: bool,
 }
 
 /// The session's current mode and option values, from its controls record:
@@ -133,12 +136,13 @@ impl Shared {
 
     fn emit(&mut self, sid: &str, ev: SessEvent) {
         match &ev {
-            SessEvent::Started { acp_session, .. } => {
+            SessEvent::Started { acp_session, resumable, .. } => {
                 // Terminals have no ACP session: they end with sessiond instead of resuming.
                 if let Some((_, p)) = self.sessions.get_mut(sid)
                     && !acp_session.is_empty()
                 {
                     p.acp_session = Some(acp_session.clone());
+                    p.no_resume = *resumable == Some(false);
                 }
                 self.persist();
             }
@@ -182,7 +186,7 @@ fn start_session(shared: &Arc<Mutex<Shared>>, sid: String, start: StartSpec, me:
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
     let busy = start.prompt.is_some();
-    me.sessions.insert(sid.clone(), (cmd_tx, Persisted { sid: sid.clone(), start: start.clone(), acp_session: start.resume.clone(), busy }));
+    me.sessions.insert(sid.clone(), (cmd_tx, Persisted { sid: sid.clone(), start: start.clone(), acp_session: start.resume.clone(), busy, no_resume: false }));
     me.persist();
     if start.spec.id == crate::terminal::AGENT_ID {
         tokio::spawn(crate::terminal::run(start, cmd_rx, ev_tx));
@@ -383,6 +387,26 @@ pub fn restart() {
 /// Whether sessiond has chats open (its saved session list isn't empty).
 pub fn has_open_sessions() -> bool {
     std::fs::read_to_string(state_path()).is_ok_and(|s| !matches!(s.split_whitespace().collect::<String>().as_str(), "" | "[]"))
+}
+
+/// Whether restarting sessiond now would lose something: a reply in progress,
+/// a chat that can't be reopened, or a command running in a terminal.
+pub fn restart_would_interrupt() -> bool {
+    let Ok(b) = std::fs::read(state_path()) else { return false };
+    let Ok(sessions) = serde_json::from_slice::<Vec<Persisted>>(&b) else { return true };
+    let mut shells = false;
+    for p in &sessions {
+        if p.start.spec.id == crate::terminal::AGENT_ID {
+            // A sign-in is a command of its own; a shell may just be at its prompt.
+            if !p.start.spec.command.is_empty() {
+                return true;
+            }
+            shells = true;
+        } else if p.busy || p.no_resume || p.acp_session.is_none() {
+            return true;
+        }
+    }
+    shells && running_pid().is_some_and(crate::procs::has_foreground_job)
 }
 
 /// Stops the sessiond recorded in `sessiond.pid` with a signal, but only if

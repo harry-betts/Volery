@@ -215,7 +215,7 @@ stop_idle_sessiond() {
   [ "$pid" -gt 1 ] && kill -0 "$pid" 2>/dev/null || return 0
   ps -p "$pid" -o args= 2>/dev/null | grep -q sessiond || return 0
   if [ -s "$STATE_DIR/sessiond.json" ] && [ "$(tr -d ' \t\r\n' < "$STATE_DIR/sessiond.json")" != "[]" ]; then
-    SESSIOND_NOTE="Chats open on this device keep using the previous version until its agent supervisor (sessiond) restarts. When they're done, restart it with: $1"
+    SESSIOND_NOTE="Open chats switch to the new version by themselves once no agent is replying."
     return 0
   fi
   kill "$pid" 2>/dev/null || return 0

@@ -120,6 +120,8 @@ pub struct Started {
     /// Registration token (for [`Agent::unsubscribe`]).
     pub token: u64,
     pub name: Option<String>,
+    /// The agent can continue this session in a new process.
+    pub resumable: bool,
     pub modes: Option<Value>,
     pub config_options: Option<Value>,
     /// The older session models API: `{currentModelId, availableModels}`.
@@ -127,9 +129,10 @@ pub struct Started {
 }
 
 impl Started {
-    fn new(id: SessionId, token: u64, name: Option<String>, resp: &Value) -> Self {
+    fn new(id: SessionId, token: u64, init: Init, resp: &Value) -> Self {
+        let (name, resumable) = (init.name, init.can_resume || init.can_load);
         let field = |k: &str| resp.get(k).filter(|v| !v.is_null()).cloned();
-        Self { id, token, name, modes: field("modes"), config_options: field("configOptions"), models: field("models") }
+        Self { id, token, name, resumable, modes: field("modes"), config_options: field("configOptions"), models: field("models") }
     }
 }
 
@@ -402,7 +405,7 @@ impl Agent {
         let resp = self.request_within("session/new", serde_json::to_value(new).map_err(|e| e.to_string())?, START_TIMEOUT).await?;
         let r: NewSessionResponse = serde_json::from_value(resp.clone()).map_err(|e| format!("the agent's reply when starting the chat couldn't be read: {e}"))?;
         let token = self.subscribe(&r.session_id.to_string(), events);
-        Ok(Started::new(r.session_id, token, init.name, &resp))
+        Ok(Started::new(r.session_id, token, init, &resp))
     }
 
     /// Continues a session after the supervisor restarted: ACP `session/resume`
@@ -416,7 +419,7 @@ impl Agent {
         if init.can_resume {
             let token = self.subscribe(session_id, events);
             return match self.request_within("session/resume", params, START_TIMEOUT).await {
-                Ok(resp) => Ok(Started::new(sid, token, init.name, &resp)),
+                Ok(resp) => Ok(Started::new(sid, token, init, &resp)),
                 Err(e) => {
                     self.unsubscribe(&sid, token);
                     Err(e)
@@ -435,7 +438,7 @@ impl Agent {
         self.unsubscribe(&sid, replay);
         let resp = resp?;
         let token = self.subscribe(session_id, events);
-        Ok(Started::new(sid, token, init.name, &resp))
+        Ok(Started::new(sid, token, init, &resp))
     }
 
     /// `session/set_mode`.

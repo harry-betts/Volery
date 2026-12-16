@@ -285,7 +285,7 @@ function Invoke-VoleryInstall {
     if (Test-Path -LiteralPath $jsonFile) {
       $open = ([string](Get-Content -Raw -LiteralPath $jsonFile)) -replace '\s', ''
       if ($open -and $open -ne "[]") {
-        $script:SessiondNote = "Chats open on this device keep using the previous version until its agent supervisor (sessiond) restarts. When they're done, restart it with: $RestartHint"
+        $script:SessiondNote = "Open chats switch to the new version by themselves once no agent is replying."
         return
       }
     }
