@@ -25,6 +25,11 @@ pub const AGENT_ID: &str = "terminal";
 /// Scrollback kept for snapshots.
 const KEEP: usize = 128 * 1024;
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
+/// A new terminal's first output (the prompt) is usually printed before the
+/// browser that opened it is listening, and live output isn't kept. So while
+/// the terminal is new, a snapshot is also saved each time the output settles.
+const NEW_FOR: Duration = Duration::from_secs(15);
+const SETTLED: Duration = Duration::from_millis(300);
 
 /// Runs the shell until it exits or the session is closed.
 pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev: mpsc::UnboundedSender<SessEvent>) {
@@ -80,6 +85,8 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
     let mut pending: Vec<u8> = Vec::new();
     let mut flush = tokio::time::interval(Duration::from_millis(40));
     let mut snap = tokio::time::interval(SNAPSHOT_EVERY);
+    let opened = tokio::time::Instant::now();
+    let mut last_output = opened;
 
     let reason = loop {
         tokio::select! {
@@ -100,6 +107,7 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                         scrollback.drain(..scrollback.len() - KEEP);
                     }
                     pending.extend_from_slice(&bytes);
+                    last_output = tokio::time::Instant::now();
                     dirty = true;
                 }
                 None => {
@@ -137,6 +145,10 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                     let data = B64.encode(std::mem::take(&mut pending));
                     let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_output", "data": data })] });
                 }
+                if dirty && opened.elapsed() < NEW_FOR && last_output.elapsed() >= SETTLED {
+                    dirty = false;
+                    let _ = ev.send(SessEvent::Record { payload: Payload::TerminalSnapshot { data: B64.encode(&scrollback) } });
+                }
             }
             _ = snap.tick() => {
                 if dirty {
@@ -166,6 +178,33 @@ mod tests {
     #[cfg(unix)]
     fn alive(pid: i32) -> bool {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.rsplit_once(')').is_some_and(|(_, r)| r.split_whitespace().next() != Some("Z")))
+    }
+
+    /// What a new shell prints is saved straight away, for a browser that
+    /// wasn't listening yet when it was printed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_terminals_prompt_is_saved_at_once() {
+        let command = vec!["/bin/sh".into(), "-c".into(), "printf volery-prompt; sleep 30".into()];
+        let spec = AgentSpec { id: AGENT_ID.into(), name: "Terminal".into(), command, login: None, status: None };
+        let start = StartSpec { spec, cwd: std::env::temp_dir(), prompt: None, mcp: vec![], resume: None, initial: None, probe: false };
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let task = tokio::spawn(run(start, cmd_rx, ev_tx));
+        let saved = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(ev) = ev_rx.recv().await {
+                if let SessEvent::Record { payload: Payload::TerminalSnapshot { data } } = ev
+                    && B64.decode(data).unwrap().windows(13).any(|w| w == b"volery-prompt")
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await;
+        assert_eq!(saved, Ok(true), "no snapshot with the prompt within 5 seconds");
+        let _ = cmd_tx.send(Cmd::Close);
+        task.await.unwrap();
     }
 
     /// A program's output comes back through the terminal (PTY, or ConPTY on
