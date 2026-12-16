@@ -283,8 +283,9 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:${{ needs.version.outputs.version }}"
 
   # The desktop app (desktop/), not code-signed. Built alongside everything
-  # else as soon as the web app is ready, and added to the release once that
-  # exists: the release never waits for it, and a failure here never holds it back.
+  # else as soon as the web app is ready. Each one is added to the release by
+  # desktop-release as it finishes: the release never waits for them, and one
+  # failing doesn't hold back the others.
   desktop:
     name: Desktop app (${{ matrix.name }})
     needs: [version, ui]
@@ -334,13 +335,15 @@ jobs:
           path: out/*
 
   desktop-release:
-    name: Desktop app (add to the release)
-    needs: [version, desktop, release]
-    # Whichever platforms built get uploaded.
+    name: Desktop apps (add to the release)
+    # Not `needs: desktop`: it starts as soon as the release exists and adds
+    # each app as that app's build finishes.
+    needs: [version, release]
     if: ${{ !cancelled() && github.ref_type == 'tag' && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 180
     permissions:
+      actions: read
       contents: write
     env:
       # From scripts/setup-app-updates.sh. Without them the apps are still
@@ -348,14 +351,6 @@ jobs:
       SIGNED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.VOLERY_APP_UPDATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          pattern: desktop-*
-          merge-multiple: true
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" out/* --clobber --repo "$GITHUB_REPOSITORY"
       - if: env.SIGNED == 'true'
         uses: dtolnay/rust-toolchain@stable
       - if: env.SIGNED == 'true'
@@ -363,15 +358,11 @@ jobs:
         run: |
           cargo build --release --locked -p voleryd --bin volery-release
           npm install --prefix "$RUNNER_TEMP/tauri" --no-save @tauri-apps/cli@2
-      # After everything that builds or downloads code, so only the two signers see the keys.
-      - if: env.SIGNED == 'true'
-        name: Sign the updates and write latest.json
+      # After everything that builds or downloads tools, so they don't see the keys.
+      - name: Publish each app as it's ready
         env:
+          GH_TOKEN: ${{ github.token }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
           VOLERY_APP_UPDATE_KEY: ${{ secrets.VOLERY_APP_UPDATE_KEY }}
-        run: scripts/sign-app-updates.sh out '${{ needs.version.outputs.version }}' "$RUNNER_TEMP/tauri/node_modules/.bin/tauri" target/release/volery-release
-      - if: env.SIGNED == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" out/latest.json --clobber --repo "$GITHUB_REPOSITORY"
+        run: scripts/publish-desktop-apps.sh '${{ needs.version.outputs.version }}' "$RUNNER_TEMP/tauri/node_modules/.bin/tauri" "$PWD/target/release/volery-release"
