@@ -14,6 +14,7 @@ import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../
 import { core } from "../core";
 import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
 import { useCollapsed } from "../lib/collapsed";
+import { type AgentPicks, loadNewChatPrefs, saveNewChatPrefs } from "../lib/newChatPrefs";
 import { DeviceSettings } from "./DeviceSettings";
 import type { NewTaskSeed } from "./Tasks";
 
@@ -223,7 +224,9 @@ function NewChat({ device }: { device: string }) {
     seedImages = [];
     return seed.text || images.length ? { text: seed.text ?? "", images, n: 0 } : null;
   });
-  const [agent, setAgent] = useState(seed.agent ?? "");
+  // Starts as the last chat on this device was started.
+  const [last] = useState(() => loadNewChatPrefs(device));
+  const [agent, setAgent] = useState(seed.agent ?? last.agent);
   const [cwd, setCwd] = useState(seed.cwd ?? "");
   const [branch, setBranch] = useState("");
   const [picking, setPicking] = useState(false);
@@ -237,9 +240,10 @@ function NewChat({ device }: { device: string }) {
   // A choice the device doesn't offer (any more) falls back to its first agent.
   const chosen = agents.some((a) => a.id === agent) ? agent : (agents[0]?.id ?? "");
   const current = agents.find((a) => a.id === chosen);
-  // Only what the person changed; everything else stays at the agent's default.
-  const [picked, setPicked] = useState<Record<string, string>>({});
-  const [mode, setMode] = useState("");
+  // Only what the person changed, per agent; everything else stays at the agent's default.
+  const [picks, setPicks] = useState<Record<string, AgentPicks>>(last.byAgent);
+  const { picked = {}, mode = "" } = picks[chosen] ?? {};
+  const pick = (change: (p: AgentPicks) => AgentPicks) => setPicks((all) => ({ ...all, [chosen]: change(all[chosen] ?? { picked: {}, mode: "" }) }));
   const [signingIn, setSigningIn] = useState(false);
   // Reading an agent's models: which agents were asked, and how it went.
   const probed = useRef(new Set<string>());
@@ -296,7 +300,7 @@ function NewChat({ device }: { device: string }) {
   const [more, setMore] = useState(false);
   const optionField = (o: AgentOption) => (
     <Field key={o.id} label={optionName(o.id, o.name, current?.id)}>
-      <select className={inputClass} value={pickedFor(o) ?? o.default ?? ""} onChange={(e) => setPicked((p) => ({ ...p, [o.id]: e.target.value }))}>
+      <select className={inputClass} value={pickedFor(o) ?? o.default ?? ""} onChange={(e) => pick((p) => ({ ...p, picked: { ...p.picked, [o.id]: e.target.value } }))}>
         {!o.default && <option value="">Agent decides</option>}
         {labelChoices(o.choices, o.default, pickedFor(o) ?? o.default).map((c) => (
           <option key={c.id} value={c.id} title={c.description ?? undefined}>
@@ -338,15 +342,7 @@ function NewChat({ device }: { device: string }) {
                 <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Agent</h3>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <Field label="Agent">
-                    <select
-                      className={inputClass}
-                      value={chosen}
-                      onChange={(e) => {
-                        setAgent(e.target.value);
-                        setPicked({});
-                        setMode("");
-                      }}
-                    >
+                    <select className={inputClass} value={chosen} onChange={(e) => setAgent(e.target.value)}>
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.name}
@@ -384,7 +380,7 @@ function NewChat({ device }: { device: string }) {
                   {primary.filter((o) => rank(o) < 2).map(optionField)}
                   {current && current.modes.length > 1 && (
                     <Field label="Mode">
-                      <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => setMode(e.target.value)}>
+                      <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => pick((p) => ({ ...p, mode: e.target.value }))}>
                         {!current.default_mode && <option value="">Agent decides</option>}
                         {labelChoices(current.modes, current.default_mode, mode || current.default_mode).map((m) => (
                           <option key={m.id} value={m.id} title={m.description ?? undefined}>
@@ -475,6 +471,11 @@ function NewChat({ device }: { device: string }) {
                   const m = mode && mode !== current?.default_mode && current?.modes.some((x) => x.id === mode) ? mode : null;
                   return m || config.length ? { mode: m, config } : null;
                 })(),
+              });
+              saveNewChatPrefs(device, chosen, {
+                // A choice that's the default now isn't kept, so it follows the agent if its default changes.
+                picked: Object.fromEntries(Object.entries(picked).filter(([id, v]) => settings.find((o) => o.id === id)?.default !== v)),
+                mode: mode === current?.default_mode ? "" : mode,
               });
               if (images.length) {
                 // The chat is open either way; a message that doesn't go shows there as not sent, to retry.
