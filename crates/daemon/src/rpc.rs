@@ -59,6 +59,17 @@ impl Daemon {
             self.rpc_reply(from, id, result, false).await;
             return;
         }
+        if method.starts_with("always_allow.") {
+            let dir = &self.paths.dir;
+            let result = match method.as_str() {
+                "always_allow.list" => Ok(crate::allowlist::list(dir)),
+                "always_allow.remove" if admin => crate::allowlist::remove(dir, str_param(&params, "kind"), str_param(&params, "summary")),
+                "always_allow.remove" => Err("Only an admin can change this.".into()),
+                m => Err(format!("This device's voleryd doesn't support {m:?} yet. Update voleryd on the device.")),
+            };
+            self.rpc_reply(from, id, result.map(|entries| json!({ "entries": entries })), false).await;
+            return;
+        }
         let allowed = self.policy().allowed_cwds;
         let agents = self.agent_list();
         let ev = self.ev_tx.clone();
@@ -96,9 +107,15 @@ impl Daemon {
         match method {
             "update.status" => {}
             "update.set" => {
-                let auto = params.get("auto").and_then(Value::as_bool).ok_or("auto must be true or false")?;
-                self.updater.set_auto(auto)?;
-                if auto {
+                use crate::update::Mode;
+                let mode = match (params.get("mode"), params.get("auto").and_then(Value::as_bool)) {
+                    (Some(m), _) => serde_json::from_value::<Mode>(m.clone()).map_err(|_| "mode must be patch, server or never")?,
+                    // A web app from 0.1.2.
+                    (None, Some(auto)) => if auto { Mode::Patch } else { Mode::Never },
+                    (None, None) => return Err("mode must be patch, server or never".into()),
+                };
+                self.updater.set_mode(mode)?;
+                if mode != Mode::Never {
                     self.updater.check(false, self.ev_tx.clone());
                 }
             }

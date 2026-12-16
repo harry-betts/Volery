@@ -107,15 +107,27 @@ To stop and start the background service:
 
 Stopping `voleryd` doesn't end your open chats. Running agents live in a helper called `sessiond`, which keeps going so chats pick up again when `voleryd` comes back.
 
+## Approving what agents do
+
+When an agent asks before doing something, you get a card in the chat and in your Inbox. **Allow once** answers that one request. **Allow for this chat** stops it asking about exactly the same command or file for the rest of the chat. **Always allow** stops it asking about exactly that command or file in any chat you start on the device; only admins see it, it never applies to chats the orchestrator starts, and you can take it back under **Device settings → Permissions**.
+
+Whether an agent asks at all is up to the agent and its mode: some only ask about commands they consider dangerous (see [agents.md](agents.md)).
+
 ## Update a device
 
-Devices update themselves. When you update your Volery server, each device notices, downloads the same version, checks it and restarts into it. Open chats keep running on the old version until none are open, or until you press **Restart them now**.
+Devices update themselves: they download the new `voleryd`, check it and restart into it. Open chats keep running on the old version until none are open, or until you press **Restart them now**.
 
-This is on by default. To turn it off for a device, or to check now, open the device in the web app and go to **Device settings → Updates**. A device never installs a version older than the one it has.
+You choose when, per device, in the web app under **Device settings → Updates**:
+
+- **Automatically** (the default): the version your server runs, and newer fixes for it as they're released. With a server on 0.1.3, a device takes 0.1.4 by itself, but waits for you to update the server before it takes 0.2.0.
+- **When I update my server**: exactly the version your server runs.
+- **Never**: only when you press **Update now**.
+
+A device never installs a version older than the one it has. If a new version keeps crashing, or can't connect to your server, the device puts the previous one back by itself and doesn't try that version again.
 
 ### Update by hand
 
-For a device with automatic updates off, or whose `voleryd` is from before 0.1.2 (once, after that it updates itself), run the installer again with `--upgrade` instead of the join code. The device keeps its keys and its place in your account.
+For a device set to never update, or whose `voleryd` is from before 0.1.2 (once, after that it updates itself), run the installer again with `--upgrade` instead of the join code. The device keeps its keys and its place in your account.
 
 On **Linux or macOS**:
 

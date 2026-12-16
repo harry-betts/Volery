@@ -564,26 +564,32 @@ function permissionWording(kind: string | undefined, summary: string) {
     case "execute":
       return {
         title: "Run this command?",
-        again: "Allow this command for this chat",
         hint: "This exact command runs without asking again in this chat. A different command still asks.",
       };
     case "edit":
       return path
-        ? { title: "Change this file?", again: "Allow edits to this file for this chat", hint: "Further edits to this file don't ask again in this chat. Other files still ask." }
-        : { title: "Change files?", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+        ? { title: "Change this file?", hint: "Further edits to this file don't ask again in this chat. Other files still ask." }
+        : { title: "Change files?", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
     case "delete":
-      return { title: "Delete this?", again: "Allow this again for this chat", hint: "The same deletion doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Delete this?", hint: "The same deletion doesn't ask again in this chat. Anything different still asks." };
     case "move":
-      return { title: "Move or rename this?", again: "Allow this again for this chat", hint: "The same move doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Move or rename this?", hint: "The same move doesn't ask again in this chat. Anything different still asks." };
     case "read":
       return path
-        ? { title: "Read this file?", again: "Allow reading this file for this chat", hint: "Reading this file doesn't ask again in this chat. Other files still ask." }
-        : { title: "Read files?", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+        ? { title: "Read this file?", hint: "Reading this file doesn't ask again in this chat. Other files still ask." }
+        : { title: "Read files?", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
     case "fetch":
-      return { title: "Fetch from the web?", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Fetch from the web?", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
     default:
-      return { title: "Approval needed", again: "Allow this again for this chat", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
+      return { title: "Approval needed", hint: "The same request doesn't ask again in this chat. Anything different still asks." };
   }
+}
+
+function versionAtLeast(v: string | undefined, min: [number, number, number]) {
+  const p = v?.split(".").map(Number);
+  if (!p || p.length !== 3 || p.some(Number.isNaN)) return false;
+  for (let i = 0; i < 3; i++) if (p[i] !== min[i]) return p[i] > min[i];
+  return true;
 }
 
 const capitalise = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
@@ -601,6 +607,8 @@ export function PermissionCard({
   const [sent, setSent] = useState(false);
   const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === session.device)?.name ?? "the device");
   const online = useStore((s) => (session.device ? s.online.has(session.device) : true));
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  const version = useStore((s) => (session.device ? s.info[session.device]?.version : undefined));
   const riskTone = { low: "text-ok", medium: "text-warn", high: "text-danger" }[it.risk];
 
   if (it.state !== "pending") {
@@ -619,7 +627,10 @@ export function PermissionCard({
     );
   }
 
-  const answer = async (decision: "allow" | "deny", scope: "once" | "session") => {
+  // "Always" needs a voleryd that knows it, an admin, and an exact command or file to remember.
+  const canAlways = admin && !it.orchestrated && versionAtLeast(version, [0, 1, 3]) && (it.toolKind === "execute" || looksLikePath(it.summary));
+
+  const answer = async (decision: "allow" | "deny", scope: "once" | "session" | "always") => {
     setBusy(true);
     try {
       await core.sendInSession(session.id, { type: "permission_response", request_id: it.requestId, decision, scope });
@@ -660,8 +671,17 @@ export function PermissionCard({
             Allow once
           </Button>
           <Button disabled={busy} onClick={() => void answer("allow", "session")} title={words.hint}>
-            {words.again}
+            Allow for this chat
           </Button>
+          {canAlways && (
+            <Button
+              disabled={busy}
+              onClick={() => void answer("allow", "always")}
+              title={`Doesn't ask again for exactly this, in any chat on ${deviceName}. You can undo it in Device settings.`}
+            >
+              Always allow
+            </Button>
+          )}
           <Button variant="danger" disabled={busy} onClick={() => void answer("deny", "once")}>
             Deny
           </Button>

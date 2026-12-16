@@ -469,6 +469,9 @@ pub enum Scope {
     Once,
     /// The rest of this session.
     Session,
+    /// Every session on this device, until removed in its settings.
+    /// Only honoured from an admin, for a session a person started.
+    Always,
 }
 
 /// An agent available on a device.

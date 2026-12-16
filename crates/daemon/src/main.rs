@@ -26,6 +26,7 @@ mod procs;
 mod pty;
 mod rpc;
 mod run;
+mod allowlist;
 mod sessiond;
 mod update;
 mod terminal;
@@ -227,6 +228,7 @@ async fn cli() {
 }
 
 async fn run_cmd(paths: Paths) {
+    update::guard(&paths.dir, paths.state().map(|s| s.server));
     let (mut d, ev_rx) = match run::Daemon::load(paths) {
         Ok(x) => x,
         Err(e) => {

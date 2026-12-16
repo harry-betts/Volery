@@ -3,4 +3,4 @@
 /**
  * How long a permission decision applies.
  */
-export type Scope = "once" | "session";
+export type Scope = "once" | "session" | "always";

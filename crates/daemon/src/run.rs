@@ -763,6 +763,7 @@ impl Daemon {
                 },
                 Some(ev) = ev_rx.recv() => self.on_event(ev).await,
                 _ = tick.tick() => {
+                    self.updater.note_connection(self.conn.is_some());
                     self.expire_probes();
                     self.expire_permissions().await;
                     self.enforce_task_limits().await;
@@ -774,7 +775,7 @@ impl Daemon {
                         self.updater.check(false, self.ev_tx.clone());
                     }
                     // Finish an update once nobody would notice.
-                    if status_ticks > 1 && self.sessions.is_empty() && self.probes.is_empty() && self.updater.auto() && !sessiond::has_open_sessions() && sessiond::outdated() {
+                    if status_ticks > 1 && self.sessions.is_empty() && self.probes.is_empty() && self.updater.mode() != crate::update::Mode::Never && !self.updater.on_probation() && !sessiond::has_open_sessions() && sessiond::outdated() {
                         sessiond::restart();
                     }
                     if status_ticks % 10 == 1 {
@@ -1153,12 +1154,24 @@ impl Daemon {
                 let Some(live) = self.sessions.get_mut(&sid) else { return };
                 let Some(p) = live.pending.remove(&request_id) else { return };
                 let allow = decision == Decision::Allow;
-                if allow && scope == Scope::Session {
+                let mut until = "";
+                if allow && scope != Scope::Once {
                     // Only this exact command/path, never the whole tool kind.
                     live.session_allow.insert(p.allow_key.clone());
+                    until = " for this session";
+                }
+                if allow && scope == Scope::Always {
+                    // Outlives the chat, like the device's policy: admins only, never for a task's chats.
+                    let kind = p.allow_key.split('\u{0}').next().unwrap_or_default();
+                    if self.roster.is_admin(&from) && live.orchestrator.is_none() {
+                        match crate::allowlist::add(&self.paths.dir, kind, &p.summary) {
+                            Ok(()) => until = ", always",
+                            Err(e) => tracing::warn!("always allow: {e}"),
+                        }
+                    }
                 }
                 self.send_sessiond(ToSessiond::Permission { sid: sh, ask_id: request_id.clone(), allow });
-                let reason = format!("{} by you{}", if allow { "approved" } else { "denied" }, if allow && scope == Scope::Session { " for this session" } else { "" });
+                let reason = format!("{} by you{}", if allow { "approved" } else { "denied" }, until);
                 self.record(&sid, Payload::PermissionResolved { request_id, decision, reason }).await;
                 self.persist_sessions();
                 self.publish_sessions().await;
@@ -1315,7 +1328,7 @@ impl Daemon {
             Some((true, String::new()))
         } else if default == PermissionDefault::Deny {
             Some((false, "denied by device policy".to_string()))
-        } else if live.session_allow.contains(&allow_key(&kind, &summary)) || default == PermissionDefault::Allow {
+        } else if live.session_allow.contains(&allow_key(&kind, &summary)) || default == PermissionDefault::Allow || (!orchestrated && crate::allowlist::contains(&self.paths.dir, &kind, &summary)) {
             Some((true, String::new()))
         } else {
             None

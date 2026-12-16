@@ -42,15 +42,27 @@ function Section({ title, children, hint }: { title: string; hint?: string; chil
   );
 }
 
+type UpdateMode = "patch" | "server" | "never";
+
 type UpdateStatus = {
   version: string;
   latest: string | null;
   available: boolean;
-  auto: boolean;
+  /** Missing from a 0.1.2 voleryd, which only knows `auto`. */
+  mode?: UpdateMode;
+  auto?: boolean;
+  server?: string | null;
+  rolledBack?: string | null;
   phase: "idle" | "checking" | "installing" | "restart_needed";
   error: string | null;
   chatsOutdated: boolean;
 };
+
+const UPDATE_MODES: [UpdateMode, string, string][] = [
+  ["patch", "Automatically (default)", "Takes new fixes that work with your server as they're released. Bigger releases wait until you've updated your server."],
+  ["server", "When I update my server", "Installs the same version as your server, and nothing newer."],
+  ["never", "Never", "Stays on this version until you press Update now."],
+];
 
 /** Which voleryd the device runs, and whether it keeps itself up to date. */
 function Updates({ id, os, version, online, admin }: { id: string; os: string; version: string | undefined; online: boolean; admin: boolean }) {
@@ -113,6 +125,14 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
       </div>
     );
 
+  // A 0.1.2 voleryd only has "on" (follow the server) and "off".
+  const old = !st.mode;
+  const mode: UpdateMode = st.mode ?? (st.auto === false ? "never" : "server");
+  const modes = UPDATE_MODES.filter(([m]) => !old || m !== "patch").map(
+    ([m, label, hint]) => [m, old && m === "server" ? "When I update my server (default)" : label, hint] as const,
+  );
+  const server = old ? st.latest : st.server;
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
@@ -124,11 +144,11 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
           ) : st.phase === "restart_needed" ? (
             `Version ${st.latest} is installed. Restart voleryd on the device to start using it.`
           ) : st.available ? (
-            `Version ${st.version}. Your server is on ${st.latest}.`
+            `Version ${st.version}. Version ${st.latest} is available.`
           ) : (
             <span className="flex items-center gap-2">
               <CheckCircle2 className="size-4 text-ok" /> Version {st.version}
-              {st.latest && ", the same as your server"}
+              {server === st.version ? ", the same as your server" : server ? `. Your server is on ${server}.` : ""}
             </span>
           )}
         </div>
@@ -139,23 +159,30 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
         )}
       </div>
       {st.error && <p className="text-[13.5px] leading-relaxed text-danger">{st.error}</p>}
-      <label className="flex items-start gap-2.5 text-[14px]">
-        <input
-          type="checkbox"
-          className="mt-1 accent-[var(--accent)]"
-          checked={st.auto}
+      {st.rolledBack && (
+        <p className="rounded-lg bg-surface-2 px-3.5 py-3 text-[13.5px] leading-relaxed text-fg-soft">
+          Version {st.rolledBack} didn't work on this device, so it went back to {st.version}. It won't try {st.rolledBack} again by itself.
+        </p>
+      )}
+      <Field label="Install updates" hint={modes.find(([m]) => m === mode)?.[2]}>
+        <select
+          className={`${inputClass} sm:max-w-xs`}
+          value={mode}
           disabled={!admin || busy}
-          onChange={(e) => void call("update.set", { auto: e.target.checked })}
-        />
-        <span>
-          Update automatically
-          <span className="mt-0.5 block text-[12.5px] leading-relaxed text-muted">When you update your Volery server, this device updates itself to the same version.</span>
-        </span>
-      </label>
+          onChange={(e) => void call("update.set", old ? { auto: e.target.value !== "never" } : { mode: e.target.value })}
+        >
+          {modes.map(([m, label]) => (
+            <option key={m} value={m}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </Field>
       {st.chatsOutdated && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 px-3.5 py-3">
           <p className="min-w-[14rem] flex-1 text-[13.5px] leading-relaxed text-fg-soft">
-            Chats on this device are still running on the previous version. They move to the new one {st.auto ? "by themselves once no chats are open" : "when you restart them"}.
+            Chats on this device are still running on the previous version. They move to the new one{" "}
+            {mode !== "never" ? "by themselves once no chats are open" : "when you restart them"}.
           </p>
           {admin && (
             <Button disabled={busy} onClick={() => void call("update.restart_chats")} title="Open chats reconnect on the new version. Open terminals are closed.">
@@ -751,6 +778,50 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
   );
 }
 
+type AlwaysEntry = { kind: string; summary: string };
+
+/** Commands and files someone answered "Always allow" for, with a way to take that back. */
+function AlwaysAllowed({ id, online, admin }: { id: string; online: boolean; admin: boolean }) {
+  const [entries, setEntries] = useState<AlwaysEntry[]>([]);
+  useEffect(() => {
+    if (!online) return;
+    let gone = false;
+    core.rpc(id, "always_allow.list").then(
+      (r) => !gone && setEntries((r as { entries?: AlwaysEntry[] }).entries ?? []),
+      () => {}, // a voleryd from before this existed
+    );
+    return () => {
+      gone = true;
+    };
+  }, [id, online]);
+  if (!entries.length) return null;
+  const remove = async (e: AlwaysEntry) => {
+    try {
+      const r = (await core.rpc(id, "always_allow.remove", { kind: e.kind, summary: e.summary })) as { entries: AlwaysEntry[] };
+      setEntries(r.entries);
+    } catch (err) {
+      toast(errText(err), "error");
+    }
+  };
+  return (
+    <div className="mt-6 border-t border-border pt-5">
+      <div className="text-[13.5px] font-medium">Always allowed without asking</div>
+      <ul className="mt-2 flex flex-col gap-2">
+        {entries.map((e) => (
+          <li key={`${e.kind}\0${e.summary}`} className="flex items-center gap-2 rounded-lg border border-border bg-surface-2 py-1.5 pl-3 pr-1.5">
+            <code className="min-w-0 flex-1 break-all text-[12.5px]">{e.summary}</code>
+            {admin && (
+              <Button variant="ghost" size="sm" onClick={() => void remove(e)}>
+                Remove
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** "Tasks across devices": may this device host tasks, and with which orchestrator. */
 function TaskHosting({ id, host, online, admin, busy, setHost }: { id: string; host: boolean; online: boolean; admin: boolean; busy: boolean; setHost: (on: boolean) => void }) {
   return (
@@ -863,6 +934,7 @@ function DeviceSettingsFor({ id }: { id: string }) {
 
       <Section title="Permissions" hint="What the agents on this device may do without asking.">
         <PolicyEditor id={id} name={d.name} online={online} admin={admin} />
+        <AlwaysAllowed id={id} online={online} admin={admin} />
       </Section>
 
       <Section title="Tasks across devices" hint="A device that hosts tasks runs the orchestrator, which splits one request over several devices. Best on one that's always on.">
