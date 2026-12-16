@@ -1,20 +1,16 @@
 # Agents
 
-In Volery, an **agent** is an AI coding tool installed on one of your machines: Claude Code, Codex, Gemini CLI and so on. You chat with it from the browser; it runs on the machine, with that machine's files and that machine's login.
-
-On each machine, `voleryd` finds the agents installed there and starts them when you open a chat. It talks to them through the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), an open standard that lets one app drive many different coding agents. You don't need to set anything up for that: if an agent is in the table below, installing it is enough.
+An **agent** is an AI coding tool installed on one of your machines. Volery finds it, runs it there over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), and uses that machine's files and login.
 
 ## Get started in three steps
 
-1. **Install an agent on the machine.** In the web app, open **Device settings → Agents → Add another agent**. It lists the agents that machine doesn't have yet, each with its install command. Or use the table below.
-2. **Press Check again.** Volery finds the new agent; no restart needed.
-3. **Sign it in.** If the agent is already signed in on that machine, you're done. Otherwise press **Sign in** next to it (see [Sign an agent in](#sign-an-agent-in)).
-
-Then open the device and start a chat.
+1. Install an agent on the machine, using the table below or the commands under **Device settings → Agents → Add another agent**.
+2. Press **Check again** in the app.
+3. If it isn't signed in already, press **Sign in** next to it (see [Sign an agent in](#sign-an-agent-in)).
 
 ## Agents that work out of the box
 
-The install commands are for Linux and macOS. On Windows, the `npm i -g` ones should work as they are; for the others, follow the agent's own install page.
+The install commands are for Linux and macOS. On Windows, the `npm i -g` ones should work; for the others, follow the agent's install page.
 
 | Agent | Install | Sign in |
 |---|---|---|
@@ -42,18 +38,13 @@ The install commands are for Linux and macOS. On Windows, the `npm i -g` ones sh
 | Hermes | See [the Hermes docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/acp) | Uses its own setup |
 | OpenClaw | See [docs.openclaw.ai](https://docs.openclaw.ai/cli/acp) | Uses your OpenClaw Gateway |
 
-A few things worth knowing:
-
-- **Claude Code** needs Node.js as well: Volery uses `npx` (or `bunx`, or `pnpm`) to fetch the small adapter that lets it chat with Claude Code.
-- **Gemini CLI** needs a paid Gemini API key or Vertex AI. With a personal Google account, use Antigravity CLI instead.
-- **Qwen Code** needs an API key.
-
-Claude Code, Codex and OpenCode have been tested on a real machine. The others follow each project's published instructions and may need a small adjustment; if one doesn't start, see [Add or change an agent](#add-or-change-an-agent).
+- Claude Code and Codex need `npx`, `bunx` or `pnpm` to fetch their ACP adapter, unless you installed the adapter yourself.
+- Gemini CLI needs a paid Gemini API key or Vertex AI. With a personal Google account, use Antigravity CLI.
+- Qwen Code needs an API key.
+- Only Claude Code, Codex and OpenCode have been tested on a real machine. If another doesn't start, see [Add or change an agent](#add-or-change-an-agent).
 
 <details>
 <summary>The exact command Volery runs for each agent</summary>
-
-Volery looks for the program in the second column and starts the agent with the third.
 
 | Agent | Found when this is installed | Command run |
 |---|---|---|
@@ -81,25 +72,17 @@ Volery looks for the program in the second column and starts the agent with the 
 | Hermes | `hermes` | `hermes acp` |
 | OpenClaw | `openclaw` | `openclaw acp` |
 
-The npm adapters for Claude Code and Codex are pinned to an exact version. Fetching `@latest` every time would let whoever controls the package change what runs on your machine.
-
 </details>
 
 ## How Volery finds agents
 
-`voleryd` looks for each agent's program on the machine's `PATH`, and also in the folders agents usually install to (such as `~/.local/bin`, `~/.npm-global/bin`, `~/.bun/bin` and Homebrew's folder). That way it finds agents installed for your user even when it runs as a background service with a short `PATH`. Agents also start with that wider `PATH`, so the helpers they need, such as `node`, are found.
-
-To see what a machine has, run this on it:
+`voleryd` searches the machine's `PATH` and the folders agents usually install to, such as `~/.local/bin`, `~/.npm-global/bin`, `~/.bun/bin` and Homebrew's. To see what it found, run this on the machine:
 
 ```bash
 voleryd agents
 ```
 
-It prints one line per agent: its id, its name and the command Volery runs.
-
-**Installed an agent while Volery was running?** Press **Check again** under **Device settings → Agents → Add another agent**. It finds new agents and checks sign-ins again.
-
-**When to restart `voleryd`:** if Check again doesn't find an agent you just installed. This happens when the install created a brand-new folder (for example the first agent installed with Bun creates `~/.bun/bin`): `voleryd` only adds folders that existed when it started.
+After installing an agent, press **Check again** under **Device settings → Agents → Add another agent**. If that doesn't find it, the install probably created a new folder (such as `~/.bun/bin`), and `voleryd` only adds folders that existed when it started. Restart it (open chats keep running):
 
 ```bash
 # Linux
@@ -116,43 +99,35 @@ voleryd stop
 voleryd run --background
 ```
 
-Chats that are already open keep running through a restart.
-
 <details>
 <summary>Every folder Volery searches</summary>
 
-In your home folder: `.local/bin`, `.npm-global/bin`, `.bun/bin`, `.cargo/bin`, `.volta/bin`, `.deno/bin`, `go/bin`, `.opencode/bin`, `.local/share/pnpm`, `Library/pnpm`, `.yarn/bin`, `.local/share/fnm/aliases/default/bin`, and the `bin` folder of every Node version under `.nvm/versions/node` (newest first).
+These come after your own `PATH`.
 
-System folders: `/usr/local/bin`, `/opt/homebrew/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/snap/bin`.
-
-On Windows, also: `%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%LOCALAPPDATA%\Volta\bin`, `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%LOCALAPPDATA%\Programs\Volery` and `%USERPROFILE%\scoop\shims`. Programs ending in `.exe`, `.cmd` or `.bat` (anything in `PATHEXT`) count, so `npx` is found as `npx.cmd`.
-
-These folders come after your own `PATH`, so a folder you set yourself wins.
+- In your home folder: `.local/bin`, `.npm-global/bin`, `.bun/bin`, `.cargo/bin`, `.volta/bin`, `.deno/bin`, `go/bin`, `.opencode/bin`, `.local/share/pnpm`, `Library/pnpm`, `.yarn/bin`, `.local/share/fnm/aliases/default/bin`, and the `bin` folder of every Node version under `.nvm/versions/node` (newest first).
+- System folders: `/usr/local/bin`, `/opt/homebrew/bin`, `/home/linuxbrew/.linuxbrew/bin`, `/snap/bin`.
+- Windows: `%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%LOCALAPPDATA%\Volta\bin`, `%LOCALAPPDATA%\Microsoft\WinGet\Links`, `%LOCALAPPDATA%\Programs\Volery` and `%USERPROFILE%\scoop\shims`. Anything in `PATHEXT` counts, such as `npx.cmd`.
 
 </details>
 
 ## Sign an agent in
 
-Each agent uses the login it already has on that machine. If you've already used Claude Code there, for example, it just works.
+From the web app (admin browsers only):
 
-**From the web app:** open **Device settings → Agents** and press **Sign in** next to the agent. Volery runs the agent's own sign-in on the machine and shows it to you:
+1. Open **Device settings → Agents** and press **Sign in** next to the agent.
+2. Open the link it shows and sign in with your provider.
+3. If the page gives you a code, paste it into Volery and press **Send code**.
 
-1. Open the sign-in link it shows.
-2. Sign in with your provider.
-3. If the page gives you a code, paste it back into Volery and press **Send code**. Some providers only ask you to confirm a code on their page.
+For agents marked "On the machine", run their sign-in in a terminal there, or in the **Terminal** tab of a [workspace](#coding-on-a-branch).
 
-The new chat form shows the same **Sign in** button when the agent you picked isn't signed in.
-
-**On the machine:** run the agent's sign-in yourself, in a terminal there. Use this for agents marked "On the machine" in the table above. You can also use the **Terminal** tab of a [workspace](#coding-on-a-branch) to do it from the browser.
-
-Your provider credentials stay on the machine, with the agent's own tool. Volery's server never sees them. Only admin browsers can sign agents in; other members see "Ask an admin to sign it in".
+Your provider credentials stay on the machine. Volery's server never sees them.
 
 <details>
 <summary>How Volery knows whether an agent is signed in</summary>
 
-Some agents have a status command (`claude auth status`, `codex login status`, `cursor-agent status --format json`, `opencode auth list --format json`, `kiro-cli whoami --format json`). Volery runs it and reads the answer.
+Some agents have a status command, which Volery runs: `claude auth status`, `codex login status`, `cursor-agent status --format json`, `opencode auth list --format json`, `kiro-cli whoami --format json`. A JSON `loggedIn` or `authenticated` decides, a JSON list of credentials means signed in if it isn't empty, and otherwise the exit code decides. Each check gets 15 seconds; one that times out keeps its last answer.
 
-For others, Volery looks for the agent's credentials file or API key variable:
+For these, Volery looks for a credentials file or variable:
 
 | Agent | What Volery looks for |
 |---|---|
@@ -166,46 +141,32 @@ For others, Volery looks for the agent's credentials file or API key variable:
 | Mistral Vibe | `~/.vibe/.env` or `MISTRAL_API_KEY` |
 | Qoder CLI | `QODER_PERSONAL_ACCESS_TOKEN` |
 
-Finding one of these means "signed in". Not finding one means "can't tell", because the agent may keep its key somewhere else. Variables count only if `voleryd` itself sees them (see [Troubleshooting](#troubleshooting)).
-
-The rest (Antigravity, Kimi Code, Cline, Junie, Kilo Code, Devin, OpenHands, Hermes, OpenClaw) have no check, so Volery can't tell.
-
-The details: a status command's JSON `loggedIn` (or `authenticated`) decides; a JSON list of credentials means signed in when it isn't empty; otherwise the exit code decides. All checks run at once, each for at most 15 seconds, and a check that times out keeps its last answer.
+If none is found, or the agent isn't listed, Volery can't tell whether it's signed in.
 
 </details>
 
 ## Choose the model, effort and mode
 
-When you start a chat, pick the **model**, the **effort** (how hard it thinks) and the **mode** (for example, whether it asks before editing). Anything else the agent offers is under **More options**. You can change them again during the chat.
-
-Each setting starts on what the agent would use anyway, labelled "(default)", for example "Sonnet 5.5 (default)".
-
-The exception is asking for permission. Some agents decide for themselves what's safe to run unless told otherwise, so Volery starts them in a mode that asks you:
+Pick the **model**, **effort** and **mode** when you start a chat, or change them during it. Other settings the agent offers are under **More options**. Each setting starts on the agent's own default, except that Volery starts some agents in a mode that asks you first:
 
 - **Claude Code** starts in **Manual**.
 - **Codex** starts in **Workspace access**: it works freely inside the chat's folder and asks before going outside it or using the network.
-- **OpenCode** is told to ask before running commands or editing files, unless your OpenCode config already has permission rules of its own.
+- **OpenCode** is told to ask before running commands or editing files, unless your OpenCode config already has permission rules.
 
-You can still pick a freer mode for any chat. Other agents decide when to ask; Hermes, for example, only asks about commands it considers dangerous.
+Other agents decide for themselves when to ask. Hermes, for example, only asks about commands it considers dangerous.
 
-Agents don't have a terminal to type into, so a command that wants a password (such as `sudo`) fails and says so instead of waiting.
-
-The first time you pick an agent, its model list may say "Loading models…" for a moment: the machine starts the agent briefly to ask what it offers, without sending it a prompt, so this costs nothing. After that, every chat keeps the list up to date.
+Agents have no terminal to type into, so a command that wants a password (such as `sudo`) fails.
 
 ## Add or change an agent
 
-Use `agents.json` to add an agent Volery doesn't know, or to change how it runs one it does.
-
-Where the file goes, on the machine:
+Create `agents.json` on the machine:
 
 | System | File |
 |---|---|
-| Linux, macOS | `~/.config/volery/agents.json` |
+| Linux, macOS | `~/.config/volery/agents.json` (or `$XDG_CONFIG_HOME/volery/agents.json`) |
 | Windows | `%APPDATA%\Volery\agents.json` |
 
-(If you set `VOLERY_HOME` or `--home`, it goes in that folder instead. On Linux and macOS, `$XDG_CONFIG_HOME/volery` is used when `XDG_CONFIG_HOME` is set.)
-
-Here is a file that adds one agent:
+If you set `VOLERY_HOME` or `--home`, it goes in that folder.
 
 ```json
 {
@@ -223,17 +184,15 @@ Here is a file that adds one agent:
 
 - `id`: a short name, unique on this machine.
 - `name`: what the app shows.
-- `command`: the program and arguments that start the agent in ACP mode. The agent's docs usually call this its "ACP" or "Zed" mode.
-- `login` (optional): a command that signs the agent in and then exits. With it, the app shows a **Sign in** button. Don't use a command that starts a chat: an argument the agent doesn't know may be taken as a prompt.
-- `status` (optional): how to tell whether it's signed in. Either a command (as above), or `"@credentials"` followed by files and variables:
+- `command`: starts the agent in ACP mode.
+- `login` (optional): a command that signs the agent in and exits. It adds a **Sign in** button. Don't use a command that starts a chat: an argument the agent doesn't know may be taken as a prompt.
+- `status` (optional): a command that says whether it's signed in, or `"@credentials"` followed by files and variables. Any file that exists, or variable that is set, means signed in:
 
   ```json
   "status": ["@credentials", "~/.my-agent/auth.json", "$MY_AGENT_API_KEY"]
   ```
 
-  `~/` means your home folder. Any file that exists, or variable that is set, means "signed in".
-
-**To change a built-in agent**, use its id. Your entry replaces Volery's. For example, to run Claude Code's adapter from a fixed path:
+To change a built-in agent, use its id. Your entry replaces Volery's:
 
 ```json
 {
@@ -243,13 +202,13 @@ Here is a file that adds one agent:
 }
 ```
 
-The ids are those shown by `voleryd agents`: `claude-code`, `codex`, `gemini`, `github-copilot`, `cursor`, `grok-build`, `antigravity`, `qwen-code`, `auggie`, `kimi`, `opencode`, `goose`, `kiro`, `factory-droid`, `mistral-vibe`, `cline`, `junie`, `kilo`, `qoder`, `devin`, `openhands`, `hermes`, `openclaw`.
+The built-in ids are `claude-code`, `codex`, `gemini`, `github-copilot`, `cursor`, `grok-build`, `antigravity`, `qwen-code`, `auggie`, `kimi`, `opencode`, `goose`, `kiro`, `factory-droid`, `mistral-vibe`, `cline`, `junie`, `kilo`, `qoder`, `devin`, `openhands`, `hermes`, `openclaw`.
 
-After saving the file, press **Check again** in the app (or restart `voleryd`). If the file has a mistake, `voleryd` logs the error and ignores the whole file.
+After saving, press **Check again** or restart `voleryd`. If the file has a mistake, `voleryd` logs the error and ignores the whole file.
 
 ## Turn an agent off
 
-To hide an installed agent on one machine, list its id under `disable` in `agents.json`:
+To hide an agent on one machine, add its id to `disable` in `agents.json` and press **Check again**:
 
 ```json
 {
@@ -257,103 +216,74 @@ To hide an installed agent on one machine, list its id under `disable` in `agent
 }
 ```
 
-Then press **Check again**. You can combine `agents` and `disable` in the same file.
-
-To keep an agent installed but stop chats from using it, use **Device settings → Permissions → Allowed agents** instead. If you tick none, all installed agents are allowed.
+To keep it listed but control which agents chats may use, use **Device settings → Permissions → Allowed agents**. If you tick none, all are allowed.
 
 ## Coding on a branch
 
-For code, start a chat with a **branch** (or use **Workspaces → New workspace**). The machine creates a separate copy of the repository on that branch (a `git worktree`), so several agents can work on one repository at once without touching each other's files.
-
-In the chat, **Workspace** opens a panel with four tabs:
-
-- **Review**: everything the agent changed since the workspace started, including new files. Click a line to comment; **Send to agent** sends all your comments as one message, with `file:line` references.
-- **Terminal**: a real shell in the workspace, end-to-end encrypted like chats. It keeps running when you leave and reconnects when you come back.
-- **Run**: run one command (tests, a build) and see its output and exit code. It can run for up to 10 minutes.
-- **Git**: commit, push and open a pull request using the machine's own GitHub CLI (`gh`, signed in on the machine), and see the pull request's checks. Volery never holds your GitHub credentials.
-
-**Archive workspace** removes the copy; the branch and its commits stay.
-
-The **Workspaces** page shows every workspace on your online devices, grouped by state: needs approval, running, ready for review, idle.
-
-Terminals, committing, pushing, opening pull requests, running commands and archiving need an admin browser.
+Start a chat with a **branch**, or use **Workspaces → New workspace**. The agent works in its own git worktree on that branch. See [Work on code in a workspace](using-volery.md#work-on-code-in-a-workspace).
 
 ## The built-in orchestrator
 
-A **task** is one request that Volery splits across several of your machines. One device hosts the task and runs an orchestrator: an agent that starts chats on the devices you pick, follows them, and reports back. The host can be one of those devices: its part of the work runs in a chat of its own, like everyone else's.
+A [task](using-volery.md#run-one-task-on-several-devices) is run by an orchestrator on one device, its host. The orchestrator can be any agent on the host that supports MCP servers, or Volery's built-in one, which calls a model with your API key.
 
-The orchestrator can be any agent installed on the host, such as Claude Code. Or you can use Volery's own **built-in orchestrator**, which calls a model with an API key you provide.
+To set up the built-in one (admin browsers only):
 
-**Set it up** (admin browsers only):
-
-1. Open the host machine's **Device settings → Tasks across devices**.
+1. Open the host's **Device settings → Tasks across devices**.
 2. Press **Let this device host tasks**, if it doesn't already.
 3. Press **Use the built-in orchestrator (needs an API key)**.
-4. Pick a provider, a model, and paste your API key. Press **Set up orchestrator**.
+4. Pick a provider and a model, paste your API key, and press **Set up orchestrator**.
 
 | Provider | Model filled in for you | Notes |
 |---|---|---|
 | Anthropic (Claude) | `claude-opus-5-5` | You can also set the effort (High is the default). |
-| OpenAI | none: type one, e.g. `gpt-5` | Leave the API address empty for api.openai.com. Any OpenAI-compatible service works if you give its address. |
+| OpenAI | none: type one, e.g. `gpt-5` | Leave the API address empty for api.openai.com, or give the address of any OpenAI-compatible service. |
 | OpenRouter | none: type one | Address `https://openrouter.ai/api/v1` is filled in. |
-| Ollama on this device | `llama3.3` | No key needed. Runs on the machine; nothing leaves it. |
+| Ollama on this device | `llama3.3` | No key needed. Runs on the machine. |
 
-The API address must start with `https://`. Plain `http://` is only allowed to the machine itself (`localhost`, `127.0.0.1` or `[::1]`), so your key never crosses the network unencrypted.
+The API address must be `https://`, or `http://` to `localhost`, `127.0.0.1` or `[::1]`.
 
-**Use it:** go to **Tasks → New task**. When the built-in orchestrator is set up, it's chosen for you, shown as "Volery orchestrator" with its model.
-
-What to expect:
-
-- Calls go from the machine to the provider with your key, and you pay the provider directly.
-- Your key is sent end-to-end encrypted to the machine and stored only there, readable only by your user. The web app can see whether a key is saved, never the key itself.
-- The orchestrator's only tools are the ones for the task: it can start and follow chats on the devices you picked, within the task's limits on chats and time. It can't run commands or touch files itself; for work on the host, pick the host as one of the task's devices.
-- Its own tools never ask for approval. On the devices, only actions that look dangerous ask (each device can be set to ask about everything), and it can't approve those: you answer.
-- A task stops once it has used 2 million tokens (input and output together).
-- With newer Claude models, if the model declines a request, Anthropic retries it on another model automatically.
+- You pay the provider directly.
+- The key is stored only on the host, readable only by your user.
+- The built-in orchestrator can only start and follow chats on the task's devices, within the task's limits. It can't run commands or touch files itself. For work on the host, tick the host as one of the task's devices.
+- On the devices, only actions that look dangerous ask for approval (each device can be set to ask about everything). The orchestrator can't answer these.
+- A task stops after 2 million tokens (input and output).
+- With newer Claude models, if the model declines a request, Anthropic retries it on another model.
 
 <details>
-<summary>Where the settings are stored, and how other agents orchestrate</summary>
+<summary>Token limit, and how other agents orchestrate</summary>
 
-The settings are in `orchestrator.json`, in the same folder as `agents.json`. To change the token limit, edit `token_budget` there (at least 10,000); new tasks use it. Saving the settings from the app again sets it back to 2 million.
+To change the token limit, edit `token_budget` (at least 10,000) in `orchestrator.json`, next to `agents.json`. New tasks use it. Saving the settings from the app resets it to 2 million.
 
-Any agent on the host can orchestrate if it supports MCP servers. For a task, Volery gives it a `volery-fleet` MCP server (`voleryd fleet-mcp`) with these tools: `fleet_list_devices`, `fleet_start_session`, `fleet_send`, `fleet_wait`, `fleet_read` and `fleet_cancel`. They only reach the devices you picked for that task. `fleet_start_session` can also start a coding chat on a branch (with `cwd` and `branch`), and its results list the files each agent changed. The orchestrator can never open a terminal.
+Other agents get a `volery-fleet` MCP server (`voleryd fleet-mcp`) with the tools `fleet_list_devices`, `fleet_start_session`, `fleet_send`, `fleet_wait`, `fleet_read` and `fleet_cancel`. They only reach the task's devices and can't open a terminal. `fleet_start_session` can start a chat on a branch with `cwd` and `branch`.
 
 </details>
 
 ## Try Volery without spending credits
 
-Volery has a **mock agent**: a scripted, pretend agent that costs nothing. Start `voleryd` with `VOLERY_MOCK_AGENT=1`:
+Start `voleryd` with the scripted **Mock agent**:
 
 ```bash
 VOLERY_MOCK_AGENT=1 voleryd run
 ```
 
-If `voleryd` already runs as a service on that machine, stop it first (`systemctl --user stop voleryd` on Linux), or you'll have two copies running.
-
-"Mock agent" then appears in the agent list. It even has a pretend sign-in, so you can try the **Sign in** dialog: it shows a fake link, and any code you paste signs it in. On the machine, `voleryd mock-login` does the same.
+If `voleryd` already runs as a service, stop it first (`systemctl --user stop voleryd` on Linux). The mock agent has a pretend sign-in that accepts any code. `voleryd mock-login` signs it in from the machine.
 
 ## Troubleshooting
 
 **An agent doesn't show up.**
 
-1. Run `voleryd agents` on the machine. If the agent is listed there, press **Check again** in the app.
-2. If it isn't, check that the agent's program runs in a terminal on that machine (for example `claude --version`).
-3. If it does run there, find where it lives (`which claude`, or `where.exe claude` on Windows). If that folder isn't one of [the folders Volery searches](#how-volery-finds-agents), add the agent to [`agents.json`](#add-or-change-an-agent) with its full path. If the folder is one of them but was created after `voleryd` started, restart `voleryd`.
-4. Claude Code and Codex also need `npx`, `bunx` or `pnpm` (that is, Node.js, Bun or pnpm), unless you've installed their adapter (`claude-agent-acp`, `codex-acp`) yourself.
+1. Run `voleryd agents` on the machine. If it's listed, press **Check again** in the app.
+2. If not, check that it runs in a terminal there (for example `claude --version`).
+3. Find where it lives (`which claude`, or `where.exe claude` on Windows). If that folder isn't [one Volery searches](#how-volery-finds-agents), add the agent to [`agents.json`](#add-or-change-an-agent) with its full path. If it is, restart `voleryd`.
+4. Claude Code and Codex also need `npx`, `bunx` or `pnpm`, or their adapter (`claude-agent-acp`, `codex-acp`).
 
 **Device settings says "Volery can't check its sign-in".**
 
-This is not an error. The agent has a sign-in, but Volery has no reliable way to ask whether it's done (see [How Volery knows](#sign-an-agent-in)). Start a chat: if the agent isn't signed in, it tells you in the chat, and you can press **Sign in**.
+This isn't an error. Start a chat; if the agent isn't signed in, it says so. If the agent uses an API key variable, set it for the `voleryd` service: a variable set only in your shell profile isn't visible to it.
 
-If the agent uses an API key variable, `voleryd` must see it. A variable set only in your shell profile isn't visible to the background service. Sign in with the agent's own login instead, or set the variable for the service.
+**The agent fails to start.**
 
-**The agent fails to start, or the chat shows an error straight away.**
-
-- Read the error in the chat. Most often it's sign-in: for example, Claude Code says "Authentication required". Press **Sign in**, or on the machine run `claude auth login` (or set `CLAUDE_CODE_OAUTH_TOKEN` there).
-- Run `voleryd agents` to see the exact command Volery uses, and try it in a terminal on the machine. An agent that waits quietly for input is working; one that prints an error and exits shows you the problem.
-- If the agent's ACP command changed in a new version, override it in [`agents.json`](#add-or-change-an-agent).
-- For more detail, run `voleryd` in the foreground with `RUST_LOG=debug voleryd run` (stop the service first).
-
----
-
-For developers: the design behind agents, sign-in and the orchestrator is in [DESIGN.md](../DESIGN.md) and [docs/decisions/](decisions/).
+- Read the error in the chat. It's usually sign-in: press **Sign in**, or for Claude Code run `claude auth login` on the machine (or set `CLAUDE_CODE_OAUTH_TOKEN` there).
+- Run `voleryd agents` to see the command Volery uses, and try it in a terminal. An agent that waits quietly for input is working.
+- If the agent's ACP command changed, override it in [`agents.json`](#add-or-change-an-agent).
+- For more detail, stop the service and run `RUST_LOG=debug voleryd run`.
