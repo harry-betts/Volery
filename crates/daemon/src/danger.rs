@@ -20,13 +20,17 @@ const WORDS: &[&str] = &[
     // leaving the machine
     "ssh", "scp", "sftp", "nc", "ncat", "socat", "push", "publish",
     // what it does can't be read from the command
-    "eval", "base64", "xargs",
+    "eval", "base64", "xargs", "tee",
 ];
 
 /// Text that asks wherever it appears: risky flags, and places that hold keys.
 const FRAGMENTS: &[&str] = &[
     "--force", "--hard", "-delete", "git clean", "git restore", "git checkout --", "mkfs", "--data", "--upload-file", "--form", "curl -d", "curl -t", "curl -f ", "-x post", "-x put", "-x patch",
     ".ssh", "id_rsa", "id_ed25519", "authorized_keys", ".aws", ".gnupg", ".env", ".netrc", ".npmrc", ".kube", ".docker/config", "/etc/shadow", "/etc/sudoers", "volery",
+    // files that run by themselves later
+    ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zprofile", ".zshenv", "config.fish", "autostart", "systemd/user", ".git/hooks",
+    // editing in place, and containers given the whole disk
+    "sed -i", "--privileged", "-v /:", "--volume /:", "source=/,",
 ];
 
 /// Interpreters: running code given inline or piped in can do anything.
@@ -67,12 +71,15 @@ fn command_is_dangerous(command: &str) -> bool {
         return true;
     }
     for segment in c.split([';', '&', '|', '\n', '(', ')', '`']) {
-        let mut words = segment.split_whitespace();
-        let Some(first) = words.next() else { continue };
-        let program = first.trim_matches(['"', '\'']).rsplit('/').next().unwrap_or(first);
-        if INTERPRETERS.contains(&program) {
-            let args: Vec<&str> = words.collect();
-            if args.is_empty() || args.iter().any(|a| ["-c", "-e", "-lc", "-s", "-", "-command", "-r"].contains(a)) {
+        let words: Vec<&str> = segment.split_whitespace().collect();
+        // Anywhere in the command, so `timeout 5 bash -c …` counts too.
+        for (i, word) in words.iter().enumerate() {
+            let program = word.trim_matches(['"', '\'']).rsplit('/').next().unwrap_or(word);
+            if !INTERPRETERS.contains(&program) {
+                continue;
+            }
+            let args = &words[i + 1..];
+            if (i == 0 && args.is_empty()) || args.iter().any(|a| ["-c", "-e", "-lc", "-s", "-", "-command", "-r"].contains(a)) {
                 return true;
             }
         }
@@ -175,6 +182,13 @@ mod tests {
             "echo $(rm x)",
             "apt-get purge nginx",
             "kubectl delete pod web",
+            "cp x ~/.bashrc",
+            "mv x ~/.profile",
+            "echo x | tee -a notes",
+            "sed -i s/a/b/ config.yml",
+            "docker run --privileged alpine",
+            "docker run -v /:/host alpine",
+            "timeout 5 bash -c 'x'",
         ] {
             assert!(run(c), "should ask: {c}");
         }
