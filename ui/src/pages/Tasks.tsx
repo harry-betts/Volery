@@ -11,6 +11,54 @@ import { type SessionState, forgetSession, liveDevices, toast, useStore } from "
 import { useCollapsed } from "../lib/collapsed";
 import { SessionView } from "./DevicePage";
 
+// A task with its limits off. The time is also how long the devices accept the
+// task's signed approval, so it still ends somewhere: after a week.
+const NO_CHAT_LIMIT = 0xffff_ffff;
+const NO_TIME_LIMIT_MINUTES = 7 * 24 * 60;
+
+/** A limit that's off until switched on; the number shows while it's on. */
+function Limit({
+  label,
+  off,
+  on,
+  onToggle,
+  value,
+  onChange,
+  max,
+}: {
+  label: string;
+  off: string;
+  on: boolean;
+  onToggle: () => void;
+  value: number;
+  onChange: (n: number) => void;
+  max: number;
+}) {
+  return (
+    <div className="flex min-h-16 items-center gap-4 px-4 py-2.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-[14px] font-medium">{label}</div>
+        {!on && <div className="text-[12.5px] text-muted">{off}</div>}
+      </div>
+      {on && (
+        <div className="w-24">
+          <NumberInput min={1} max={max} value={value} onChange={onChange} aria-label={label} />
+        </div>
+      )}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={on}
+        aria-label={label}
+        onClick={onToggle}
+        className={clsx("relative h-6 w-10 shrink-0 rounded-full transition-colors", on ? "bg-accent" : "bg-surface-3")}
+      >
+        <span className={clsx("absolute top-0.5 size-5 rounded-full bg-white shadow transition-[left]", on ? "left-[18px]" : "left-0.5")} />
+      </button>
+    </div>
+  );
+}
+
 export function TaskList() {
   const tasks = useStore((s) =>
     Object.values(s.sessions)
@@ -132,6 +180,8 @@ export function NewTask() {
   const notes = useStore((s) => s.notes);
   const [picked, setPicked] = useState<Set<string>>(() => new Set(seed.devices ?? []));
   const [agent, setAgent] = useState("");
+  const [limitSessions, setLimitSessions] = useState(false);
+  const [limitTime, setLimitTime] = useState(false);
   const [maxSessions, setMaxSessions] = useState(6);
   const [maxMinutes, setMaxMinutes] = useState(60);
   const navigate = useNavigate();
@@ -229,12 +279,26 @@ export function NewTask() {
             ))}
           </select>
         </Field>
-        <Field label="Most device chats it may start">
-          <NumberInput min={1} max={50} value={maxSessions} onChange={setMaxSessions} />
-        </Field>
-        <Field label="Time limit (minutes)">
-          <NumberInput min={1} max={1440} value={maxMinutes} onChange={setMaxMinutes} />
-        </Field>
+      </div>
+      <div className="divide-y divide-border rounded-xl border border-border bg-surface">
+        <Limit
+          label="Limit device chats"
+          off="It can start as many as the task needs."
+          on={limitSessions}
+          onToggle={() => setLimitSessions(!limitSessions)}
+          value={maxSessions}
+          onChange={setMaxSessions}
+          max={50}
+        />
+        <Limit
+          label="Time limit (minutes)"
+          off="It runs until it's done, up to 7 days."
+          on={limitTime}
+          onToggle={() => setLimitTime(!limitTime)}
+          value={maxMinutes}
+          onChange={setMaxMinutes}
+          max={1440}
+        />
       </div>
       <Composer
         fill={fill}
@@ -255,8 +319,8 @@ export function NewTask() {
               notes: notes[id] ?? "",
               agents: (info[id]?.agents ?? []).map((a) => a.id),
             })),
-            max_sessions: maxSessions,
-            max_minutes: maxMinutes,
+            max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
+            max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
             grant: null, // signed by the core when the task is sent
           };
           const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });

@@ -131,7 +131,7 @@ A task is one request carried out across several devices. An orchestrator agent 
 1. Open **Tasks** and choose **New task**.
 2. The first time, choose which device should host tasks: **Let** … **host tasks**. Pick one that's usually on. You can change this later in its **Device settings**, under **Tasks across devices**.
 3. Under **Devices it may use**, tick the devices the task may work on. The orchestrator can't touch any others.
-4. Check the **Orchestrator agent**, and if you like, **Most device chats it may start** (6 by default) and the **Time limit (minutes)** (60 by default).
+4. Check the **Orchestrator agent**. If you like, switch on **Limit device chats** or **Time limit (minutes)**. Both are off by default; without a time limit a task can run for up to 7 days.
 5. Describe the task and press Enter.
 
 The task opens with the orchestrator's chat on the left and its device chats under **Devices** on the right. A device chat that needs your approval opens by itself and shows **Needs approval**. **Open full chat** takes you to that device chat.
