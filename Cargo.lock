@@ -2435,7 +2435,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "volery-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "ciborium",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "volery-core-wasm"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ciborium",
  "getrandom 0.4.4",
@@ -2471,7 +2471,7 @@ dependencies = [
 
 [[package]]
 name = "volery-crypto"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "volery-net"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "futures-util",
  "rustls",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "volery-protocol"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ciborium",
  "serde",
@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "volery-push"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "volery-server"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "axum",
  "futures-util",
@@ -2554,7 +2554,7 @@ dependencies = [
 
 [[package]]
 name = "voleryd"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "agent-client-protocol-schema",
  "axum",
