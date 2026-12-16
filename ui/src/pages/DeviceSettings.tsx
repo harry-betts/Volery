@@ -10,6 +10,7 @@ import { core } from "../core";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { PermissionDefault } from "../generated/PermissionDefault";
 import { type CatalogAgent, missingAgents } from "../lib/agentCatalog";
+import { INSTALL_PS1_URL, INSTALL_SCRIPT_URL } from "../lib/project";
 import { setNote, toast, useStore } from "../lib/store";
 
 const KINDS: [string, string][] = [
@@ -38,6 +39,133 @@ function Section({ title, children, hint }: { title: string; hint?: string; chil
       {hint && <p className="mt-1 text-[14px] leading-relaxed text-muted">{hint}</p>}
       <div className="mt-4">{children}</div>
     </section>
+  );
+}
+
+type UpdateStatus = {
+  version: string;
+  latest: string | null;
+  available: boolean;
+  auto: boolean;
+  phase: "idle" | "checking" | "installing" | "restart_needed";
+  error: string | null;
+  chatsOutdated: boolean;
+};
+
+/** Which voleryd the device runs, and whether it keeps itself up to date. */
+function Updates({ id, os, version, online, admin }: { id: string; os: string; version: string | undefined; online: boolean; admin: boolean }) {
+  const [st, setSt] = useState<UpdateStatus | null>(null);
+  // A voleryd from before it could update itself: one update by hand first.
+  const [tooOld, setTooOld] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const working = st?.phase === "checking" || st?.phase === "installing";
+  useEffect(() => {
+    if (!online) return;
+    let gone = false;
+    const load = () =>
+      core.rpc(id, "update.status").then(
+        (r) => {
+          if (gone) return;
+          setSt(r as UpdateStatus);
+          setTooOld(false);
+        },
+        (e) => !gone && errText(e).includes("doesn't support") && setTooOld(true),
+      );
+    void load();
+    const t = window.setInterval(() => void load(), working ? 2500 : 15_000);
+    return () => {
+      gone = true;
+      clearInterval(t);
+    };
+  }, [id, online, working, version]);
+
+  const call = async (method: string, params?: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      setSt((await core.rpc(id, method, params)) as UpdateStatus);
+    } catch (e) {
+      toast(errText(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!online) return <p className="text-[14px] text-muted">{version ? `Version ${version}. ` : ""}Update settings appear when the device is online.</p>;
+  if (tooOld) {
+    const windows = /windows/i.test(os);
+    return (
+      <div className="flex flex-col gap-3">
+        <p className="text-[14px] leading-relaxed text-fg-soft">
+          This device's voleryd{version ? ` (${version})` : ""} is from before devices could update themselves. Update your server, then run this on the device once. After that it
+          keeps itself up to date.
+        </p>
+        <CodeBox
+          label={windows ? "Run in PowerShell on the device" : "Run in a terminal on the device"}
+          text={windows ? `& ([scriptblock]::Create((irm ${INSTALL_PS1_URL}))) -Upgrade` : `curl -fsSL ${INSTALL_SCRIPT_URL} | VOLERY_SERVER=${location.origin} sh -s -- --upgrade`}
+        />
+      </div>
+    );
+  }
+  if (!st)
+    return (
+      <div className="flex items-center gap-2 text-[14px] text-muted">
+        <Spinner /> Asking the device…
+      </div>
+    );
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="min-w-0 flex-1 text-[14.5px]" aria-live="polite">
+          {st.phase === "installing" ? (
+            <span className="flex items-center gap-2">
+              <Spinner className="text-accent" /> Updating to {st.latest}…
+            </span>
+          ) : st.phase === "restart_needed" ? (
+            `Version ${st.latest} is installed. Restart voleryd on the device to start using it.`
+          ) : st.available ? (
+            `Version ${st.version}. Your server is on ${st.latest}.`
+          ) : (
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="size-4 text-ok" /> Version {st.version}
+              {st.latest && ", the same as your server"}
+            </span>
+          )}
+        </div>
+        {admin && st.phase !== "restart_needed" && (
+          <Button disabled={busy || working} onClick={() => void call("update.now")}>
+            {st.available ? "Update now" : <>{st.phase === "checking" ? <Spinner /> : <RefreshCw className="size-4" />} Check now</>}
+          </Button>
+        )}
+      </div>
+      {st.error && <p className="text-[13.5px] leading-relaxed text-danger">{st.error}</p>}
+      <label className="flex items-start gap-2.5 text-[14px]">
+        <input
+          type="checkbox"
+          className="mt-1 accent-[var(--accent)]"
+          checked={st.auto}
+          disabled={!admin || busy}
+          onChange={(e) => void call("update.set", { auto: e.target.checked })}
+        />
+        <span>
+          Update automatically
+          <span className="mt-0.5 block text-[12.5px] leading-relaxed text-muted">When you update your Volery server, this device updates itself to the same version.</span>
+        </span>
+      </label>
+      {st.chatsOutdated && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 px-3.5 py-3">
+          <p className="min-w-[14rem] flex-1 text-[13.5px] leading-relaxed text-fg-soft">
+            Chats on this device are still running on the previous version. They move to the new one {st.auto ? "by themselves once no chats are open" : "when you restart them"}.
+          </p>
+          {admin && (
+            <Button disabled={busy} onClick={() => void call("update.restart_chats")} title="Open chats reconnect on the new version. Open terminals are closed.">
+              Restart them now
+            </Button>
+          )}
+        </div>
+      )}
+      {!admin && <p className="text-[13px] text-muted">{MEMBER_NOTE}</p>}
+    </div>
   );
 }
 
@@ -706,8 +834,6 @@ function DeviceSettingsFor({ id }: { id: string }) {
             <dd className="min-w-0 break-words">{info?.hostname ?? "—"}</dd>
             <dt className="text-muted">System</dt>
             <dd className="min-w-0 break-words">{info?.os ?? "—"}</dd>
-            <dt className="text-muted">Volery version</dt>
-            <dd>{info?.version ?? "—"}</dd>
             <dt className="text-muted">Safety code</dt>
             <dd>
               <code>{d.safetyCode}</code>
@@ -725,6 +851,10 @@ function DeviceSettingsFor({ id }: { id: string }) {
             />
           </Field>
         </div>
+      </Section>
+
+      <Section title="Updates">
+        <Updates id={id} os={info?.os ?? ""} version={info?.version} online={online} admin={admin} />
       </Section>
 
       <Section title="Agents" hint="AI agents installed on this device. Sign them in to their providers from here; the credentials stay on the device.">

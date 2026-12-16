@@ -57,6 +57,8 @@ pub struct Req<'a> {
 pub struct Resp {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The `Location` header, for redirects.
+    pub location: Option<String>,
 }
 
 /// Limits for [`request_with`].
@@ -136,9 +138,10 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<
     let head = String::from_utf8_lossy(&raw[..end]).to_string();
     let body = raw.split_off(end + 4);
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let location = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.trim().to_owned()));
     let chunked = head.lines().any(|l| l.to_ascii_lowercase().starts_with("transfer-encoding:") && l.to_ascii_lowercase().contains("chunked"));
     if !chunked {
-        return Ok(Resp { status, body });
+        return Ok(Resp { status, body, location });
     }
     let mut out = Vec::new();
     let mut rest = &body[..];
@@ -147,7 +150,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<
         let size = usize::from_str_radix(String::from_utf8_lossy(&rest[..line_end]).split(';').next().unwrap_or("").trim(), 16).map_err(|_| Error::Transport("bad chunk size".into()))?;
         rest = &rest[line_end + 2..];
         if size == 0 {
-            return Ok(Resp { status, body: out });
+            return Ok(Resp { status, body: out, location });
         }
         if rest.len() < size + 2 {
             return Err(Error::Transport("truncated chunk".into()));
@@ -164,6 +167,21 @@ pub async fn get(url: &str) -> Result<Vec<u8>> {
         return Err(Error::Transport(format!("HTTP {} for {url}", r.status)));
     }
     Ok(r.body)
+}
+
+/// Like [`get`], following redirects (release hosts such as GitHub serve files
+/// from another address). A redirect may not leave HTTPS.
+pub async fn download(url: &str) -> Result<Vec<u8>> {
+    let mut url = url.to_owned();
+    for _ in 0..6 {
+        let r = request(&Req { method: "GET", url: &url, headers: &[], body: &[] }, std::time::Duration::from_secs(300)).await?;
+        match (r.status, r.location) {
+            (200, _) => return Ok(r.body),
+            (301 | 302 | 303 | 307 | 308, Some(to)) if to.starts_with("https://") || (url.starts_with("http://") && to.starts_with("http://")) => url = to,
+            (status, _) => return Err(Error::Transport(format!("HTTP {status} for {url}"))),
+        }
+    }
+    Err(Error::Transport(format!("too many redirects for {url}")))
 }
 
 /// Sends a request and reads the whole response, within `timeout`.

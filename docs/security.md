@@ -85,7 +85,7 @@ No system protects everything. These are the limits you should know about.
 - **Deleting history relies on the server.** When you delete a chat or set how long history is kept, your server deletes the encrypted data. A malicious server could keep a copy (it still couldn't read it without your keys).
 - **A removed browser keeps what it already had.** Replacing the keys protects everything after the removal. History from before it stays readable to whoever holds the old keys.
 - **Processes running as the same user are trusted.** On a machine, agents run as the same user as `voleryd`, so they can read its keys and your files. Run `voleryd` as a dedicated user if that matters to you.
-- **The first install trusts where it downloads from.** The installer checks `voleryd` against checksums, but it gets them from the same place as the program: your server, or GitHub for platforms your server has no build for. After joining, a machine only accepts signed updates (see [Releases](#releases)).
+- **The first install trusts where it downloads from.** The installer checks `voleryd` against checksums, but it gets them from the same place as the program: your server, or GitHub for platforms your server has no build for. How later updates are checked depends on whether your server publishes a release key (see [Releases](#releases)).
 - **The browser's local key protection is basic.** Keys stored in the browser are protected by a key the browser won't export. That stops casual copying, not malware in the browser. Unlocking with a passkey is planned.
 - **No independent audit yet.** The cryptography hasn't been audited by a third party. Get an audit before relying on Volery for anything high-stakes.
 
@@ -98,7 +98,7 @@ No system protects everything. These are the limits you should know about.
 - **Start strict.** Leave the device policy on "ask" and loosen it per machine only where you're comfortable.
 - **Use HTTPS.** Browsers only allow the key storage Volery relies on over HTTPS (or `localhost`). Use a publicly trusted certificate or a Tailscale one, not plain `http://`. Machines only trust the public certificate authorities built into `voleryd`, so a private certificate authority works for browsers but not for machines. See [self-hosting.md](self-hosting.md).
 - **Make members admins only when needed,** and add members only if you'd let them approve commands on your machines.
-- **Keep Volery up to date** with `voleryd update`.
+- **Keep Volery up to date.** Update your server and your machines follow it.
 
 ## Technical details
 
@@ -157,6 +157,7 @@ The same Rust code runs on machines, on the server and, compiled to WebAssembly,
 
 - Releases ship a `SHA256SUMS` signed with an offline post-quantum release key (`volery-release`, Ed25519 + ML-DSA-65).
 - If your server publishes its release key (`VOLERY_RELEASE_PUBKEY`), machines pin it from their install code. From then on, `voleryd update` refuses any binary whose checksums that key didn't sign. Re-running the installer on such a machine goes through `voleryd update` too.
+- Machines update themselves when their server does (this can be turned off per machine). The server only names the version, and a machine never installs an older one. A machine with a pinned release key takes only a build that key signed. A machine without one downloads from Volery's GitHub releases over HTTPS and checks the checksums published there, so it trusts GitHub and whoever can publish Volery releases.
 - A shell or PowerShell script can't verify ML-DSA, so the first install is only checked against checksums from the download source. Check a release yourself with `volery-release verify <public key> SHA256SUMS`.
 - npm-based agent adapters are pinned to known versions but not verified beyond npm.
 

@@ -27,6 +27,7 @@ mod pty;
 mod rpc;
 mod run;
 mod sessiond;
+mod update;
 mod terminal;
 mod workspaces;
 
@@ -56,7 +57,9 @@ usage:
   voleryd stop             Stop a voleryd started in the background.
   voleryd status           Show the account, server and detected agents.
   voleryd agents           List the agents found on this machine.
-  voleryd update [--check] Install a signed update from your server.
+  voleryd update [--check] Install a signed update from your server. (A running
+                           voleryd also updates itself; see Device settings.)
+  voleryd version          Show which version this is.
   voleryd leave            Forget this machine's keys.
   voleryd help             Show this help.
 
@@ -152,6 +155,8 @@ async fn cli() {
         usage(0);
     }
     match cmd {
+        // Also how a downloaded update is checked before it's installed.
+        Some("version" | "--version" | "-V") => println!("voleryd {}", update::VERSION),
         Some("mock-agent") => mock::main().await,
         Some("orchestrator-agent") => byok::main().await,
         // Pretend provider sign-in for the mock agent (tests and demos).
@@ -290,7 +295,7 @@ async fn supervise_cmd() {
     loop {
         let log = std::fs::OpenOptions::new().create(true).append(true).open(home.join("voleryd.log"));
         let mut cmd = tokio::process::Command::new(&exe);
-        cmd.arg("run").env("VOLERY_HOME", &home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+        cmd.arg("run").env("VOLERY_HOME", &home).env("VOLERY_SUPERVISED", "1").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
         if let Ok(l) = log {
             cmd.stderr(l);
         }

@@ -42,6 +42,8 @@ pub(crate) enum Ev {
     /// An RPC request finished; reply to the browser that asked.
     RpcDone { to: Id, id: String, result: Result<Value, String>, redetect: bool },
     /// Agents' sign-in status was checked.
+    /// A new voleryd is in place: restart into it.
+    Updated,
     SignedIn(HashMap<String, bool>),
     /// A new session's workspace (git worktree) was created, or not.
     WorkspaceReady { sid: Id, result: Result<crate::workspaces::Workspace, String>, opening: Box<Opening> },
@@ -154,6 +156,7 @@ fn import_keys(keys: &[(u32, String)]) -> Vec<(u32, [u8; 32])> {
 }
 
 pub(crate) struct Daemon {
+    pub(crate) updater: crate::update::Updater,
     pub(crate) paths: Paths,
     pub(crate) state: State,
     pub(crate) account: Id,
@@ -231,6 +234,7 @@ impl Daemon {
         let account = volery_core::id_from_hex(&state.account).map_err(|e| e.to_string())?;
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let agents = config::detect_agents(&paths);
+        let updater = crate::update::Updater::new(&paths.dir, &state.server, state.release_key.clone());
         let mut d = Self {
             paths,
             state,
@@ -252,6 +256,7 @@ impl Daemon {
             unacked: None,
             known_at_hello: HashSet::new(),
             push_subs: HashMap::new(),
+            updater,
             signed_in: HashMap::new(),
             caps: config::load_caps(),
             probes: HashMap::new(),
@@ -263,6 +268,11 @@ impl Daemon {
 
     pub fn events(&self) -> mpsc::UnboundedSender<Ev> {
         self.ev_tx.clone()
+    }
+
+    /// An agent is working or waiting for an answer.
+    pub(crate) fn agents_busy(&self) -> bool {
+        self.sessions.values().any(|l| l.state == "working" || !l.pending.is_empty())
     }
 
     pub(crate) fn policy(&self) -> DevicePolicy {
@@ -722,6 +732,8 @@ impl Daemon {
                 match self.connect().await {
                     Ok(rx) => {
                         tracing::info!("connected");
+                        // A server that was just updated drops every connection: this is when to look.
+                        self.updater.check(false, self.ev_tx.clone());
                         push_rx = Some(rx);
                         backoff = Duration::from_secs(1);
                     }
@@ -758,6 +770,13 @@ impl Daemon {
                 }
                 _ = status_tick.tick() => {
                     status_ticks += 1;
+                    if status_ticks.is_multiple_of(15) && self.conn.is_some() {
+                        self.updater.check(false, self.ev_tx.clone());
+                    }
+                    // Finish an update once nobody would notice.
+                    if status_ticks > 1 && self.sessions.is_empty() && self.probes.is_empty() && self.updater.auto() && !sessiond::has_open_sessions() && sessiond::outdated() {
+                        sessiond::restart();
+                    }
                     if status_ticks % 10 == 1 {
                         self.refresh_sign_in();
                     }
@@ -1189,6 +1208,13 @@ impl Daemon {
             }
             Ev::WorkspaceReady { sid, result, opening } => self.on_workspace_ready(sid, result, *opening).await,
             Ev::RpcDone { to, id, result, redetect } => self.rpc_reply(to, id, result, redetect).await,
+            Ev::Updated => {
+                self.persist_sessions();
+                self.flush().await;
+                tracing::info!("update installed; restarting voleryd");
+                crate::update::restart(&self.updater.exe);
+                self.updater.needs_manual_restart();
+            }
             Ev::SignedIn(m) => {
                 if m != self.signed_in {
                     self.signed_in = m;

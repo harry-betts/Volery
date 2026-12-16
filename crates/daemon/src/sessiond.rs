@@ -211,6 +211,7 @@ pub async fn main() {
             std::process::exit(1);
         }
     };
+    let _ = std::fs::write(crate::config::home().join(VERSION_FILE), crate::update::VERSION);
     let _ = std::fs::write(crate::config::home().join("sessiond.pid"), std::process::id().to_string());
     let shared = Arc::new(Mutex::new(Shared { pool: Arc::default(), sessions: HashMap::new(), open_asks: vec![], buffer: vec![], next_seq: 1, out: None }));
 
@@ -359,6 +360,24 @@ pub async fn shutdown_running() -> bool {
 /// The pid of the running sessiond, if one runs for this state folder.
 pub fn running_pid() -> Option<i32> {
     std::fs::read_to_string(crate::config::home().join("sessiond.pid")).ok().and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1 && is_sessiond(*p))
+}
+
+/// The version of voleryd the running sessiond was started from.
+const VERSION_FILE: &str = "sessiond.version";
+
+/// Whether a sessiond from another version is running (one from before
+/// versions were recorded counts).
+pub fn outdated() -> bool {
+    running_pid().is_some() && std::fs::read_to_string(crate::config::home().join(VERSION_FILE)).map(|v| v.trim() != crate::update::VERSION).unwrap_or(true)
+}
+
+/// Stops sessiond but keeps its saved sessions: the next one (voleryd starts
+/// it when the link drops) resumes them. Used to move it to a new version.
+pub fn restart() {
+    if let Some(pid) = running_pid() {
+        tracing::info!("restarting the session supervisor to finish an update");
+        crate::procs::stop(pid, false);
+    }
 }
 
 /// Whether sessiond has chats open (its saved session list isn't empty).

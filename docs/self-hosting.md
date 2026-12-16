@@ -242,7 +242,7 @@ If you build the image yourself, use `up -d --build` instead of `pull`. If you p
 
 ### Then upgrade your devices
 
-Devices install the version your server runs, so upgrade the server first. Then run the installer with `--upgrade` on each device: see [Update a device](devices.md#update-a-device).
+Nothing to do: devices notice the server's new version and update themselves to it, unless you turned that off for a device. Devices running a `voleryd` from before 0.1.2 need one update by hand first. See [Update a device](devices.md#update-a-device).
 
 ### Sign your releases
 

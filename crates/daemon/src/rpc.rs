@@ -53,8 +53,13 @@ impl Daemon {
             self.rpc_reply(from, id, result, false).await;
             return;
         }
-        let allowed = self.policy().allowed_cwds;
         let admin = self.roster.is_admin(&from);
+        if method.starts_with("update.") {
+            let result = self.update_rpc(&method, &params, admin);
+            self.rpc_reply(from, id, result, false).await;
+            return;
+        }
+        let allowed = self.policy().allowed_cwds;
         let agents = self.agent_list();
         let ev = self.ev_tx.clone();
         // Work happens off the main loop; the reply comes back as an event.
@@ -82,6 +87,31 @@ impl Daemon {
             let redetect = method == "orchestrator.set";
             let _ = ev.send(Ev::RpcDone { to: from, id, result, redetect });
         });
+    }
+
+    fn update_rpc(&mut self, method: &str, params: &Value, admin: bool) -> Result<Value, String> {
+        if method != "update.status" && !admin {
+            return Err("Only an admin can change how this device updates.".into());
+        }
+        match method {
+            "update.status" => {}
+            "update.set" => {
+                let auto = params.get("auto").and_then(Value::as_bool).ok_or("auto must be true or false")?;
+                self.updater.set_auto(auto)?;
+                if auto {
+                    self.updater.check(false, self.ev_tx.clone());
+                }
+            }
+            "update.now" => self.updater.check(true, self.ev_tx.clone()),
+            "update.restart_chats" => {
+                if self.agents_busy() {
+                    return Err("An agent on this device is in the middle of something. Wait for it to finish, then try again.".into());
+                }
+                crate::sessiond::restart();
+            }
+            m => return Err(format!("This device's voleryd doesn't support {m:?} yet. Update voleryd on the device.")),
+        }
+        Ok(self.updater.status())
     }
 
     pub(crate) async fn rpc_reply(&mut self, to: Id, id: String, result: Result<Value, String>, redetect: bool) {

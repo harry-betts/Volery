@@ -109,7 +109,13 @@ Stopping `voleryd` doesn't end your open chats. Running agents live in a helper 
 
 ## Update a device
 
-Run the installer again with `--upgrade` instead of the join code. The device keeps its keys and its place in your account.
+Devices update themselves. When you update your Volery server, each device notices, downloads the same version, checks it and restarts into it. Open chats keep running on the old version until none are open, or until you press **Restart them now**.
+
+This is on by default. To turn it off for a device, or to check now, open the device in the web app and go to **Device settings → Updates**. A device never installs a version older than the one it has.
+
+### Update by hand
+
+For a device with automatic updates off, or whose `voleryd` is from before 0.1.2 (once, after that it updates itself), run the installer again with `--upgrade` instead of the join code. The device keeps its keys and its place in your account.
 
 On **Linux or macOS**:
 
@@ -131,7 +137,7 @@ After updating, the installer restarts `voleryd`. If no chats are open, it resta
 <summary>How updates are checked</summary>
 
 - **If your server signs its releases** (its admin set this up, see [self-hosting.md](self-hosting.md#sign-your-releases)), the device remembers the signing key when it joins. From then on it only installs updates signed with that key, and never falls back to an unsigned download. If the server's release isn't signed, the update stops and nothing changes.
-- **Otherwise**, the new `voleryd` is checked against the checksums from the same server, and the installer tells you so.
+- **Otherwise**, a device updating itself downloads from Volery's releases on GitHub and checks the checksums published there. Your server only says which version to get. The installer checks the new `voleryd` against the checksums from your server, and tells you so.
 
 On a device that remembers a signing key, you can also update with `voleryd update`. It then tells you how to restart: `systemctl --user restart voleryd` on Linux, `launchctl unload ~/Library/LaunchAgents/dev.volery.voleryd.plist && launchctl load ~/Library/LaunchAgents/dev.volery.voleryd.plist` on macOS, or `voleryd stop; voleryd run --background` on Windows. `voleryd update` only works on such devices.
 
