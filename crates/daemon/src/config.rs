@@ -315,6 +315,55 @@ const KNOWN: &[Known] = &[
     Known { id: "openclaw", name: "OpenClaw", acp: &[&["openclaw", "acp"]], npm: None, login: NONE, status: NONE },
 ];
 
+// ---- asking before acting ---------------------------------------------------
+
+/// The mode new chats with this agent start in, for agents whose own default
+/// decides by itself whether an action is safe and so never asks the person.
+/// Volery is where approvals are answered (and the device's policy can still
+/// allow without asking), so these start in their asking mode.
+pub fn ask_mode(agent: &str) -> Option<&'static str> {
+    match agent {
+        "claude-code" => Some("default"),
+        "codex" => Some("workspace-write"),
+        _ => None,
+    }
+}
+
+/// Environment that makes an agent ask, for agents where it's a setting
+/// rather than a mode. OpenCode allows everything out of the box. Its setting
+/// here outranks the person's own config (it would even turn their "deny"
+/// into "ask"), so it is only given when they have no permission rules at all.
+pub fn ask_env(argv: &[String], cwd: &std::path::Path) -> Vec<(String, String)> {
+    let opencode = argv.first().and_then(|p| std::path::Path::new(p).file_stem()).is_some_and(|n| n == "opencode");
+    if !opencode || std::env::var_os("OPENCODE_CONFIG_CONTENT").is_some() {
+        return vec![];
+    }
+    let home = user_home();
+    let global = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config")).join("opencode");
+    let mut dirs = vec![global, home.join(".opencode")];
+    dirs.extend(std::env::var_os("OPENCODE_CONFIG_DIR").map(PathBuf::from));
+    for d in cwd.ancestors() {
+        dirs.push(d.to_path_buf());
+        dirs.push(d.join(".opencode"));
+    }
+    let mut files: Vec<PathBuf> = dirs.iter().flat_map(|d| ["opencode.json", "opencode.jsonc", "config.json"].map(|f| d.join(f))).collect();
+    // Agents defined as markdown files can carry rules of their own.
+    for d in dirs.iter().filter(|d| d.ends_with("opencode") || d.ends_with(".opencode")) {
+        for sub in ["agent", "agents", "mode", "modes"] {
+            files.extend(std::fs::read_dir(d.join(sub)).into_iter().flatten().flatten().map(|e| e.path()));
+        }
+    }
+    files.extend(std::env::var_os("OPENCODE_CONFIG").map(PathBuf::from));
+    opencode_ask_env(&files)
+}
+
+fn opencode_ask_env(files: &[PathBuf]) -> Vec<(String, String)> {
+    if files.iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("permission"))) {
+        return vec![];
+    }
+    vec![("OPENCODE_CONFIG_CONTENT".into(), r#"{"permission":{"bash":"ask","edit":"ask"}}"#.into())]
+}
+
 /// The program's full path, if it is an executable file on `PATH`. On
 /// Windows the `PATHEXT` extensions are tried too (`npx` is `npx.cmd`).
 pub fn which(prog: &str) -> Option<PathBuf> {
@@ -749,6 +798,20 @@ mod tests {
         for id in ["claude-code", "codex", "gemini", "github-copilot", "cursor", "opencode", "goose", "hermes", "openclaw"] {
             assert!(ids.contains(id), "{id} missing");
         }
+    }
+
+    #[test]
+    fn opencode_is_only_told_to_ask_without_rules_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("volery-opencode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("opencode.json");
+        assert_eq!(opencode_ask_env(std::slice::from_ref(&f)).len(), 1, "no config");
+        std::fs::write(&f, r#"{"model": "x"}"#).unwrap();
+        assert_eq!(opencode_ask_env(std::slice::from_ref(&f)).len(), 1, "config without rules");
+        std::fs::write(&f, r#"{"permission": {"bash": "deny"}}"#).unwrap();
+        assert!(opencode_ask_env(std::slice::from_ref(&f)).is_empty(), "their rules win");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(ask_env(&["claude-agent-acp".into()], &dir).is_empty());
     }
 
     #[test]

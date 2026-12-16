@@ -180,6 +180,16 @@ When you start a chat, pick the **model**, the **effort** (how hard it thinks) a
 
 Each setting starts on what the agent would use anyway, labelled "(default)", for example "Sonnet 5.5 (default)".
 
+The exception is asking for permission. Some agents decide for themselves what's safe to run unless told otherwise, so Volery starts them in a mode that asks you:
+
+- **Claude Code** starts in **Manual**.
+- **Codex** starts in **Workspace access**: it works freely inside the chat's folder and asks before going outside it or using the network.
+- **OpenCode** is told to ask before running commands or editing files, unless your OpenCode config already has permission rules of its own.
+
+You can still pick a freer mode for any chat. Other agents decide when to ask; Hermes, for example, only asks about commands it considers dangerous.
+
+Agents don't have a terminal to type into, so a command that wants a password (such as `sudo`) fails and says so instead of waiting.
+
 The first time you pick an agent, its model list may say "Loading models…" for a moment: the machine starts the agent briefly to ask what it offers, without sending it a prompt, so this costs nothing. After that, every chat keeps the list up to date.
 
 ## Add or change an agent

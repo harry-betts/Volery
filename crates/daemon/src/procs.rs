@@ -23,10 +23,19 @@ pub fn detach(cmd: &mut Command) {
 }
 
 /// Prepares an agent's command so [`Tree::of`] can end it with its children
-/// later (Unix: a process group it leads; Windows: no console window of its own).
+/// later (Unix: a session and process group it leads; Windows: no console
+/// window of its own).
+///
+/// A new session, not just a new group: an agent must not inherit voleryd's
+/// terminal. A command that asks on `/dev/tty` (sudo or ssh wanting a
+/// password) would otherwise be stopped by the kernel and hang, with nothing
+/// to see in the chat. Without a terminal it fails at once and says why.
 pub fn own_group(cmd: &mut tokio::process::Command) {
     #[cfg(unix)]
-    cmd.process_group(0);
+    // SAFETY: setsid is async-signal-safe and touches only the new child.
+    unsafe {
+        cmd.pre_exec(|| if libc::setsid() == -1 { Err(std::io::Error::last_os_error()) } else { Ok(()) });
+    }
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -223,6 +232,21 @@ pub use win::Job;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agents_get_a_session_of_their_own() {
+        let mut cmd = tokio::process::Command::new("sleep");
+        cmd.arg("30").kill_on_drop(true);
+        own_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let pid = child.id().unwrap() as i32;
+        // SAFETY: both only read the ids of a child we own.
+        let (sid, pgid) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        child.kill().await.unwrap();
+        assert_eq!(sid, pid, "a new session has no controlling terminal");
+        assert_eq!(pgid, pid, "Tree signals the group by the agent's pid");
+    }
 
     #[test]
     fn recognises_voleryd_command_lines() {

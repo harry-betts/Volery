@@ -323,6 +323,13 @@ struct Controls {
 }
 
 impl Controls {
+    /// Whether the agent offers `mode` and isn't in it already.
+    fn should_switch_to(&self, mode: &str) -> bool {
+        let Some(m) = &self.modes else { return false };
+        let offered = m.get("availableModes").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.get("id").and_then(Value::as_str) == Some(mode)));
+        offered && m.get("currentModeId").and_then(Value::as_str) != Some(mode)
+    }
+
     fn payload(&self) -> Option<Payload> {
         let config_options = self.options();
         (self.modes.is_some() || config_options.is_some() || self.commands.is_some()).then(|| Payload::SessionControls { modes: self.modes.clone(), config_options, commands: self.commands.clone() })
@@ -525,30 +532,36 @@ type Shared = (Arc<Agent>, usize);
 impl Pool {
     /// The running process for `argv`, or a new one started in `cwd`.
     pub fn get(&self, argv: &[String], cwd: &std::path::Path) -> std::io::Result<Arc<Agent>> {
+        // Sessions only share a process that was started the same way.
+        let env = crate::config::ask_env(argv, cwd);
+        let key: Vec<String> = argv.iter().cloned().chain(env.iter().map(|(k, v)| format!("{k}={v}"))).collect();
         let mut m = self.agents.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((a, users)) = m.get_mut(argv)
+        if let Some((a, users)) = m.get_mut(&key)
             && a.alive()
         {
             *users += 1;
             return Ok(a.clone());
         }
-        let a = Arc::new(Agent::spawn(argv, cwd)?);
-        m.insert(argv.to_vec(), (a.clone(), 1));
+        let a = Arc::new(Agent::spawn(argv, cwd, &env)?);
+        m.insert(key, (a.clone(), 1));
         Ok(a)
     }
 
     /// Done with `agent` for `session`; stops the process if nobody else uses it.
-    pub async fn release(&self, argv: &[String], agent: &Arc<Agent>, session: Option<(&SessionId, u64)>) {
+    pub async fn release(&self, agent: &Arc<Agent>, session: Option<(&SessionId, u64)>) {
         if let Some((s, token)) = session {
             agent.unsubscribe(s, token);
         }
         let last = {
             let mut m = self.agents.lock().unwrap_or_else(|e| e.into_inner());
-            match m.get_mut(argv) {
-                Some((a, users)) if Arc::ptr_eq(a, agent) => {
+            let key = m.iter().find(|(_, (a, _))| Arc::ptr_eq(a, agent)).map(|(k, _)| k.clone());
+            match key.as_ref().and_then(|k| m.get_mut(k)) {
+                Some((_, users)) => {
                     *users = users.saturating_sub(1);
                     if *users == 0 {
-                        m.remove(argv);
+                        if let Some(k) = &key {
+                            m.remove(k);
+                        }
                         true
                     } else {
                         false
@@ -590,6 +603,17 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         }?;
         let _ = ev.send(SessEvent::Started { agent_name: st.name.clone(), acp_session: st.id.to_string() });
         let mut controls = Controls { modes: st.modes.clone(), config_options: st.config_options.clone(), models: st.models.clone(), commands: None };
+        // A new chat starts in the agent's asking mode, where it has one
+        // (before the first report, so that's the default people see).
+        if start.resume.is_none()
+            && let Some(mode) = crate::config::ask_mode(&start.spec.id)
+            && controls.should_switch_to(mode)
+        {
+            let done = change(&agent, &st.id, Change::Mode(mode.to_owned()), controls.uses_session_models()).await;
+            if let Some(e) = controls.apply(done) {
+                records(vec![Payload::Error { message: e }]);
+            }
+        }
         // First report: the agent's own defaults, before anyone's choices.
         if start.initial.is_some()
             && let Some(p) = controls.payload()
@@ -638,13 +662,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         Some(Ok(x)) => x,
         Some(Err(e)) => {
             let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't continue after a restart: {e}") } } else { SessEvent::Failed { error: e } });
-            pool.release(&argv, &agent, None).await;
+            pool.release(&agent, None).await;
             return;
         }
         None => {
             // Given up while starting. A session the agent may still create is
             // never subscribed; the process stops if nobody else uses it.
-            pool.release(&argv, &agent, None).await;
+            pool.release(&agent, None).await;
             let _ = ev.send(SessEvent::Ended { reason: "closed".into() });
             return;
         }
@@ -660,7 +684,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     // change, the picked model is set again, so the choice sticks.
     let model_id = controls.model_id();
     let mut chosen_model: Option<Value> = start.initial.as_ref().and_then(|i| i.config.iter().find(|(id, _)| Some(id) == model_id.as_ref()).map(|(_, v)| v.clone()));
-    let mut mode_changed = start.initial.as_ref().is_some_and(|i| i.mode.is_some());
+    let mut mode_changed = start.initial.as_ref().is_some_and(|i| i.mode.is_some()) || crate::config::ask_mode(&start.spec.id).is_some();
     // At most this many corrections per mode change (an agent that insists wins).
     let mut corrections = 0u8;
     // Mode/option changes in flight: the next prompt waits for them, so it
@@ -795,7 +819,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                         let _ = agent.cancel(&acp_sid).await;
                     }
                     drop(asks);
-                    pool.release(&argv, &agent, Some((&acp_sid, token))).await;
+                    pool.release(&agent, Some((&acp_sid, token))).await;
                     let _ = ev.send(SessEvent::Ended { reason: "closed".into() });
                     return;
                 }
@@ -841,13 +865,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 Some(AgentEvent::Exited(why)) => {
                     flush_live(&mut buf, &mut buf_bytes);
                     records(compactor.end_turn(true));
-                    pool.release(&argv, &agent, Some((&acp_sid, token))).await;
+                    pool.release(&agent, Some((&acp_sid, token))).await;
                     let _ = ev.send(SessEvent::Ended { reason: why });
                     return;
                 }
                 None => {
                     flush_live(&mut buf, &mut buf_bytes);
-                    pool.release(&argv, &agent, Some((&acp_sid, token))).await;
+                    pool.release(&agent, Some((&acp_sid, token))).await;
                     let _ = ev.send(SessEvent::Ended { reason: "agent stopped".into() });
                     return;
                 }

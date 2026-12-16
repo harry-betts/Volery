@@ -205,10 +205,10 @@ pub fn rpc_error_text(e: &Value) -> String {
 
 impl Agent {
     /// Spawns `argv` in `cwd` (in a process group of its own) and starts reading its output.
-    pub fn spawn(argv: &[String], cwd: &Path) -> std::io::Result<Self> {
+    pub fn spawn(argv: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Self> {
         let (prog, args) = argv.split_first().ok_or_else(|| std::io::Error::other("empty agent command"))?;
         let mut cmd = Command::new(prog);
-        cmd.args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(args).envs(env.iter().map(|(k, v)| (k, v))).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         crate::procs::own_group(&mut cmd);
         let mut child = cmd.spawn()?;
         let tree = crate::procs::Tree::of(&child);
