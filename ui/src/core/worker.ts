@@ -5,7 +5,7 @@
 //   UI ──rpc──▶ worker ──frames──▶ server
 //   UI ◀─events── worker ◀─frames── server
 
-import init, { Client, LinkRequest, decodeServerFrame, frameFetchBackup, recoverClient, selfTest } from "./pkg/volery_core_wasm.js";
+import init, { Client, LinkRequest, decodeServerFrame, frameFetchBackup, recoverClient } from "./pkg/volery_core_wasm.js";
 import type { Payload } from "../generated/Payload";
 import type { TaskSpec } from "../generated/TaskSpec";
 import type { CoreEvent, RpcMethods, SessionMeta, WorkerEvent } from "./types";
@@ -1199,13 +1199,6 @@ const methods: RpcMethods = {
   async sendPolicy(device, policy) {
     await send(client!.sealPolicy(device, policy));
     return { ok: true };
-  },
-
-  async selfTest() {
-    await ready;
-    const t0 = performance.now();
-    const value = selfTest();
-    return { value, ms: performance.now() - t0 };
   },
 
   async forgetBrowser() {

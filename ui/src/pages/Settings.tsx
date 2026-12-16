@@ -1,20 +1,11 @@
-import { Bell, CheckCircle2, History, KeyRound, Link2, LoaderCircle, LogOut, Monitor, RefreshCw, ShieldCheck, Trash2, XCircle } from "lucide-react";
+import { Bell, CheckCircle2, History, KeyRound, Link2, LogOut, Monitor, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
-import { type SelfTestResult, core } from "../core";
+import { core } from "../core";
 import { disablePush, enablePush } from "../lib/notifications";
 import { ISSUES_URL, REPO_URL } from "../lib/project";
 import { toast, useStore } from "../lib/store";
-
-function Row({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div className="flex items-baseline justify-between gap-6 py-2.5 text-[14px]">
-      <span className="text-muted">{label}</span>
-      <span className="text-right text-fg">{value}</span>
-    </div>
-  );
-}
 
 const RETENTION = [
   { days: 0, label: "Keep forever" },
@@ -450,27 +441,16 @@ function LinkBrowser({ onClose }: { onClose: () => void }) {
 }
 
 export function Settings() {
-  const me = useStore((s) => s.me);
   const clients = useStore((s) => (s.roster?.endpoints ?? []).filter((e) => e.role === "client" && !e.revoked));
-  const version = useStore((s) => s.roster?.version);
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const keysCurrent = useStore((s) => s.roster?.keysCurrent ?? true);
   const upgradeNeeded = useStore((s) => s.roster?.recoveryUpgradeNeeded ?? false);
   // A roster change is in flight: the worker runs them one at a time.
   const [rosterBusy, setRosterBusy] = useState(false);
-  const [test, setTest] = useState<{ value: SelfTestResult; ms: number } | null>(null);
   const [linking, setLinking] = useState(false);
   const [forget, setForget] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const [roleChange, setRoleChange] = useState<{ id: string; name: string; admin: boolean } | null>(null);
-
-  const run = () => {
-    setTest(null);
-    core.selfTest().then(setTest, (e) => toast(String(e), "error"));
-  };
-  useEffect(() => {
-    run();
-  }, []);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -530,41 +510,6 @@ export function Settings() {
       <NotificationsCard />
 
       <HistoryCard admin={admin} />
-
-      <Card
-        title="Encryption"
-        icon={ShieldCheck}
-        action={
-          <Button size="sm" onClick={run}>
-            <RefreshCw className="size-4" /> Run self-test
-          </Button>
-        }
-      >
-        {!test ? (
-          <p className="flex items-center gap-2 text-[14px] text-muted">
-            <LoaderCircle className="size-4 animate-spin" /> Running…
-          </p>
-        ) : (
-          <>
-            <ul className="flex flex-col gap-2">
-              {test.value.checks.map(([name, ok]) => (
-                <li key={name} className="flex items-center gap-2.5 text-[14.5px]">
-                  {ok ? <CheckCircle2 className="size-[18px] text-ok" /> : <XCircle className="size-[18px] text-danger" />}
-                  {name}
-                </li>
-              ))}
-            </ul>
-            <div className="mt-3 divide-y divide-border border-t border-border">
-              <Row label="Key exchange" value={test.value.kem} />
-              <Row label="Signatures" value={test.value.signature} />
-              <Row label="Encryption" value={test.value.aead} />
-              <Row label="This browser's safety code" value={<code>{me?.safetyCode}</code>} />
-              <Row label="Account ID" value={<code className="text-[12.5px]">{me?.accountId}</code>} />
-              <Row label="Device list version" value={version ?? "—"} />
-            </div>
-          </>
-        )}
-      </Card>
 
       <Card title="Sign out of this browser" icon={LogOut}>
         <p className="text-[14px] leading-relaxed text-muted">If this computer is shared or being given away, also remove this browser from another one.</p>
