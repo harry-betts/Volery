@@ -8,7 +8,7 @@ import clsx from "clsx";
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, KeyboardOff, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type CoreEvent, core, onCoreEvent } from "../core";
-import { isIOS } from "../lib/ios";
+import { isPhone, isTouch } from "../lib/ios";
 import { getState, toast, useStore } from "../lib/store";
 import { Button } from "./ui";
 
@@ -263,7 +263,7 @@ export function TerminalView({
     if (!sid || !host.current) return;
     const term = new Terminal({
       fontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
-      fontSize: isIOS ? 12.5 : 13.5,
+      fontSize: isPhone() ? 12.5 : 13.5,
       lineHeight: 1.25,
       cursorBlink: true,
       scrollback: 5000,
@@ -273,7 +273,7 @@ export function TerminalView({
     term.loadAddon(fit);
     term.open(host.current);
     let touch: (() => void) | null = null;
-    if (isIOS) {
+    if (isTouch) {
       setLive(term);
       // xterm scrolls with the wheel; on touch, a drag scrolls a line at a time.
       const el = host.current;

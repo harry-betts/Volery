@@ -106,6 +106,7 @@
 /* The iOS app, and the iOS app at phone width (src/lib/ios.ts). */
 @custom-variant ios (&:where(html[data-ios] *));
 @custom-variant phone (&:where(html[data-phone] *));
+@custom-variant shell (&:where(html[data-shell] *));
 
 @theme inline {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
@@ -393,30 +394,30 @@ html[data-webkitgtk] select {
   background-position: right 5px center;
 }
 
-/* The iOS app. */
-html[data-ios] {
+/* The iOS app and phone browsers: a fixed shell, sized to what the keyboard leaves (src/lib/ios.ts). */
+html[data-shell] {
   --app-h: 100dvh;
   height: 100%;
   overflow: hidden;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
-html[data-ios] body {
+html[data-shell] body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
 }
-html[data-ios] .h-dvh {
+html[data-shell] .h-dvh {
   height: var(--app-h);
 }
-html[data-ios] .min-h-dvh {
+html[data-shell] .min-h-dvh {
   min-height: var(--app-h);
 }
 /* iOS zooms the page into any field with text smaller than 16px. */
 html[data-phone] :is(input:not([type="checkbox"]), select, textarea:not(.xterm-helper-textarea)) {
   font-size: 16px !important;
 }
-html[data-ios] select {
+html[data-shell] select {
   -webkit-appearance: none;
   appearance: none;
   padding-right: 22px;

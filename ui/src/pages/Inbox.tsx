@@ -2,9 +2,10 @@
 // Needs approval → waiting for your reply → running → recently finished.
 
 import clsx from "clsx";
-import { CheckCheck, Inbox as InboxIcon, Sparkles } from "lucide-react";
+import { CheckCheck, Inbox as InboxIcon, Sparkles, SquarePen } from "lucide-react";
 import { Link } from "react-router";
 import { PermissionCard } from "../components/Chat";
+import { useNewChat } from "../components/NewChat";
 import { Button, Empty, PageHeader, StatusDot } from "../components/ui";
 import { type SessionState, type State, endpointName, isChat, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
 
@@ -47,16 +48,19 @@ function Row({ x }: { x: SessionState }) {
   const [lanes, working] = useStore((s) => (x.task ? laneCounts(s, x.id) : [0, 0]));
   const preview = working > 0 ? `${working} of ${lanes} device chat${lanes === 1 ? "" : "s"} working` : lastAgentText(x).replace(/\s+/g, " ").trim();
   return (
-    <Link to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`} className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2">
+    <Link
+      to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`}
+      className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2 active:bg-surface-3 phone:py-3"
+    >
       <span className="pt-1.5">
         <StatusDot online={x.status !== "ended"} busy={x.status === "working" || working > 0} />
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
-          <span className={clsx("min-w-0 flex-1 truncate text-[14.5px]", unread ? "font-semibold text-fg" : "text-fg-soft")}>{x.title || "Untitled chat"}</span>
+          <span className={clsx("min-w-0 flex-1 truncate text-[14.5px] phone:text-[16px]", unread ? "font-semibold text-fg" : "text-fg-soft")}>{x.title || "Untitled chat"}</span>
           <span className="shrink-0 text-[12.5px] tabular-nums text-muted">{timeAgo(x.lastActivity)}</span>
         </div>
-        <div className="flex items-center gap-1.5 text-[13px] text-muted">
+        <div className="flex items-center gap-1.5 text-[13px] text-muted phone:text-[14px]">
           {x.task && <Sparkles className="size-3.5 shrink-0 text-accent" />}
           <span className="shrink-0">{device}</span>
           {preview && (
@@ -94,6 +98,7 @@ export function Inbox() {
   const [reply, running, finished] = g;
   const hasDevices = useStore((s) => (s.roster?.endpoints ?? []).some((e) => e.role === "device" && !e.revoked));
   const empty = approvals.length + reply.length + running.length + finished.length === 0;
+  const [startChat, newChatDialog] = useNewChat();
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -111,13 +116,19 @@ export function Inbox() {
         <Empty
           title={hasDevices ? "All caught up" : "Nothing here yet"}
           action={
-            !hasDevices && (
+            hasDevices ? (
+              <Button variant="primary" onClick={startChat}>
+                <SquarePen className="size-4" /> Start a chat
+              </Button>
+            ) : (
               <Link to="/devices" className="text-[14px] font-medium text-accent hover:underline">
                 Add your first device →
               </Link>
             )
           }
-        />
+        >
+          {hasDevices && "Chats that need you, are running or finished lately show up here."}
+        </Empty>
       ) : (
         <div className="flex flex-col gap-8">
           <Section title="Needs your approval" count={approvals.length}>
@@ -149,6 +160,7 @@ export function Inbox() {
           </Section>
         </div>
       )}
+      {newChatDialog}
     </div>
   );
 }

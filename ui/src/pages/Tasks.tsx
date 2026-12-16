@@ -1,4 +1,4 @@
-import { BackButton } from "../components/BackButton";
+import { BackButton, ScreenBar } from "../components/BackButton";
 import { usePhone } from "../lib/ios";
 import clsx from "clsx";
 import { PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
@@ -118,45 +118,43 @@ function ChooseHost() {
     }
   };
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      {phone && (
-        <div className="-ml-3.5 -mt-4">
-          <BackButton to="/tasks" />
-        </div>
-      )}
-      <PageHeader title="New task" />
-      {devices.length === 0 ? (
-        <Empty
-          title="Add a device first"
-          action={
-            <Link to="/devices" className="text-[14px] font-medium text-accent hover:underline">
-              Go to Devices →
-            </Link>
-          }
-        />
-      ) : (
-        <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
-          <h2 className="text-[16px] font-semibold">Which device should host tasks?</h2>
-          {!admin && <p className="mt-1 text-[14px] text-muted">Ask an admin to choose one.</p>}
-          <div className="mt-4 divide-y divide-border">
-            {devices.map((d) => (
-              <div key={d.id} className="flex items-center gap-3 py-2.5">
-                <StatusDot online={d.online} />
-                <span className="min-w-0 flex-1 truncate text-[14.5px]">
-                  {d.name}
-                  {!d.online && <span className="text-[13px] text-muted"> · offline</span>}
-                </span>
-                {admin && (
-                  <Button size="sm" disabled={busy !== null} onClick={() => void host(d.id)}>
-                    <Sparkles className="size-4" /> Let {d.name} host tasks
-                  </Button>
-                )}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-    </div>
+    <>
+      {phone && <ScreenBar back="/tasks" title="New task" />}
+      <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <PageHeader title="New task" />
+        {devices.length === 0 ? (
+          <Empty
+            title="Add a device first"
+            action={
+              <Link to="/devices" className="text-[14px] font-medium text-accent hover:underline">
+                Go to Devices →
+              </Link>
+            }
+          />
+        ) : (
+          <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
+            <h2 className="text-[16px] font-semibold">Which device should host tasks?</h2>
+            {!admin && <p className="mt-1 text-[14px] text-muted">Ask an admin to choose one.</p>}
+            <div className="mt-4 divide-y divide-border">
+              {devices.map((d) => (
+                <div key={d.id} className="flex items-center gap-3 py-2.5">
+                  <StatusDot online={d.online} />
+                  <span className="min-w-0 flex-1 truncate text-[14.5px]">
+                    {d.name}
+                    {!d.online && <span className="text-[13px] text-muted"> · offline</span>}
+                  </span>
+                  {admin && (
+                    <Button size="sm" disabled={busy !== null} onClick={() => void host(d.id)}>
+                      <Sparkles className="size-4" /> Let {d.name} host tasks
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -206,129 +204,127 @@ export function NewTask() {
   const using = [...picked].filter((id) => candidates.some((d) => d.id === id));
 
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-      {phone && (
-        <div className="-mb-4 -ml-3.5 -mt-4">
-          <BackButton to="/tasks" />
-        </div>
-      )}
-      <PageHeader title="New task" subtitle={host.online ? undefined : `${host.name} is offline. The task starts when it's back.`} />
-      <div>
-        <div className="flex items-baseline justify-between gap-3">
-          <div className="text-[13.5px] font-medium">Devices it may use</div>
-          {candidates.length > 1 && (
-            <button
-              className="text-[13px] font-medium text-accent hover:underline"
-              onClick={() => setPicked(new Set(using.length === candidates.length ? [] : candidates.map((d) => d.id)))}
-            >
-              {using.length === candidates.length ? "Clear" : "Select all"}
-            </button>
-          )}
-        </div>
-        {!hostCanWork && hostInfo && <p className="mt-1 text-[13px] text-muted">To include {host.name} itself, update voleryd on it to 0.1.4 or later.</p>}
-        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {candidates.map((d) => {
-            const on = picked.has(d.id);
-            return (
+    <>
+      {phone && <ScreenBar back="/tasks" title="New task" subtitle={host.online ? undefined : `${host.name} is offline`} />}
+      <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <PageHeader title="New task" subtitle={host.online ? undefined : `${host.name} is offline. The task starts when it's back.`} />
+        <div>
+          <div className="flex items-baseline justify-between gap-3">
+            <div className="text-[13.5px] font-medium">Devices it may use</div>
+            {candidates.length > 1 && (
               <button
-                key={d.id}
-                onClick={() => {
-                  const n = new Set(picked);
-                  if (on) n.delete(d.id);
-                  else n.add(d.id);
-                  setPicked(n);
-                }}
-                className={clsx(
-                  "flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors",
-                  on ? "border-accent bg-accent-soft" : "border-border bg-surface hover:border-border-strong",
-                )}
-                aria-pressed={on}
+                className="text-[13px] font-medium text-accent hover:underline"
+                onClick={() => setPicked(new Set(using.length === candidates.length ? [] : candidates.map((d) => d.id)))}
               >
-                <input type="checkbox" readOnly checked={on} className="pointer-events-none accent-[var(--accent)]" tabIndex={-1} />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-[14.5px] font-medium">
-                    {d.name}
-                    {d.id === host.id && <Badge tone="accent">Orchestrator</Badge>}
-                  </div>
-                  <div className="truncate text-[12.5px] text-muted">{(info[d.id]?.agents ?? []).map((a) => a.name).join(", ") || "no agents reported"}</div>
-                </div>
+                {using.length === candidates.length ? "Clear" : "Select all"}
               </button>
-            );
-          })}
-          {candidates.length === 0 && (
-            <p className="text-[14px] text-muted">
-              Add a device first.{" "}
-              <Link to="/devices" className="text-accent hover:underline">
-                Devices
-              </Link>
-            </p>
-          )}
+            )}
+          </div>
+          {!hostCanWork && hostInfo && <p className="mt-1 text-[13px] text-muted">To include {host.name} itself, update voleryd on it to 0.1.4 or later.</p>}
+          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {candidates.map((d) => {
+              const on = picked.has(d.id);
+              return (
+                <button
+                  key={d.id}
+                  onClick={() => {
+                    const n = new Set(picked);
+                    if (on) n.delete(d.id);
+                    else n.add(d.id);
+                    setPicked(n);
+                  }}
+                  className={clsx(
+                    "flex items-center gap-3 rounded-xl border px-4 py-3 text-left transition-colors",
+                    on ? "border-accent bg-accent-soft" : "border-border bg-surface hover:border-border-strong",
+                  )}
+                  aria-pressed={on}
+                >
+                  <input type="checkbox" readOnly checked={on} className="pointer-events-none accent-[var(--accent)]" tabIndex={-1} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-[14.5px] font-medium">
+                      {d.name}
+                      {d.id === host.id && <Badge tone="accent">Orchestrator</Badge>}
+                    </div>
+                    <div className="truncate text-[12.5px] text-muted">{(info[d.id]?.agents ?? []).map((a) => a.name).join(", ") || "no agents reported"}</div>
+                  </div>
+                </button>
+              );
+            })}
+            {candidates.length === 0 && (
+              <p className="text-[14px] text-muted">
+                Add a device first.{" "}
+                <Link to="/devices" className="text-accent hover:underline">
+                  Devices
+                </Link>
+              </p>
+            )}
+          </div>
         </div>
-      </div>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        {hosts.length > 1 && (
-          <Field label="Coordinated by">
-            <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
-              {hosts.map((h) => (
-                <option key={h.id} value={h.id}>
-                  {h.name}
-                  {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {hosts.length > 1 && (
+            <Field label="Coordinated by">
+              <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
+                {hosts.map((h) => (
+                  <option key={h.id} value={h.id}>
+                    {h.name}
+                    {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          )}
+          <Field label={`Orchestrator agent on ${host.name}`}>
+            <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)} disabled={hostAgents.length === 0}>
+              {hostAgents.length === 0 && <option value="">No agents reported yet</option>}
+              {hostAgents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
                 </option>
               ))}
             </select>
           </Field>
-        )}
-        <Field label={`Orchestrator agent on ${host.name}`}>
-          <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)} disabled={hostAgents.length === 0}>
-            {hostAgents.length === 0 && <option value="">No agents reported yet</option>}
-            {hostAgents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-      </div>
-      <div className="divide-y divide-border rounded-xl border border-border bg-surface">
-        <Limit
-          label="Limit device chats"
-          off="No limit"
-          on={limitSessions}
-          onToggle={() => setLimitSessions(!limitSessions)}
-          value={maxSessions}
-          onChange={setMaxSessions}
-          max={50}
+        </div>
+        <div className="divide-y divide-border rounded-xl border border-border bg-surface">
+          <Limit
+            label="Limit device chats"
+            off="No limit"
+            on={limitSessions}
+            onToggle={() => setLimitSessions(!limitSessions)}
+            value={maxSessions}
+            onChange={setMaxSessions}
+            max={50}
+          />
+          <Limit label="Time limit (minutes)" off="Up to 7 days" on={limitTime} onToggle={() => setLimitTime(!limitTime)} value={maxMinutes} onChange={setMaxMinutes} max={1440} />
+        </div>
+        <Composer
+          fill={fill}
+          disabled={using.length === 0 || !chosenAgent}
+          placeholder={
+            !chosenAgent
+              ? `${host.name} hasn't reported its agents yet${host.online ? "" : " (it's offline)"}`
+              : using.length === 0
+                ? "Pick at least one device first"
+                : "Describe the task…"
+          }
+          onSend={async (text) => {
+            const task: TaskSpec = {
+              task_id: crypto.randomUUID(),
+              devices: using.map((id) => ({
+                id,
+                name: devices.find((d) => d.id === id)?.name ?? id,
+                notes: notes[id] ?? "",
+                agents: (info[id]?.agents ?? []).map((a) => a.id),
+              })),
+              max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
+              max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
+              grant: null, // signed by the core when the task is sent
+            };
+            const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });
+            navigate(`/tasks/${session}`, { replace: phone });
+          }}
         />
-        <Limit label="Time limit (minutes)" off="Up to 7 days" on={limitTime} onToggle={() => setLimitTime(!limitTime)} value={maxMinutes} onChange={setMaxMinutes} max={1440} />
       </div>
-      <Composer
-        fill={fill}
-        disabled={using.length === 0 || !chosenAgent}
-        placeholder={
-          !chosenAgent
-            ? `${host.name} hasn't reported its agents yet${host.online ? "" : " (it's offline)"}`
-            : using.length === 0
-              ? "Pick at least one device first"
-              : "Describe the task…"
-        }
-        onSend={async (text) => {
-          const task: TaskSpec = {
-            task_id: crypto.randomUUID(),
-            devices: using.map((id) => ({
-              id,
-              name: devices.find((d) => d.id === id)?.name ?? id,
-              notes: notes[id] ?? "",
-              agents: (info[id]?.agents ?? []).map((a) => a.id),
-            })),
-            max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
-            max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
-            grant: null, // signed by the core when the task is sent
-          };
-          const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });
-          navigate(`/tasks/${session}`, { replace: phone });
-        }}
-      />
-    </div>
+    </>
   );
 }
 

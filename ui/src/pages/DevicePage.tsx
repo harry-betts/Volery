@@ -9,12 +9,12 @@ import { ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../comp
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { BackButton } from "../components/BackButton";
 import { SignIn } from "../components/SignIn";
-import { newChatPath, usePhone } from "../lib/ios";
+import { isTouch, newChatPath, usePhone } from "../lib/ios";
 import { TerminalView } from "../components/TerminalView";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
-import { type SessionState, forgetSession, markSeen, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, toast, useStore } from "../lib/store";
 import { useCollapsed } from "../lib/collapsed";
 import { type AgentPicks, loadNewChatPrefs, saveNewChatPrefs } from "../lib/newChatPrefs";
 import { DeviceSettings } from "./DeviceSettings";
@@ -57,6 +57,32 @@ function DeleteChat({ session, onClose }: { session: SessionState; onClose: () =
         </Button>
       </div>
     </Modal>
+  );
+}
+
+/** A chat in a phone's list: title, time, and the last thing the agent said. */
+function ChatRow({ x, device }: { x: SessionState; device: string }) {
+  const unread = useStore((s) => isUnread(s, x));
+  const waiting = useStore((s) => pendingApprovals(s).some((a) => a.session.id === x.id));
+  const preview = waiting ? "Waiting for your approval" : x.status === "working" ? "Working…" : lastAgentText(x).replace(/\s+/g, " ").trim();
+  return (
+    <Link to={`/device/${device}/s/${x.id}`} className="flex items-start gap-3 px-4 py-3 transition-colors active:bg-surface-2">
+      <span className="pt-[7px]">
+        <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
+      </span>
+      <div className="min-w-0 flex-1 border-b border-border pb-3">
+        <div className="flex items-baseline gap-2">
+          <span className={clsx("min-w-0 flex-1 truncate text-[16px]", unread ? "font-semibold text-fg" : "font-medium text-fg")}>{x.title || "Untitled"}</span>
+          <span className="shrink-0 text-[13px] tabular-nums text-muted">{timeAgo(x.lastActivity)}</span>
+        </div>
+        <div className="mt-0.5 flex items-center gap-2">
+          <p className={clsx("line-clamp-2 min-w-0 flex-1 text-[14px] leading-snug", waiting ? "text-warn" : "text-muted")}>
+            {x.task ? "Task orchestrator" : x.openedBy === "orchestrator" ? `Part of a task${preview ? ` · ${preview}` : ""}` : preview || (x.status === "ended" ? "Ended" : " ")}
+          </p>
+          {unread && <span className="size-2.5 shrink-0 rounded-full bg-accent" aria-label="Unread" />}
+        </div>
+      </div>
+    </Link>
   );
 }
 
@@ -119,42 +145,56 @@ function SessionList({
           </button>
         )}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3">
-        {sessions.length === 0 && <p className="px-2 py-1 text-[13px] text-muted">No chats yet.</p>}
-        {sessions.map((x) => (
-          <div key={x.id} className="group relative">
-            <Link
-              to={`/device/${device}/s/${x.id}`}
-              onClick={onNavigate}
-              className={clsx(
-                "block rounded-lg px-2.5 py-2 text-[13.5px] transition-colors phone:py-3.5 phone:text-[15.5px]",
-                admin && "pr-9 phone:pr-12",
-                x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2",
-              )}
-            >
-              <div className="flex items-center gap-2">
-                <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
-                <span className="min-w-0 flex-1 truncate">{x.title || "Untitled"}</span>
-              </div>
-              {(x.openedBy === "orchestrator" || x.task) && (
-                <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
-                  <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Part of a task"}
-                </div>
-              )}
-            </Link>
-            {admin && (
-              <button
-                type="button"
-                onClick={() => setDeleting(x)}
-                className="absolute right-1 top-1 grid size-7 place-items-center phone:size-11 rounded-md text-muted opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
-                aria-label={`Delete ${x.title || "Untitled"}`}
-                title="Delete chat"
+      <div className={clsx("flex min-h-0 flex-1 flex-col overflow-y-auto", screen ? "pt-1" : "gap-0.5 px-2 pb-3")}>
+        {sessions.length === 0 &&
+          (screen ? (
+            <div className="m-auto flex max-w-xs flex-col items-center px-6 py-10 text-center">
+              <MessageSquarePlus className="size-8 text-muted" strokeWidth={1.5} />
+              <p className="mt-3 text-[16px] font-medium">No chats on this device yet</p>
+              <p className="mt-1 text-[14px] leading-relaxed text-muted">Start one below. It keeps running here even when you close the app.</p>
+            </div>
+          ) : (
+            <p className="px-2 py-1 text-[13px] text-muted">No chats yet.</p>
+          ))}
+        {sessions.map((x) =>
+          screen ? (
+            <ChatRow key={x.id} x={x} device={device} />
+          ) : (
+            <div key={x.id} className="group relative">
+              <Link
+                to={`/device/${device}/s/${x.id}`}
+                onClick={onNavigate}
+                className={clsx(
+                  "block rounded-lg px-2.5 py-2 text-[13.5px] transition-colors",
+                  admin && "pr-9",
+                  x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2",
+                )}
               >
-                <Trash2 className="size-3.5" />
-              </button>
-            )}
-          </div>
-        ))}
+                <div className="flex items-center gap-2">
+                  <StatusDot online={x.status !== "ended"} busy={x.status === "working"} />
+                  <span className="min-w-0 flex-1 truncate">{x.title || "Untitled"}</span>
+                </div>
+                {(x.openedBy === "orchestrator" || x.task) && (
+                  <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
+                    <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Part of a task"}
+                  </div>
+                )}
+              </Link>
+              {/* Touch screens delete from the chat itself (no hover to reveal this). */}
+              {admin && !isTouch && (
+                <button
+                  type="button"
+                  onClick={() => setDeleting(x)}
+                  className="absolute right-1 top-1 grid size-7 place-items-center rounded-md text-muted opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                  aria-label={`Delete ${x.title || "Untitled"}`}
+                  title="Delete chat"
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              )}
+            </div>
+          ),
+        )}
         {more && (
           <Button size="sm" variant="ghost" onClick={() => void core.moreSessions().catch((e) => toast(String(e), "error"))}>
             Load older chats
@@ -225,6 +265,17 @@ function MissingChat({ device }: { device: string }) {
     </div>
   );
 }
+
+/** A setting as one line on a phone: the name on the left, the value on the right. */
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="flex min-h-[50px] items-center gap-3 border-border px-4 [&+&]:border-t">
+      <span className="shrink-0 text-[15.5px] text-fg">{label}</span>
+      <span className="flex min-w-0 flex-1 items-center justify-end gap-1">{children}</span>
+    </label>
+  );
+}
+const rowControl = "h-[50px] min-w-0 flex-1 truncate bg-transparent text-right text-[15.5px] text-muted outline-none [text-align-last:right] placeholder:text-muted/70";
 
 /** What a new chat can start from (from "Start a new chat" links on ended chats). */
 type NewChatSeed = { agent?: string; cwd?: string; text?: string };
@@ -322,9 +373,11 @@ function NewChat({ device }: { device: string }) {
   const primary = settings.filter((o) => rank(o) < 3);
   const extra = settings.filter((o) => rank(o) >= 3);
   const [more, setMore] = useState(false);
+  const F = phone ? Row : Field;
+  const control = phone ? rowControl : inputClass;
   const optionField = (o: AgentOption) => (
-    <Field key={o.id} label={optionName(o.id, o.name, current?.id)}>
-      <select className={inputClass} value={pickedFor(o) ?? o.default ?? ""} onChange={(e) => pick((p) => ({ ...p, picked: { ...p.picked, [o.id]: e.target.value } }))}>
+    <F key={o.id} label={optionName(o.id, o.name, current?.id)}>
+      <select className={control} value={pickedFor(o) ?? o.default ?? ""} onChange={(e) => pick((p) => ({ ...p, picked: { ...p.picked, [o.id]: e.target.value } }))}>
         {!o.default && <option value="">Agent decides</option>}
         {labelChoices(o.choices, o.default, pickedFor(o) ?? o.default).map((c) => (
           <option key={c.id} value={c.id} title={c.description ?? undefined}>
@@ -332,8 +385,11 @@ function NewChat({ device }: { device: string }) {
           </option>
         ))}
       </select>
-    </Field>
+    </F>
   );
+  const section = "rounded-xl border border-border bg-surface p-5 phone:p-0 phone:pt-3";
+  const caption = "mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted phone:mb-0 phone:px-4";
+  const grid = "grid grid-cols-1 gap-4 sm:grid-cols-2 phone:gap-0";
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
@@ -360,21 +416,21 @@ function NewChat({ device }: { device: string }) {
           {signingIn && current && <SignIn device={device} agent={current.id} onClose={() => setSigningIn(false)} />}
           {agents.length > 0 && (
             <div className="mt-8 flex flex-col gap-4 text-left phone:mt-3">
-              <section className="rounded-xl border border-border bg-surface p-5">
-                <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Agent</h3>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <Field label="Agent">
-                    <select className={inputClass} value={chosen} onChange={(e) => setAgent(e.target.value)}>
+              <section className={section}>
+                <h3 className={caption}>Agent</h3>
+                <div className={clsx(grid, "lg:grid-cols-3")}>
+                  <F label="Agent">
+                    <select className={control} value={chosen} onChange={(e) => setAgent(e.target.value)}>
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
                           {a.name}
                         </option>
                       ))}
                     </select>
-                  </Field>
+                  </F>
                   {!hasModel && (current?.signed_in === false || current?.id === "volery-orchestrator" || probeState === "pending") && (
-                    <Field label="Model">
-                      <select className={inputClass} disabled>
+                    <F label="Model">
+                      <select className={control} disabled>
                         <option>
                           {current?.signed_in === false
                             ? admin
@@ -385,10 +441,10 @@ function NewChat({ device }: { device: string }) {
                               : "Loading models…"}
                         </option>
                       </select>
-                    </Field>
+                    </F>
                   )}
                   {!hasModel && probeState === "failed" && current?.signed_in !== false && (
-                    <Field label="Model">
+                    <F label="Model">
                       <div className="flex h-10 items-center gap-2 text-[14px] text-fg-soft">
                         The agent's usual model
                         {online && (
@@ -397,12 +453,12 @@ function NewChat({ device }: { device: string }) {
                           </button>
                         )}
                       </div>
-                    </Field>
+                    </F>
                   )}
                   {primary.filter((o) => rank(o) < 2).map(optionField)}
                   {current && current.modes.length > 1 && (
-                    <Field label="Mode">
-                      <select className={inputClass} value={mode || current.default_mode || ""} onChange={(e) => pick((p) => ({ ...p, mode: e.target.value }))}>
+                    <F label="Mode">
+                      <select className={control} value={mode || current.default_mode || ""} onChange={(e) => pick((p) => ({ ...p, mode: e.target.value }))}>
                         {!current.default_mode && <option value="">Agent decides</option>}
                         {labelChoices(current.modes, current.default_mode, mode || current.default_mode).map((m) => (
                           <option key={m.id} value={m.id} title={m.description ?? undefined}>
@@ -410,41 +466,84 @@ function NewChat({ device }: { device: string }) {
                           </option>
                         ))}
                       </select>
-                    </Field>
+                    </F>
                   )}
                   {primary.filter((o) => rank(o) >= 2).map(optionField)}
                   {more && extra.map(optionField)}
                 </div>
                 {extra.length > 0 && !more && (
-                  <button type="button" className="mt-4 text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(true)}>
+                  <button
+                    type="button"
+                    className="mt-4 text-[13.5px] text-muted hover:text-fg phone:mt-0 phone:min-h-12 phone:w-full phone:border-t phone:border-border phone:px-4 phone:text-left phone:text-[14.5px] phone:text-accent"
+                    onClick={() => setMore(true)}
+                  >
                     More options ({extra.map((o) => optionName(o.id, o.name, current?.id)).join(", ")})
                   </button>
                 )}
               </section>
-              <section className="rounded-xl border border-border bg-surface p-5">
-                <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Where it works</h3>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                  <Field label="Folder">
-                    <div className="flex gap-2">
-                      <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
-                      <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
-                        <FolderOpen className="size-4" />
-                      </Button>
-                    </div>
-                  </Field>
-                  <Field label="Branch (optional)">
-                    <div className="relative">
-                      <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+              <section className={section}>
+                <h3 className={caption}>Where it works</h3>
+                {phone ? (
+                  <div>
+                    <Row label="Folder">
                       <input
-                        className={clsx(inputClass, "pl-9")}
+                        className={rowControl}
+                        value={cwd}
+                        onChange={(e) => setCwd(e.target.value)}
+                        placeholder="Home folder"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                      />
+                      <button
+                        type="button"
+                        disabled={!online}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          setPicking(true);
+                        }}
+                        className="-mr-2 grid size-11 shrink-0 place-items-center rounded-full text-accent disabled:text-muted"
+                        aria-label="Browse folders on the device"
+                      >
+                        <FolderOpen className="size-5" />
+                      </button>
+                    </Row>
+                    <Row label="New branch">
+                      <input
+                        className={rowControl}
                         value={branch}
                         onChange={(e) => setBranch(e.target.value)}
-                        placeholder="e.g. fix/login-timeout"
+                        placeholder="Optional"
                         spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
                       />
-                    </div>
-                  </Field>
-                </div>
+                    </Row>
+                  </div>
+                ) : (
+                  <div className={grid}>
+                    <Field label="Folder">
+                      <div className="flex gap-2">
+                        <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
+                        <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
+                          <FolderOpen className="size-4" />
+                        </Button>
+                      </div>
+                    </Field>
+                    <Field label="Branch (optional)">
+                      <div className="relative">
+                        <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+                        <input
+                          className={clsx(inputClass, "pl-9")}
+                          value={branch}
+                          onChange={(e) => setBranch(e.target.value)}
+                          placeholder="e.g. fix/login-timeout"
+                          spellCheck={false}
+                        />
+                      </div>
+                    </Field>
+                  </div>
+                )}
               </section>
             </div>
           )}

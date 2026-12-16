@@ -1,10 +1,15 @@
-// The iPhone and iPad app (ios/) runs this same UI in a WKWebView. The native
-// side sets __VOLERY_IOS__ before any script runs; in development,
+// Phones and the iPhone and iPad app.
+//
+// The iOS app (ios/) runs this same UI in a WKWebView. The native side sets
+// __VOLERY_IOS__ before any script runs; in development,
 // `localStorage.setItem("volery-dev-ios", "1")` shows the iOS UI in a browser.
 //
-// `html[data-ios]` is set in the app (safe areas, touch), and `html[data-phone]`
-// while it's also phone-width: that's when the layout changes. A full-screen
-// iPad gets the same layout as a laptop.
+// - `html[data-ios]`: the iOS app.
+// - `html[data-phone]`: a phone-width window, in the app or any browser: one
+//   screen at a time with a tab bar. A full-screen iPad gets the laptop layout.
+// - `html[data-shell]`: the page is a fixed app shell sized to what the keyboard
+//   leaves visible (the iOS app, and phone browsers).
+// - `html[data-keyboard]`: the on-screen keyboard is up.
 
 import { useSyncExternalStore } from "react";
 
@@ -13,8 +18,11 @@ const w = window as { __VOLERY_IOS__?: boolean; __TAURI_INTERNALS__?: Tauri };
 
 export const isIOS = !!w.__VOLERY_IOS__ || (import.meta.env.DEV && localStorage.getItem("volery-dev-ios") === "1");
 
+/** A touch screen without a mouse (Return makes a new line, the terminal gets a key bar, …). */
+export const isTouch = isIOS || window.matchMedia("(pointer: coarse) and (hover: none)").matches;
+
 const narrow = window.matchMedia("(max-width: 767px)");
-const phoneNow = () => isIOS && narrow.matches;
+const phoneNow = () => narrow.matches;
 const subscribe = (f: () => void) => {
   narrow.addEventListener("change", f);
   return () => narrow.removeEventListener("change", f);
@@ -45,17 +53,24 @@ export async function shareTextFile(name: string, text: string): Promise<boolean
   }
 }
 
+const root = document.documentElement;
+const markPhone = () => root.toggleAttribute("data-phone", narrow.matches);
+markPhone();
+narrow.addEventListener("change", markPhone);
+
+const viewport = document.querySelector('meta[name="viewport"]');
 if (isIOS) {
-  const root = document.documentElement;
   root.dataset.ios = "";
-  const mark = () => root.toggleAttribute("data-phone", narrow.matches);
-  mark();
-  narrow.addEventListener("change", mark);
-
   // Edge to edge (the layout handles the safe areas), and no zooming the app's chrome.
-  document.querySelector('meta[name="viewport"]')?.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover");
+  viewport?.setAttribute("content", "width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover");
+} else if (isTouch) {
+  // Android: the keyboard shrinks the page instead of covering the message box.
+  viewport?.setAttribute("content", "width=device-width, initial-scale=1, interactive-widget=resizes-content");
+}
 
-  // The keyboard covers a WKWebView instead of resizing it: size the app to
+if (isTouch) {
+  root.dataset.shell = "";
+  // iOS covers the page with the keyboard instead of resizing it: size the app to
   // what's still visible, so the message box sits on top of the keyboard.
   const vv = window.visualViewport;
   let full = 0;
@@ -76,7 +91,9 @@ if (isIOS) {
   size();
   vv?.addEventListener("resize", size);
   vv?.addEventListener("scroll", size);
+}
 
+if (isIOS) {
   // Links to the web open in Safari; the app's own window only ever shows Volery.
   document.addEventListener(
     "click",
@@ -89,5 +106,30 @@ if (isIOS) {
       void w.__TAURI_INTERNALS__.invoke("open_link", { url: a.href });
     },
     true,
+  );
+
+  // A swipe in from the left edge goes back, as in other iPhone apps (Safari does
+  // this itself; the app's web view doesn't).
+  let start: { x: number; y: number; t: number } | null = null;
+  document.addEventListener(
+    "touchstart",
+    (e) => {
+      const t = e.touches[0];
+      start = e.touches.length === 1 && t.clientX < 24 && narrow.matches ? { x: t.clientX, y: t.clientY, t: e.timeStamp } : null;
+    },
+    { passive: true },
+  );
+  document.addEventListener(
+    "touchend",
+    (e) => {
+      if (!start) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - start.x;
+      const dy = Math.abs(t.clientY - start.y);
+      const fast = e.timeStamp - start.t < 600;
+      start = null;
+      if (dx > 70 && dy < 60 && fast && ((history.state as { idx?: number } | null)?.idx ?? 0) > 0 && !document.querySelector("[role=dialog]")) history.back();
+    },
+    { passive: true },
   );
 }

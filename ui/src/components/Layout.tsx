@@ -1,7 +1,25 @@
 import clsx from "clsx";
-import { Bird, Download, FolderGit2, Inbox, LayoutGrid, ListTodo, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, WifiOff, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router";
+import {
+  Bird,
+  Download,
+  FolderGit2,
+  Inbox,
+  LayoutGrid,
+  ListTodo,
+  Menu,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
+  Settings,
+  SquarePen,
+  Sun,
+  WifiOff,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { NavLink, Outlet, useLocation, useNavigationType } from "react-router";
 import { isUnread, liveDevices, pendingApprovals, useStore } from "../lib/store";
 import { useCollapsed, useMinWidth } from "../lib/collapsed";
 import { usePhone } from "../lib/ios";
@@ -9,6 +27,7 @@ import { useDesktopUpdate } from "../lib/desktopUpdate";
 import { useTheme } from "../lib/theme";
 import { AddDevice } from "./AddDevice";
 import { CommandPalette } from "./CommandPalette";
+import { useNewChat } from "./NewChat";
 import { StatusDot } from "./ui";
 
 const navClass = ({ isActive }: { isActive: boolean }) =>
@@ -65,14 +84,17 @@ const TABS = [
 function TabBar({ approvals, unread }: { approvals: number; unread: number }) {
   const badge = approvals || unread;
   return (
-    <nav className="flex shrink-0 border-t border-border bg-surface pb-[env(safe-area-inset-bottom)] [html[data-keyboard]_&]:hidden" aria-label="Tabs">
+    <nav className="flex shrink-0 border-t border-border bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur [html[data-keyboard]_&]:hidden" aria-label="Tabs">
       {TABS.map((t) => (
         <NavLink
           key={t.to}
           to={t.to}
           end={t.to === "/"}
           className={({ isActive }) =>
-            clsx("flex h-[52px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[10.5px] font-medium", isActive ? "text-accent" : "text-muted")
+            clsx(
+              "flex h-[54px] min-w-0 flex-1 flex-col items-center justify-center gap-[3px] text-[11px] font-medium transition-colors active:opacity-60",
+              isActive ? "text-accent" : "text-muted",
+            )
           }
         >
           <span className="relative">
@@ -94,6 +116,30 @@ function TabBar({ approvals, unread }: { approvals: number; unread: number }) {
       ))}
     </nav>
   );
+}
+
+/** On a phone, a screen slides in from the right when opened and from the left on Back. */
+function useSlide(ref: React.RefObject<HTMLElement | null>, on: boolean) {
+  const location = useLocation();
+  const type = useNavigationType();
+  const prev = useRef(location.pathname);
+  useEffect(() => {
+    const from = prev.current;
+    prev.current = location.pathname;
+    const el = ref.current;
+    const isTab = (p: string) => TABS.some((t) => t.to === p);
+    // Switching tabs doesn't slide.
+    if (from === location.pathname || (isTab(from) && isTab(location.pathname))) return;
+    if (!on || !el || type === "REPLACE" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const dx = type === "POP" ? -28 : 36;
+    el.animate(
+      [
+        { transform: `translateX(${dx}px)`, opacity: 0.4 },
+        { transform: "none", opacity: 1 },
+      ],
+      { duration: 220, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  }, [location.pathname]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
 const openSearch = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
@@ -137,6 +183,9 @@ export function Layout() {
   const location = useLocation();
   const phone = usePhone();
   const update = useDesktopUpdate();
+  const [startChat, newChatDialog] = useNewChat();
+  const mainRef = useRef<HTMLElement>(null);
+  useSlide(mainRef, phone);
   useEffect(() => setDrawer(false), [location.key]);
   useEffect(() => {
     if (!drawer) return;
@@ -152,24 +201,18 @@ export function Layout() {
   }, [waiting]);
 
   if (phone) {
-    const tab = TABS.some((t) => t.to === location.pathname);
+    const current = TABS.find((t) => t.to === location.pathname);
     return (
       <div className="flex h-dvh flex-col overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
         <div className="shrink-0 bg-surface pt-[env(safe-area-inset-top)]">
-          {tab && (
-            <header className="flex h-12 items-center gap-1 border-b border-border pl-4 pr-2">
-              <div className="flex-1">
-                <Logo />
-              </div>
-              <button
-                onClick={toggleTheme}
-                className="grid size-11 place-items-center rounded-lg text-fg-soft"
-                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-              >
-                {theme === "dark" ? <Sun className="size-5" /> : <Moon className="size-5" />}
+          {current && (
+            <header className="flex h-[52px] items-center gap-1 border-b border-border pl-4 pr-1.5">
+              <h1 className="min-w-0 flex-1 truncate text-[20px] font-semibold tracking-[-0.015em]">{current.label}</h1>
+              <button onClick={openSearch} className="grid size-11 place-items-center rounded-full text-fg-soft active:bg-surface-2" aria-label="Search">
+                <Search className="size-[21px]" />
               </button>
-              <button onClick={openSearch} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label="Search">
-                <Search className="size-5" />
+              <button onClick={startChat} className="grid size-11 place-items-center rounded-full text-accent active:bg-surface-2" aria-label="New chat">
+                <SquarePen className="size-[21px]" />
               </button>
             </header>
           )}
@@ -177,11 +220,12 @@ export function Layout() {
         <div className="pt-2 empty:hidden">
           <Connection />
         </div>
-        <main className={clsx("min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain", !tab && "[&>div:not(.h-full)]:pb-[env(safe-area-inset-bottom)]")}>
+        <main ref={mainRef} className={clsx("min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain", !current && "[&>div:not(.h-full)]:pb-[env(safe-area-inset-bottom)]")}>
           <Outlet />
         </main>
-        {tab && <TabBar approvals={approvals} unread={unread} />}
+        {current && <TabBar approvals={approvals} unread={unread} />}
         {adding && admin && <AddDevice onClose={() => setAdding(false)} />}
+        {newChatDialog}
         <CommandPalette onAddDevice={admin ? openAdd : undefined} onToggleTheme={toggleTheme} />
       </div>
     );
@@ -207,6 +251,9 @@ export function Layout() {
               </button>
             </div>
             <div className="flex flex-col items-center gap-0.5 px-2.5">
+              <button type="button" onClick={startChat} className={clsx(iconButton, "text-accent")} aria-label="New chat" title="New chat">
+                <SquarePen className="size-[17px]" />
+              </button>
               <button type="button" onClick={openSearch} className={iconButton} aria-label="Search" title="Search">
                 <Search className="size-[17px]" />
               </button>
@@ -290,15 +337,25 @@ export function Layout() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={openSearch}
-              className="mx-3 mb-1 flex h-9 items-center gap-2.5 rounded-lg border border-border bg-surface-2 px-2.5 text-[13.5px] text-muted hover:border-border-strong hover:text-fg-soft"
-            >
-              <Search className="size-4" />
-              <span className="flex-1 text-left">Search</span>
-              <kbd className="text-[11.5px] max-md:hidden">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
-            </button>
+            <div className="mx-3 mb-1 flex gap-1.5">
+              <button
+                type="button"
+                onClick={startChat}
+                className="flex h-9 flex-1 items-center gap-2.5 rounded-lg bg-accent px-3 text-[14px] font-medium text-accent-fg transition-[filter] hover:brightness-110"
+              >
+                <SquarePen className="size-4" /> New chat
+              </button>
+              <button
+                type="button"
+                onClick={openSearch}
+                className="flex h-9 items-center gap-2 rounded-lg border border-border bg-surface-2 px-2.5 text-[13px] text-muted hover:border-border-strong hover:text-fg-soft"
+                title="Search"
+                aria-label="Search"
+              >
+                <Search className="size-4" />
+                <kbd className="text-[11.5px] max-md:hidden">{navigator.platform.startsWith("Mac") ? "⌘K" : "Ctrl K"}</kbd>
+              </button>
+            </div>
             <nav className="flex flex-col gap-0.5 px-3 py-2">
               <NavLink to="/" end className={navClass}>
                 <Inbox className="size-[17px] shrink-0" strokeWidth={1.8} />
@@ -391,6 +448,9 @@ export function Layout() {
           <button onClick={openSearch} className="grid size-10 place-items-center rounded-lg text-fg-soft hover:bg-surface-2 hover:text-fg" aria-label="Search">
             <Search className="size-5" />
           </button>
+          <button onClick={startChat} className="grid size-10 place-items-center rounded-lg text-accent hover:bg-surface-2" aria-label="New chat">
+            <SquarePen className="size-5" />
+          </button>
         </header>
         <div className="pt-2 empty:hidden md:hidden">
           <Connection />
@@ -400,6 +460,7 @@ export function Layout() {
         </main>
       </div>
       {adding && admin && <AddDevice onClose={() => setAdding(false)} />}
+      {newChatDialog}
       <CommandPalette onAddDevice={admin ? openAdd : undefined} onToggleTheme={toggleTheme} />
     </div>
   );

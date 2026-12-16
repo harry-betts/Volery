@@ -24,7 +24,7 @@ export function ConnectServer() {
   };
 
   return (
-    <div className="grid min-h-dvh place-items-center bg-bg px-4 py-10 ios:h-dvh ios:overflow-y-auto ios:pt-[calc(env(safe-area-inset-top)+1.5rem)]">
+    <div className="grid min-h-dvh place-items-center bg-bg px-4 py-10 shell:h-dvh shell:overflow-y-auto shell:pt-[calc(env(safe-area-inset-top)+1.5rem)]">
       <div className="w-full max-w-[520px]">
         <div className="mb-8 flex items-center gap-2.5">
           <div className="grid size-9 place-items-center rounded-xl bg-accent text-accent-fg">

@@ -37,7 +37,7 @@ import { core } from "../core";
 import type { Payload } from "../generated/Payload";
 import { type Item, type SessionState, discardFailed, getState, retrySend, toast, useStore } from "../lib/store";
 import { Markdown } from "./Markdown";
-import { isIOS, isPhone } from "../lib/ios";
+import { isPhone, isTouch } from "../lib/ios";
 import { withdrawnReason } from "./uiLogic";
 import { Button } from "./ui";
 
@@ -666,19 +666,25 @@ export function PermissionCard({
           {online ? `Sent. Waiting for ${deviceName}…` : `Sent. ${deviceName} is offline; it gets your answer when it's back.`}
         </p>
       ) : (
-        <div className="mt-4 flex flex-wrap gap-2">
+        // Phones: a grid of big buttons, Allow once and Deny side by side on top.
+        <div className="mt-4 flex flex-wrap gap-2 phone:grid phone:grid-cols-2">
           <Button variant="primary" disabled={busy} onClick={() => void answer("allow", "once")}>
             Allow once
           </Button>
-          <Button disabled={busy} onClick={() => void answer("allow", "session")} title={words.hint}>
+          <Button disabled={busy} onClick={() => void answer("allow", "session")} title={words.hint} className={clsx("phone:order-3", !canAlways && "phone:col-span-2")}>
             Allow for this chat
           </Button>
           {canAlways && (
-            <Button disabled={busy} onClick={() => void answer("allow", "always")} title={`Never ask again for this on ${deviceName}. You can undo it in Device settings.`}>
+            <Button
+              disabled={busy}
+              onClick={() => void answer("allow", "always")}
+              title={`Never ask again for this on ${deviceName}. You can undo it in Device settings.`}
+              className="phone:order-4"
+            >
               Always allow
             </Button>
           )}
-          <Button variant="danger" disabled={busy} onClick={() => void answer("deny", "once")}>
+          <Button variant="danger" disabled={busy} onClick={() => void answer("deny", "once")} className="phone:order-2">
             Deny
           </Button>
         </div>
@@ -881,7 +887,7 @@ function choices(o: ConfigOption): SelectChoice[] {
   return (o.options ?? []).flatMap((c) => ("options" in c ? c.options : [c]));
 }
 
-/** Photos from an iPhone are usually over the size limit: scale them down to a JPEG that fits. */
+/** Photos from a phone are usually over the size limit: scale them down to a JPEG that fits. */
 async function shrinkPhoto(f: File): Promise<File> {
   if (f.size <= MAX_IMAGE_BYTES || f.type === "image/gif") return f;
   const url = URL.createObjectURL(f);
@@ -987,7 +993,7 @@ export function Composer({
     }
     const next = [...images];
     for (let f of list) {
-      if (isIOS) f = await shrinkPhoto(f);
+      f = await shrinkPhoto(f);
       if (next.length >= MAX_IMAGES) {
         toast(`Up to ${MAX_IMAGES} images per message.`, "error");
         break;
@@ -1128,8 +1134,8 @@ export function Composer({
               return;
             }
           }
-          // On a phone, Return is a new line; the button sends.
-          if (e.key === "Enter" && !e.shiftKey && !isPhone()) {
+          // On a touch screen, Return is a new line; the button sends.
+          if (e.key === "Enter" && !e.shiftKey && !isTouch) {
             e.preventDefault();
             void send(e.altKey);
           }
@@ -1206,9 +1212,9 @@ export function Composer({
             </details>
           )}
         </div>
-        {working && hasText && !isIOS && <span className="hidden shrink-0 text-[12px] text-muted md:inline">Enter: send when it's done · Alt+Enter: stop it and send</span>}
+        {working && hasText && !isTouch && <span className="hidden shrink-0 text-[12px] text-muted md:inline">Enter: send when it's done · Alt+Enter: stop it and send</span>}
         {/* Alt+Enter, for a keyboard that doesn't have it. */}
-        {working && hasText && onStop && isIOS && (
+        {working && hasText && onStop && isTouch && (
           <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => void send(true)}>
             Stop and send
           </Button>

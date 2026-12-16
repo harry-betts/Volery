@@ -1,8 +1,8 @@
-import { Bell, CheckCircle2, Download, History, KeyRound, Link2, LogOut, Monitor, Trash2 } from "lucide-react";
+import { Bell, CheckCircle2, Download, History, KeyRound, Link2, LogOut, Monitor, Palette, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
-import { isIOS } from "../lib/ios";
+import { isIOS, isTouch } from "../lib/ios";
 import { appVersion, isApp, isDesktop, newerThan, thisClient } from "../lib/desktop";
 import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
 import { core } from "../core";
@@ -10,6 +10,7 @@ import { installUpdate, useDesktopUpdate } from "../lib/desktopUpdate";
 import { disablePush, enablePush } from "../lib/notifications";
 import { ISSUES_URL, RELEASES_URL, REPO_URL } from "../lib/project";
 import { toast, useStore } from "../lib/store";
+import { setTheme, useTheme } from "../lib/theme";
 
 const RETENTION = [
   { days: 0, label: "Keep forever" },
@@ -38,6 +39,37 @@ function DesktopNotificationsCard() {
           Turn on notifications
         </Button>
       )}
+    </Card>
+  );
+}
+
+function AppearanceCard() {
+  const [theme, , followsSystem] = useTheme();
+  const value = followsSystem ? "system" : theme;
+  const choices = [
+    { id: "system", label: "System" },
+    { id: "light", label: "Light" },
+    { id: "dark", label: "Dark" },
+  ] as const;
+  return (
+    <Card title="Appearance" icon={Palette}>
+      <div className="inline-flex rounded-lg border border-border bg-surface-2 p-0.5 phone:flex" role="radiogroup" aria-label="Theme">
+        {choices.map((c) => (
+          <button
+            key={c.id}
+            type="button"
+            role="radio"
+            aria-checked={value === c.id}
+            onClick={() => setTheme(c.id === "system" ? null : c.id)}
+            className={clsx(
+              "h-8 rounded-md px-3.5 text-[13.5px] font-medium transition-colors phone:h-10 phone:flex-1 phone:text-[14.5px]",
+              value === c.id ? "bg-surface text-fg shadow-card" : "text-muted hover:text-fg",
+            )}
+          >
+            {c.label}
+          </button>
+        ))}
+      </div>
     </Card>
   );
 }
@@ -532,6 +564,7 @@ export function Settings() {
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader title="Settings" />
       {isApp && <AppUpdateCard />}
+      <AppearanceCard />
 
       <Card
         title="Browsers and apps"
@@ -585,7 +618,7 @@ export function Settings() {
 
       <Card title={`Sign out of ${thisClient}`} icon={LogOut}>
         <p className="text-[14px] leading-relaxed text-muted">
-          If this {isIOS ? "iPhone or iPad" : "computer"} is shared or being given away, also remove {thisClient} from another one.
+          If this {isIOS ? "iPhone or iPad" : isTouch ? "phone or tablet" : "computer"} is shared or being given away, also remove {thisClient} from another one.
         </p>
         <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
           Sign out and delete keys

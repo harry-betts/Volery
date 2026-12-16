@@ -54,10 +54,11 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 export function PageHeader({ title, subtitle, actions }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
   return (
-    <header className="flex flex-wrap items-end justify-between gap-4 pb-6">
-      <div>
-        <h1 className="text-[22px] font-semibold tracking-[-0.01em] text-fg">{title}</h1>
-        {subtitle && <p className="mt-1 text-[14px] text-muted">{subtitle}</p>}
+    // On a phone the title is in the top bar already.
+    <header className={clsx("flex flex-wrap items-end justify-between gap-4 pb-6", subtitle || actions ? "phone:items-center phone:pb-4" : "phone:pb-0")}>
+      <div className="min-w-0">
+        <h1 className="text-[22px] font-semibold tracking-[-0.01em] text-fg phone:sr-only">{title}</h1>
+        {subtitle && <p className="mt-1 text-[14px] text-muted phone:mt-0">{subtitle}</p>}
       </div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}
     </header>
@@ -156,7 +157,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
 
   return createPortal(
     <div
-      className="fixed inset-0 z-40 grid place-items-center bg-black/50 p-3 text-left backdrop-blur-[2px] sm:p-4 ios:bottom-auto ios:h-[var(--app-h)] phone:place-items-end phone:p-0 phone:pt-[calc(env(safe-area-inset-top)+0.5rem)]"
+      className="fixed inset-0 z-40 grid place-items-center bg-black/50 p-3 text-left backdrop-blur-[2px] sm:p-4 shell:bottom-auto shell:h-[var(--app-h)] phone:place-items-end phone:p-0 phone:pt-[calc(env(safe-area-inset-top)+0.5rem)]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
       role="presentation"
     >
