@@ -76,6 +76,7 @@ You can change what each device asks about in its device settings.
 
 ## Next steps
 
+- [Install the desktop or iOS app](apps.md)
 - [Using Volery](using-volery.md)
 - [Devices](devices.md)
 - [Agents](agents.md)

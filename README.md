@@ -40,9 +40,14 @@ You need a Linux machine with Docker, a domain name pointing at it, and ports 80
 
 4. Check that the safety code in the terminal matches the one in your browser, then choose **Codes match, add device**.
 
+## Apps
+
+The website works in any browser. There are also apps for Linux, macOS and Windows on the [releases page](https://github.com/harry-betts/Volery/releases/latest), and an iPhone and iPad app you build or sideload. See [Install the apps](docs/apps.md).
+
 ## Documentation
 
 - [Getting started](docs/getting-started.md)
+- [Install the apps](docs/apps.md)
 - [Using Volery](docs/using-volery.md)
 - [Devices](docs/devices.md)
 - [Agents](docs/agents.md)

@@ -183,34 +183,6 @@ If **Settings → Recovery key** says "One step left: confirm your recovery key"
 | Ctrl+Enter (⌘+Enter) | Add a review comment in a workspace |
 | Esc | Close search, a dialog or the slash command list |
 
-## Desktop app
+## Desktop and iOS apps
 
-Volery also runs as an app, with the same interface as the website. The interface is built into the app, so it opens instantly and only talks to your server for data.
-
-Get it from the [latest release](https://github.com/harry-betts/Volery/releases/latest) (`.AppImage`, `.deb` or `.rpm` for Linux, `.dmg` for macOS, `-setup.exe` for Windows; not code-signed yet, so macOS and Windows warn on first open), or on Linux build and install it from a checkout:
-
-```bash
-scripts/install-desktop.sh
-```
-
-On first start, enter the address you open Volery at. Then choose **Link this app** and paste the code into **Settings → Browsers and apps → Link** in a browser that's already signed in.
-
-When a new version is out, update your server, then the app: **Settings** says when the app is older than the server.
-
-While the app is open it shows a system notification when an agent finishes or needs your approval and the window isn't in front. Turn that off in **Settings**.
-
-## iPhone and iPad app
-
-The same app for iOS 16.4 and later, laid out for a phone: tabs along the bottom, chats full screen, and a row of extra keys (esc, tab, ctrl, arrows) in the terminal. It isn't in the App Store, so you build it and put it on your phone yourself.
-
-**With a Mac** (Xcode, Rust, Node and `wasm-bindgen` installed), plug in your iPhone and run:
-
-```bash
-scripts/build-ios.sh
-```
-
-That opens the project in Xcode: choose your team under Signing & Capabilities, pick your iPhone and press Run. A free Apple account works, but Apple makes you re-install the app every 7 days.
-
-**Without a Mac**, run the **iOS** workflow in your fork's Actions tab (or push to a branch named `ios-app`). It produces an unsigned `Volery.ipa`, which a sideloading tool such as [SideStore](https://sidestore.io) or [Sideloadly](https://sideloadly.io) signs with your Apple account and installs.
-
-On first start, enter the address you open Volery at, then choose **Link this app** as with the desktop app. To update it, build or sideload it again; **Settings** says when it's older than your server. There are no notifications while the app is closed yet.
+See [Install the apps](apps.md).

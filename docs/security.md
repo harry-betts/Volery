@@ -70,7 +70,7 @@ For chats started by a task, "ask" means "ask about what looks dangerous" unless
 ## What Volery can't protect against
 
 - **A hacked browser or machine.** Malware there sees what that browser or machine sees. Remove it from your account.
-- **A tampered web app.** The web app comes from your server, so a malicious operator could serve one that steals keys. A strict Content-Security-Policy and comparing checksums with your own build reduce this. The [desktop app](using-volery.md#desktop-app) has the interface built in and never loads code from the server. Its builds aren't code-signed yet; mobile apps are planned.
+- **A tampered web app.** The web app comes from your server, so a malicious operator could serve one that steals keys. A strict Content-Security-Policy and comparing checksums with your own build reduce this. The [desktop and iOS apps](apps.md) have the interface built in and never load code from the server. Their published builds aren't code-signed yet.
 - **Metadata.** The server sees which browsers and machines talk, when, roughly how much (messages are padded to fixed sizes), how many browsers, machines and chats you have, which machine each chat is on, and your IP addresses.
 - **Push notifications are not post-quantum.** Web Push only supports P-256. Notifications are end-to-end encrypted and contain only a short line, such as the machine's name and the command waiting for approval.
 - **Agents do what you allow.** An approved or auto-allowed command runs with the user's permissions. Prompt injection in agent output can't approve anything or exceed a grant, but it can try to talk *you* into approving.
