@@ -877,6 +877,11 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 }
             },
             Some(r) = turn_rx.recv() => {
+                // What the agent said before it finished is already queued: record that first.
+                if !aev_rx.is_empty() {
+                    let _ = turn_tx.send(r);
+                    continue;
+                }
                 busy = false;
                 // Model changes after a finished turn are the agent's (or a `/model` typed in the chat).
                 mode_changed = false;
