@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { Inbox, LayoutGrid, ListTodo, MessageSquarePlus, Monitor, MessagesSquare, Plus, Search, Settings, Sparkles, SquareTerminal, SunMoon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
+import { newChatPath } from "../lib/ios";
 import { setTheme, useTheme } from "../lib/theme";
 import { type Item, type SessionState, getState, liveDevices, timeAgo, useStore } from "../lib/store";
 
@@ -97,7 +98,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
     ];
     if (!followsSystem) base.push({ id: "theme-system", label: "Use system theme", icon: SunMoon, run: () => setTheme(null), keywords: "theme auto" });
     for (const d of devices) {
-      base.push({ id: `chat-${d.id}`, label: `New chat on ${d.name}`, icon: MessageSquarePlus, run: go(`/device/${d.id}`), keywords: "start agent" });
+      base.push({ id: `chat-${d.id}`, label: `New chat on ${d.name}`, icon: MessageSquarePlus, run: go(newChatPath(d.id)), keywords: "start agent" });
       if (getState().roster?.iAmAdmin)
         base.push({ id: `term-${d.id}`, label: `Terminal on ${d.name}`, icon: SquareTerminal, run: go(`/device/${d.id}/terminal`), keywords: "shell ssh console command line" });
       base.push({ id: `dev-${d.id}`, label: `${d.name} settings`, hint: "Device", icon: Monitor, run: go(`/device/${d.id}/settings`), keywords: "policy" });
@@ -142,7 +143,10 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-4 pt-[14vh] backdrop-blur-[2px]" onMouseDown={() => setOpen(false)}>
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 px-4 pt-[14vh] backdrop-blur-[2px] phone:px-3 phone:pt-[calc(env(safe-area-inset-top)+0.5rem)]"
+      onMouseDown={() => setOpen(false)}
+    >
       <div
         className="w-full max-w-xl overflow-hidden rounded-2xl border border-border bg-surface shadow-card"
         role="dialog"
@@ -177,9 +181,12 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
             className="h-13 min-w-0 flex-1 bg-transparent py-3.5 text-[15.5px] text-fg outline-none placeholder:text-muted"
             aria-label="Search"
           />
-          <kbd className="rounded border border-border px-1.5 text-[11.5px] text-muted">Esc</kbd>
+          <kbd className="rounded border border-border px-1.5 text-[11.5px] text-muted phone:hidden">Esc</kbd>
+          <button type="button" className="hidden h-11 text-[15px] text-accent phone:block" onClick={() => setOpen(false)}>
+            Cancel
+          </button>
         </div>
-        <ul className="max-h-[52vh] overflow-y-auto p-2" role="listbox">
+        <ul className="max-h-[52vh] overflow-y-auto p-2 phone:max-h-[calc(var(--app-h)-env(safe-area-inset-top)-5rem)]" role="listbox">
           {results.length === 0 && <li className="px-3 py-6 text-center text-[14px] text-muted">Nothing matches.</li>}
           {results.map((c, i) => (
             <li key={c.id} role="option" aria-selected={i === sel}>

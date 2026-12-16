@@ -1,18 +1,22 @@
-// The desktop app (desktop/) runs this same UI in a native window. It's served
+import { isIOS } from "./ios";
+
+// The desktop app (desktop/) and the iOS app (ios/) run this same UI in a native window. It's served
 // from the app itself, so the server's address is something the person enters,
 // and a few things a browser does are asked of the Rust side instead.
 
 type Tauri = { invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> };
 const tauri = (window as { __TAURI_INTERNALS__?: Tauri }).__TAURI_INTERNALS__;
 
-export const isDesktop = !!tauri;
+/** In the desktop or iOS app, rather than a browser tab. */
+export const isApp = !!tauri || isIOS;
+export const isDesktop = !!tauri && !isIOS;
 if (isDesktop && /Linux/.test(navigator.userAgent)) document.documentElement.dataset.webkitgtk = "";
 
 const SERVER_KEY = "volery-server-url";
 
 /** The Volery server's origin; null in the desktop app until one is entered. */
 export function savedServer(): string | null {
-  return isDesktop ? localStorage.getItem(SERVER_KEY) : location.origin;
+  return isApp ? localStorage.getItem(SERVER_KEY) : location.origin;
 }
 
 /** The Volery server's origin, for connecting and for commands shown to the person. */
@@ -21,7 +25,7 @@ export function serverOrigin(): string {
 }
 
 /** What this client is called in the interface. */
-export const thisClient = isDesktop ? "this app" : "this browser";
+export const thisClient = isApp ? "this app" : "this browser";
 
 /** An origin from what was typed ("volery.example.com", "localhost:7878", a full URL). */
 export function parseServer(input: string): string | null {

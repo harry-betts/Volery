@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Volery",
+  "version": "../ui/package.json",
+  "identifier": "io.github.harry-betts.volery",
+  "build": {
+    "frontendDist": "../ui/dist",
+    "beforeBuildCommand": { "script": "npm --prefix ui run build", "cwd": ".." }
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost ws: wss:; worker-src 'self' blob:; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png"],
+    "category": "DeveloperTool",
+    "shortDescription": "Your AI agents, on your own devices",
+    "license": "AGPL-3.0-or-later",
+    "homepage": "https://github.com/harry-betts/Volery",
+    "iOS": {
+      "minimumSystemVersion": "16.4"
+    }
+  }
+}

@@ -1,0 +1,63 @@
+# Builds the iPhone and iPad app (ios/) on a Mac runner: a simulator build that
+# is launched and screenshotted, and an unsigned .ipa for sideloading. Runs on
+# demand, or on a push to the ios-app branch.
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios-app]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            ios
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install wasm-bindgen (matching Cargo.lock)
+        run: cargo install wasm-bindgen-cli --locked --version "$(cargo metadata --format-version 1 --locked | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')"
+      - name: Build for the simulator
+        run: |
+          scripts/build-ios.sh sim
+          mkdir -p out
+          cp -R ios/build/Volery.app out/
+      - name: Launch it in the simulator
+        run: |
+          udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" out/Volery.app
+          xcrun simctl launch "$udid" io.github.harry-betts.volery
+          sleep 25
+          xcrun simctl io "$udid" screenshot out/simulator.png
+          xcrun simctl shutdown "$udid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator-screenshot
+          path: out/simulator.png
+      - name: Build the .ipa
+        run: scripts/build-ios.sh ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Volery-ipa
+          path: ios/build/Volery.ipa

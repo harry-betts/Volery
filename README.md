@@ -81,6 +81,7 @@ npm --prefix ui run typecheck
 | `crates/daemon` | `voleryd`: agents over ACP, policy, approvals, the orchestrator, the mock agent |
 | `ui/` | The React web app |
 | `desktop/` | The desktop app: the same UI in a native window (Tauri) |
+| `ios/` | The iPhone and iPad app: the same UI, laid out for a phone (Tauri) |
 | `deploy/` | Installers, Dockerfiles, Caddyfile, `docker-compose.yml` |
 | `docs/` | User guides, and design decisions in `docs/decisions/` |
 

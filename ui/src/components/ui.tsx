@@ -11,7 +11,7 @@ export function Button({ variant = "secondary", size = "md", className, ...props
       className={clsx(
         "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        size === "md" ? "h-9 px-3.5 text-[14px]" : "h-8 px-3 text-[13px]",
+        size === "md" ? "h-9 px-3.5 text-[14px] phone:h-11" : "h-8 px-3 text-[13px] phone:h-10 phone:min-w-10",
         variant === "primary" && "bg-accent text-accent-fg hover:brightness-110",
         variant === "secondary" && "border border-border bg-surface-2 text-fg hover:border-border-strong hover:bg-surface-3",
         variant === "ghost" && "text-fg-soft hover:bg-surface-2 hover:text-fg",
@@ -89,7 +89,7 @@ export function Field({ label, hint, children }: { label: string; hint?: ReactNo
   );
 }
 
-export const inputClass = "h-10 w-full rounded-lg border border-border bg-surface-2 px-3 text-[14.5px] text-fg outline-none placeholder:text-muted focus:border-accent";
+export const inputClass = "h-10 phone:h-11 w-full rounded-lg border border-border bg-surface-2 px-3 text-[14.5px] text-fg outline-none placeholder:text-muted focus:border-accent";
 
 // Open modals, innermost last: Escape and Tab belong to the top one only.
 const modals: symbol[] = [];
@@ -156,7 +156,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
 
   return createPortal(
     <div
-      className="fixed inset-0 z-40 grid place-items-center bg-black/50 p-3 text-left backdrop-blur-[2px] sm:p-4"
+      className="fixed inset-0 z-40 grid place-items-center bg-black/50 p-3 text-left backdrop-blur-[2px] sm:p-4 ios:bottom-auto ios:h-[var(--app-h)] phone:place-items-end phone:p-0 phone:pt-[calc(env(safe-area-inset-top)+0.5rem)]"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
       role="presentation"
     >
@@ -166,7 +166,10 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
         aria-modal="true"
         aria-label={title}
         tabIndex={-1}
-        className={clsx("max-h-[90dvh] w-full overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-card outline-none sm:p-6", wide ? "max-w-2xl" : "max-w-lg")}
+        className={clsx(
+          "max-h-[90dvh] w-full overflow-y-auto rounded-2xl border border-border bg-surface p-5 shadow-card outline-none sm:p-6 phone:max-h-full phone:max-w-none phone:rounded-b-none phone:border-x-0 phone:border-b-0 phone:pb-[calc(env(safe-area-inset-bottom)+1.25rem)]",
+          wide ? "max-w-2xl" : "max-w-lg",
+        )}
       >
         <h2 className="text-[18px] font-semibold tracking-[-0.01em]">{title}</h2>
         <div className="mt-4">{children}</div>

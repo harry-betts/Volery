@@ -1,3 +1,5 @@
+import { BackButton } from "../components/BackButton";
+import { usePhone } from "../lib/ios";
 import clsx from "clsx";
 import { PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -97,6 +99,7 @@ export function TaskList() {
 
 /** No device hosts tasks yet: let one, in one click. */
 function ChooseHost() {
+  const phone = usePhone();
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const devices = useStore((s) =>
     liveDevices(s)
@@ -116,6 +119,11 @@ function ChooseHost() {
   };
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      {phone && (
+        <div className="-ml-3.5 -mt-4">
+          <BackButton to="/tasks" />
+        </div>
+      )}
       <PageHeader title="New task" />
       {devices.length === 0 ? (
         <Empty
@@ -179,6 +187,7 @@ export function NewTask() {
   const [limitTime, setLimitTime] = useState(false);
   const [maxSessions, setMaxSessions] = useState(6);
   const [maxMinutes, setMaxMinutes] = useState(60);
+  const phone = usePhone();
   const navigate = useNavigate();
   useEffect(() => {
     if (location.state) navigate(location.pathname, { replace: true, state: null });
@@ -198,6 +207,11 @@ export function NewTask() {
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      {phone && (
+        <div className="-mb-4 -ml-3.5 -mt-4">
+          <BackButton to="/tasks" />
+        </div>
+      )}
       <PageHeader title="New task" subtitle={host.online ? undefined : `${host.name} is offline. The task starts when it's back.`} />
       <div>
         <div className="flex items-baseline justify-between gap-3">
@@ -311,7 +325,7 @@ export function NewTask() {
             grant: null, // signed by the core when the task is sent
           };
           const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });
-          navigate(`/tasks/${session}`);
+          navigate(`/tasks/${session}`, { replace: phone });
         }}
       />
     </div>
@@ -367,7 +381,14 @@ export function TaskView() {
   const lanes = useMemo(() => children.filter(Boolean), [children]);
   const [confirm, setConfirm] = useState<"end" | "delete" | null>(null);
   const navigate = useNavigate();
-  if (!task) return <div className="p-8 text-muted">Task not found (it may still be loading).</div>;
+  const phone = usePhone();
+  if (!task)
+    return (
+      <div className="p-8 text-muted">
+        {phone && <BackButton to="/tasks" />}
+        Task not found (it may still be loading).
+      </div>
+    );
 
   const all = [task, ...lanes];
   const working = all.some((x) => x.status === "working");
@@ -375,6 +396,8 @@ export function TaskView() {
   const send = (type: "cancel" | "session_close") =>
     Promise.all(all.filter((x) => x.status !== "ended").map((x) => core.sendInSession(x.id, { type }).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"))));
   const [lanesHidden, toggleLanes] = useCollapsed("task-devices");
+  // On a phone the chat and the devices take turns.
+  const [view, setView] = useState<"chat" | "devices">("chat");
   const remove = async () => {
     try {
       // Device chats first: if one fails, the task is still there to retry from.
@@ -391,9 +414,9 @@ export function TaskView() {
 
   return (
     <div className="flex h-full flex-col lg:flex-row">
-      <div className={clsx("flex min-h-0 min-w-0 flex-1 flex-col border-border", !lanesHidden && "lg:border-r")}>
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6">
-          <Sparkles className="size-4 shrink-0 text-accent" />
+      <div className={clsx("flex min-h-0 min-w-0 flex-col border-border", !lanesHidden && "lg:border-r", phone && view === "devices" ? "shrink-0" : "flex-1")}>
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4 sm:px-6 phone:gap-1 phone:bg-surface phone:pl-0.5 phone:pr-1.5">
+          {phone ? <BackButton to="/tasks" /> : <Sparkles className="size-4 shrink-0 text-accent" />}
           <div className="min-w-0 flex-1">
             <h1 className="truncate text-[15px] font-semibold">{task.title}</h1>
             <p className="truncate text-[12.5px] text-muted">
@@ -402,20 +425,20 @@ export function TaskView() {
           </div>
           {working && (
             <Button size="sm" variant="ghost" onClick={() => void send("cancel")}>
-              <Square className="size-4" /> Stop everything
+              <Square className="size-4" /> <span className="phone:sr-only">Stop everything</span>
             </Button>
           )}
           {!ended && (
             <Button size="sm" variant="ghost" onClick={() => setConfirm("end")}>
-              <X className="size-4" /> End task
+              <X className="size-4" /> <span className="phone:sr-only">End task</span>
             </Button>
           )}
           {ended && admin && (
             <Button size="sm" variant="ghost" onClick={() => setConfirm("delete")}>
-              <Trash2 className="size-4" /> Delete
+              <Trash2 className="size-4" /> <span className="phone:sr-only">Delete</span>
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={toggleLanes} title={lanesHidden ? "Show devices" : "Hide devices"}>
+          <Button size="sm" variant="ghost" className="phone:hidden" onClick={toggleLanes} title={lanesHidden ? "Show devices" : "Hide devices"}>
             {lanesHidden ? <PanelRightOpen className="size-4" /> : <PanelRightClose className="size-4" />}
             <span className="hidden sm:inline">
               {lanesHidden ? "Show devices" : "Hide devices"}
@@ -423,13 +446,32 @@ export function TaskView() {
             </span>
           </Button>
         </header>
-        <div className="min-h-0 flex-1">
+        {phone && (
+          <div className="flex shrink-0 gap-1 border-b border-border bg-surface p-1.5" role="tablist">
+            {(["chat", "devices"] as const).map((v) => (
+              <button
+                key={v}
+                type="button"
+                role="tab"
+                aria-selected={view === v}
+                onClick={() => setView(v)}
+                className={clsx("h-10 flex-1 rounded-lg text-[14.5px]", view === v ? "bg-surface-3 font-medium text-fg" : "text-muted")}
+              >
+                {v === "chat" ? "Orchestrator" : `Devices${lanes.length ? ` (${lanes.length})` : ""}`}
+                {v === "devices" && lanes.some((l) => l.items.some((i) => i.kind === "permission" && i.state === "pending")) && (
+                  <span className="ml-2 inline-block size-2 rounded-full bg-warn" aria-label="Needs approval" />
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+        <div className={clsx("min-h-0 flex-1", phone && view === "devices" && "hidden")}>
           <SessionView session={task} compactHeader />
         </div>
       </div>
-      {!lanesHidden && (
-        <aside className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto border-t border-border bg-bg p-4 lg:max-h-none lg:w-[44%] lg:max-w-[640px] lg:border-t-0">
-          <h2 className="mb-3 px-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Devices</h2>
+      {(phone ? view === "devices" : !lanesHidden) && (
+        <aside className="flex max-h-[45%] shrink-0 flex-col overflow-y-auto border-t border-border bg-bg p-4 lg:max-h-none lg:w-[44%] lg:max-w-[640px] lg:border-t-0 phone:max-h-none phone:min-h-0 phone:flex-1 phone:border-t-0 phone:p-3 phone:pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
+          <h2 className="mb-3 px-1 text-[12px] font-medium uppercase tracking-[0.06em] text-muted phone:hidden">Devices</h2>
           {lanes.length === 0 ? (
             <p className="px-1 text-[14px] leading-relaxed text-muted">{task.status === "ended" ? "No device was used." : "No devices working yet."}</p>
           ) : (

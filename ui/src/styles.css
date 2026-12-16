@@ -103,6 +103,10 @@
   color-scheme: light;
 }
 
+/* The iOS app, and the iOS app at phone width (src/lib/ios.ts). */
+@custom-variant ios (&:where(html[data-ios] *));
+@custom-variant phone (&:where(html[data-phone] *));
+
 @theme inline {
   --font-sans: "Inter Variable", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", monospace;
@@ -387,4 +391,36 @@ html[data-webkitgtk] select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238a909e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 5px center;
+}
+
+/* The iOS app. */
+html[data-ios] {
+  --app-h: 100dvh;
+  height: 100%;
+  overflow: hidden;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+html[data-ios] body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+html[data-ios] .h-dvh {
+  height: var(--app-h);
+}
+html[data-ios] .min-h-dvh {
+  min-height: var(--app-h);
+}
+/* iOS zooms the page into any field with text smaller than 16px. */
+html[data-phone] :is(input:not([type="checkbox"]), select, textarea:not(.xterm-helper-textarea)) {
+  font-size: 16px !important;
+}
+html[data-ios] select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 22px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%238a909e' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
 }

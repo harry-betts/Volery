@@ -483,19 +483,22 @@ export function WorkspacePanel({
     );
   return (
     // Beside the chat on wide screens; a drawer over it on narrower ones.
-    <aside className="fixed inset-y-0 right-0 z-30 flex w-[min(560px,94vw)] shrink-0 flex-col border-l border-border bg-surface shadow-card xl:static xl:z-auto xl:w-[min(560px,40vw)] xl:shadow-none">
+    <aside className="fixed inset-y-0 right-0 z-30 flex w-[min(560px,94vw)] shrink-0 flex-col border-l border-border bg-surface shadow-card xl:static xl:z-auto xl:w-[min(560px,40vw)] xl:shadow-none ios:bottom-auto ios:h-[var(--app-h)] ios:pt-[env(safe-area-inset-top)] ios:pb-[env(safe-area-inset-bottom)] phone:w-full phone:border-l-0 [html[data-keyboard]_&]:pb-0">
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
         {(["review", "terminal", "run", "git"] as const).map((t) => (
           <button
             key={t}
             type="button"
             onClick={() => show(t)}
-            className={clsx("h-8 rounded-lg px-3 text-[13.5px] capitalize", tab === t ? "bg-surface-3 font-medium text-fg" : "text-fg-soft hover:bg-surface-2")}
+            className={clsx(
+              "h-8 rounded-lg px-3 text-[13.5px] capitalize phone:h-10 phone:px-2.5 phone:text-[14.5px]",
+              tab === t ? "bg-surface-3 font-medium text-fg" : "text-fg-soft hover:bg-surface-2",
+            )}
           >
             {t}
           </button>
         ))}
-        <span className="min-w-0 flex-1 truncate px-2 text-right font-mono text-[12px] text-muted" title={row.workspace.path}>
+        <span className="min-w-0 flex-1 truncate px-2 text-right font-mono text-[12px] text-muted phone:text-transparent" title={row.workspace.path}>
           {row.workspace.branch}
         </span>
         <Button size="sm" variant="ghost" onClick={onClose} aria-label="Close panel">

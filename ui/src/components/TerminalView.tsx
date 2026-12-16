@@ -4,9 +4,11 @@
 import "@xterm/xterm/css/xterm.css";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
-import { RotateCcw } from "lucide-react";
+import clsx from "clsx";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, KeyboardOff, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { type CoreEvent, core, onCoreEvent } from "../core";
+import { isIOS } from "../lib/ios";
 import { getState, toast, useStore } from "../lib/store";
 import { Button } from "./ui";
 
@@ -82,6 +84,69 @@ function themeNow() {
   };
 }
 
+/** A typed character with Ctrl held: letters and a few symbols have control codes. */
+function withCtrl(d: string): string {
+  if (d.length !== 1) return d;
+  const c = d.toUpperCase().charCodeAt(0);
+  if (c >= 64 && c <= 95) return String.fromCharCode(c - 64);
+  return d === " " ? "\0" : d;
+}
+
+const ARROWS = [
+  { code: "D", label: "Left", icon: ArrowLeft },
+  { code: "B", label: "Down", icon: ArrowDown },
+  { code: "A", label: "Up", icon: ArrowUp },
+  { code: "C", label: "Right", icon: ArrowRight },
+];
+
+/** The keys a touch keyboard doesn't have, in a row above it. */
+function KeyBar({ term, ctrl, setCtrl }: { term: Terminal; ctrl: boolean; setCtrl: (on: boolean) => void }) {
+  const keyClass = "grid h-10 min-w-11 shrink-0 place-items-center rounded-lg bg-surface-2 px-2 font-mono text-[14px] text-fg active:bg-surface-3";
+  const type = (d: string) => {
+    term.input(d);
+    term.focus();
+  };
+  const paste = async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) term.paste(text);
+    } catch {
+      /* dismissed */
+    }
+    term.focus();
+  };
+  return (
+    // Pressing a key mustn't take focus from the terminal, or the keyboard closes.
+    <div className="-mx-2 -mb-2 mt-1 flex shrink-0 gap-1.5 overflow-x-auto border-t border-border px-2 py-1.5 [scrollbar-width:none]" onPointerDown={(e) => e.preventDefault()}>
+      <button type="button" className={keyClass} onClick={() => type("\x1b")}>
+        esc
+      </button>
+      <button type="button" className={keyClass} onClick={() => type("\t")}>
+        tab
+      </button>
+      <button type="button" className={clsx(keyClass, ctrl && "!bg-accent !text-accent-fg")} aria-pressed={ctrl} onClick={() => setCtrl(!ctrl)}>
+        ctrl
+      </button>
+      {ARROWS.map((a) => (
+        <button key={a.code} type="button" className={keyClass} aria-label={a.label} onClick={() => type(`\x1b${term.modes.applicationCursorKeysMode ? "O" : "["}${a.code}`)}>
+          <a.icon className="size-[18px]" />
+        </button>
+      ))}
+      {["|", "/", "-", "~"].map((c) => (
+        <button key={c} type="button" className={keyClass} onClick={() => type(c)}>
+          {c}
+        </button>
+      ))}
+      <button type="button" className={clsx(keyClass, "font-sans")} onClick={() => void paste()}>
+        Paste
+      </button>
+      <button type="button" className={keyClass} aria-label="Hide keyboard" onPointerDown={(e) => e.stopPropagation()} onClick={() => term.blur()}>
+        <KeyboardOff className="size-[18px]" />
+      </button>
+    </div>
+  );
+}
+
 // Starting a session, shared by everyone asking for the same one at once
 // (StrictMode runs the start effect twice; only one shell or sign-in should open).
 type Start = { session: Promise<string>; users: number };
@@ -138,6 +203,11 @@ export function TerminalView({
   output.current = onOutput;
   const endedRef = useRef(ended);
   endedRef.current = ended;
+  const [live, setLive] = useState<Terminal | null>(null);
+  // Ctrl from the key bar applies to the next key typed.
+  const [ctrl, setCtrl] = useState(false);
+  const ctrlRef = useRef(ctrl);
+  ctrlRef.current = ctrl;
   // The device's list of running sessions says when a shell is gone.
   const gone = useStore((s) => !!sid && s.sessions[sid]?.status === "ended");
   useEffect(() => {
@@ -193,7 +263,7 @@ export function TerminalView({
     if (!sid || !host.current) return;
     const term = new Terminal({
       fontFamily: "'JetBrains Mono Variable', ui-monospace, monospace",
-      fontSize: 13.5,
+      fontSize: isIOS ? 12.5 : 13.5,
       lineHeight: 1.25,
       cursorBlink: true,
       scrollback: 5000,
@@ -202,6 +272,31 @@ export function TerminalView({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host.current);
+    let touch: (() => void) | null = null;
+    if (isIOS) {
+      setLive(term);
+      // xterm scrolls with the wheel; on touch, a drag scrolls a line at a time.
+      const el = host.current;
+      let y = 0;
+      const down = (e: TouchEvent) => {
+        y = e.touches[0].clientY;
+      };
+      const move = (e: TouchEvent) => {
+        const h = el.clientHeight / term.rows;
+        const lines = Math.trunc((y - e.touches[0].clientY) / h);
+        if (!lines) return;
+        y -= lines * h;
+        term.scrollLines(lines);
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      el.addEventListener("touchstart", down, { capture: true, passive: true });
+      el.addEventListener("touchmove", move, { capture: true, passive: false });
+      touch = () => {
+        el.removeEventListener("touchstart", down, { capture: true });
+        el.removeEventListener("touchmove", move, { capture: true });
+      };
+    }
     if (login) {
       // A sign-in sits in a dialog: Tab and Escape leave the terminal (the CLI
       // doesn't need them), so the rest of the dialog stays reachable by keyboard.
@@ -226,6 +321,10 @@ export function TerminalView({
       void core.sendInSession(sid, { type: "terminal_input", data }).catch(() => {});
     };
     const onData = term.onData((d) => {
+      if (ctrlRef.current && d.length === 1 && d !== "\x1b" && d !== "\t") {
+        d = withCtrl(d);
+        setCtrl(false);
+      }
       pending += d;
       if (!timer) timer = setTimeout(flush, Math.max(4, 25 - (performance.now() - sentAt)));
     });
@@ -276,6 +375,8 @@ export function TerminalView({
     if (!login) term.focus();
     return () => {
       disposed = true;
+      touch?.();
+      setLive(null);
       off();
       mo.disconnect();
       onData.dispose();
@@ -290,6 +391,7 @@ export function TerminalView({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col bg-surface p-2 text-left">
       <div ref={host} className="min-h-0 flex-1" />
+      {live && !ended && <KeyBar term={live} ctrl={ctrl} setCtrl={setCtrl} />}
       {failed && !sid && (
         <div className="absolute inset-x-0 bottom-0 flex items-center gap-3 border-t border-border bg-surface px-4 py-2 text-[13.5px] text-danger">
           <span className="min-w-0 flex-1">{login ? "Couldn't start the sign-in." : "Couldn't open a terminal."}</span>

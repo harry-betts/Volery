@@ -37,6 +37,7 @@ import { core } from "../core";
 import type { Payload } from "../generated/Payload";
 import { type Item, type SessionState, discardFailed, getState, retrySend, toast, useStore } from "../lib/store";
 import { Markdown } from "./Markdown";
+import { isPhone } from "../lib/ios";
 import { withdrawnReason } from "./uiLogic";
 import { Button } from "./ui";
 
@@ -242,7 +243,7 @@ function AgentMessage({ it, agentName }: { it: Extract<Item, { kind: "agent" }>;
 function Thought({ it, nested }: { it: Extract<Item, { kind: "thought" }>; nested?: boolean }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className={clsx(!nested && "ml-[42px]")}>
+    <div className={clsx(!nested && "ml-[42px] phone:ml-0")}>
       <button onClick={() => setOpen((o) => !o)} className="flex items-center gap-1.5 text-[13px] text-muted hover:text-fg-soft" aria-expanded={open}>
         <Brain className="size-3.5" /> Thinking <ChevronRight className={clsx("size-3.5 transition-transform", open && "rotate-90")} />
       </button>
@@ -392,7 +393,7 @@ function Tool({ it, nested }: { it: Extract<Item, { kind: "tool" }>; nested?: bo
   const title = command && summary ? summary : it.title;
   const detail = command ? (description ?? (it.title !== summary ? it.title : null)) : summary && summary !== it.title ? summary : null;
   return (
-    <div className={clsx("group/tool overflow-hidden rounded-lg border border-border bg-surface", !nested && "ml-[42px]")}>
+    <div className={clsx("group/tool overflow-hidden rounded-lg border border-border bg-surface", !nested && "ml-[42px] phone:ml-0")}>
       <button
         onClick={() => setOpen((o) => !o)}
         className={clsx("flex w-full items-center gap-2.5 px-3 text-left hover:bg-surface-2", nested ? "py-1.5" : "py-2")}
@@ -444,7 +445,7 @@ function Subagent({ it, steps, renderStep }: { it: Extract<Item, { kind: "tool" 
   const kind = input.subagent_type && input.subagent_type !== "general-purpose" ? input.subagent_type : "Subagent";
   const title = input.description || it.title;
   return (
-    <div className="ml-[42px] overflow-hidden rounded-lg border border-border bg-surface">
+    <div className="ml-[42px] phone:ml-0 overflow-hidden rounded-lg border border-border bg-surface">
       <button onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-surface-2" aria-expanded={open}>
         <ChevronRight className={clsx("size-4 shrink-0 text-muted transition-transform", open && "rotate-90")} />
         <Bot className="size-4 shrink-0 text-accent" />
@@ -524,7 +525,7 @@ function Diff({ path, oldText, newText }: { path: string; oldText: string | null
 
 function Plan({ it }: { it: Extract<Item, { kind: "plan" }> }) {
   return (
-    <div className="ml-[42px] rounded-lg border border-border bg-surface px-4 py-3">
+    <div className="ml-[42px] phone:ml-0 rounded-lg border border-border bg-surface px-4 py-3">
       <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-fg">
         <ListChecks className="size-4 text-muted" /> Plan
       </div>
@@ -614,7 +615,7 @@ export function PermissionCard({
     const allowed = it.state === "allowed";
     const why = withdrawnReason(it.reason);
     return (
-      <div className={clsx("flex items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px]")}>
+      <div className={clsx("flex items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px] phone:ml-0")}>
         {allowed ? <Check className="size-4 shrink-0 text-ok" /> : why !== null ? <Minus className="size-4 shrink-0 text-muted" /> : <X className="size-4 shrink-0 text-danger" />}
         <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{it.summary}</code>
         <span className="shrink-0 text-muted">
@@ -644,7 +645,7 @@ export function PermissionCard({
   const words = permissionWording(it.toolKind, it.summary);
   const diffs = it.diffs ?? [];
   return (
-    <div className={clsx("rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px]")} role="alert">
+    <div className={clsx("rounded-xl border border-warn/40 bg-warn-soft p-4", !compact && "ml-[42px] phone:ml-0")} role="alert">
       <div className="flex items-center gap-2 text-[14px] font-semibold text-fg">
         <ShieldAlert className="size-[18px] shrink-0 text-warn" />
         {it.orchestrated ? `${words.title} (part of a task)` : words.title}
@@ -688,7 +689,7 @@ export function PermissionCard({
 
 function Working() {
   return (
-    <div className="ml-[42px] flex items-center gap-1.5 py-1" aria-label="Agent is working">
+    <div className="ml-[42px] phone:ml-0 flex items-center gap-1.5 py-1" aria-label="Agent is working">
       {[0, 1, 2].map((i) => (
         <span key={i} className="size-1.5 animate-pulse-dot rounded-full bg-muted" style={{ animationDelay: `${i * 0.2}s` }} />
       ))}
@@ -792,7 +793,7 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
         </div>
       ))}
       {retry && (
-        <div className="ml-[42px]">
+        <div className="ml-[42px] phone:ml-0 phone:ml-0">
           <Button size="sm" onClick={() => onResend!(retry.text, attachments(retry))} title="Puts your last message back in the message box">
             <RotateCcw className="size-4" /> {session.status === "ended" ? (session.task ? "Send it in a new task" : "Send it in a new chat") : "Try again"}
           </Button>
@@ -835,7 +836,7 @@ export function ChatItems({ session, agentName, onResend }: { session: SessionSt
         return <PermissionCard key={it.id} it={it} session={session} />;
       case "note":
         return (
-          <p key={it.id} className={clsx("ml-[42px] text-[13.5px]", it.tone === "error" ? "text-danger" : "text-muted")}>
+          <p key={it.id} className={clsx("ml-[42px] phone:ml-0 text-[13.5px]", it.tone === "error" ? "text-danger" : "text-muted")}>
             {it.text}
           </p>
         );
@@ -863,7 +864,7 @@ const MAX_IMAGE_BYTES = 2.5 * 1024 * 1024;
 
 function LabelledSelect({ label, value, onChange, children }: { label: string; value: string; onChange: (v: string) => void; children: React.ReactNode }) {
   return (
-    <label className="flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 pl-2 text-[12px] text-muted hover:border-border-strong">
+    <label className="flex h-7 items-center gap-1 rounded-md border border-border bg-surface-2 pl-2 text-[12px] text-muted hover:border-border-strong phone:h-11 phone:justify-between">
       {label}
       <select
         className="h-full min-w-0 max-w-[12rem] flex-1 truncate bg-transparent pr-1 text-[12.5px] text-fg-soft outline-none"
@@ -878,6 +879,33 @@ function LabelledSelect({ label, value, onChange, children }: { label: string; v
 
 function choices(o: ConfigOption): SelectChoice[] {
   return (o.options ?? []).flatMap((c) => ("options" in c ? c.options : [c]));
+}
+
+/** Photos from an iPhone are usually over the size limit: scale them down to a JPEG that fits. */
+async function shrinkPhoto(f: File): Promise<File> {
+  if (f.size <= MAX_IMAGE_BYTES || f.type === "image/gif") return f;
+  const url = URL.createObjectURL(f);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    for (const side of [2048, 1600, 1200]) {
+      const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.naturalWidth * scale);
+      canvas.height = Math.round(img.naturalHeight * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return f;
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/jpeg", 0.85));
+      if (blob && blob.size <= MAX_IMAGE_BYTES) return new File([blob], f.name.replace(/\.[^.]*$/, "") + ".jpg", { type: "image/jpeg" });
+    }
+    return f;
+  } catch {
+    return f;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 async function toAttachment(f: File): Promise<Attachment> {
@@ -958,7 +986,8 @@ export function Composer({
       return;
     }
     const next = [...images];
-    for (const f of list) {
+    for (let f of list) {
+      if (isPhone()) f = await shrinkPhoto(f);
       if (next.length >= MAX_IMAGES) {
         toast(`Up to ${MAX_IMAGES} images per message.`, "error");
         break;
@@ -1099,7 +1128,8 @@ export function Composer({
               return;
             }
           }
-          if (e.key === "Enter" && !e.shiftKey) {
+          // On a phone, Return is a new line; the button sends.
+          if (e.key === "Enter" && !e.shiftKey && !isPhone()) {
             e.preventDefault();
             void send(e.altKey);
           }
@@ -1112,7 +1142,15 @@ export function Composer({
         {allowImages && (
           <>
             <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files).then(() => (e.target.value = ""))} />
-            <Button size="sm" variant="ghost" className="size-8 px-0" onClick={() => file.current?.click()} disabled={disabled} title="Attach images" aria-label="Attach images">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="size-8 px-0 phone:size-10"
+              onClick={() => file.current?.click()}
+              disabled={disabled}
+              title="Attach images"
+              aria-label="Attach images"
+            >
               <ImagePlus className="size-4" />
             </Button>
           </>
@@ -1148,10 +1186,10 @@ export function Composer({
           {(modes.length > 1 || selects.length > 0) && (onSetMode || onSetConfig) && (
             <details className="relative sm:hidden">
               <summary
-                className="flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 text-[12.5px] text-fg-soft"
+                className="flex h-7 cursor-pointer list-none items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 text-[12.5px] text-fg-soft phone:h-10 phone:px-3 phone:text-[14px]"
                 title="Chat settings"
               >
-                <SlidersHorizontal className="size-3.5" /> Settings
+                <SlidersHorizontal className="size-3.5" /> <span className={clsx(working && hasText && isPhone() && "sr-only")}>Settings</span>
               </summary>
               <div className="absolute bottom-full left-0 z-20 mb-2 flex w-64 flex-col gap-1.5 rounded-xl border border-border bg-surface p-2 shadow-card">
                 {modes.length > 1 && onSetMode && (
@@ -1169,8 +1207,14 @@ export function Composer({
           )}
         </div>
         {working && hasText && <span className="hidden shrink-0 text-[12px] text-muted md:inline">Enter: send when it's done · Alt+Enter: stop it and send</span>}
+        {/* Alt+Enter, for a keyboard that doesn't have it. */}
+        {working && hasText && onStop && isPhone() && (
+          <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={() => void send(true)}>
+            Stop and send
+          </Button>
+        )}
         {working && onStop && (
-          <Button size="sm" onClick={onStop} aria-label="Stop the agent" className="size-8 px-0" title="Stop the agent">
+          <Button size="sm" onClick={onStop} aria-label="Stop the agent" className="size-8 px-0 phone:size-10" title="Stop the agent">
             <Square className="size-3.5 fill-current" />
           </Button>
         )}
@@ -1181,7 +1225,7 @@ export function Composer({
             onClick={() => void send()}
             disabled={disabled || !hasText}
             aria-label="Send"
-            className="size-8 px-0"
+            className="size-8 px-0 phone:size-10"
             title={working ? "Send when the agent is done" : "Send"}
           >
             <ArrowUp className="size-4" strokeWidth={2.4} />

@@ -2,11 +2,13 @@ import { Bird, Download, KeyRound, Link2, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
 import { core, onCoreEvent } from "../core";
-import { forgetServer, isDesktop, saveRecoveryKit, serverOrigin, thisClient } from "../lib/desktop";
+import { isIOS, shareTextFile } from "../lib/ios";
+import { forgetServer, isApp, isDesktop, saveRecoveryKit, serverOrigin, thisClient } from "../lib/desktop";
 import { setState, toast, useStore } from "../lib/store";
 
 function defaultBrowserName() {
   const ua = navigator.userAgent;
+  if (isIOS) return /iPhone/.test(ua) ? "iPhone app" : "iPad app";
   if (isDesktop) return /Mac OS X|Macintosh/.test(ua) ? "Desktop app on Mac" : /Windows/.test(ua) ? "Desktop app on Windows" : "Desktop app on Linux";
   const browser = /Firefox\//.test(ua) ? "Firefox" : /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /Mac OS X/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone" : /Linux/.test(ua) ? "Linux" : "";
@@ -15,7 +17,7 @@ function defaultBrowserName() {
 
 function Shell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid min-h-dvh place-items-center bg-bg px-4 py-10">
+    <div className="grid min-h-dvh place-items-center bg-bg px-4 py-10 ios:h-dvh ios:overflow-y-auto ios:pt-[calc(env(safe-area-inset-top)+1.5rem)]">
       <div className="w-full max-w-[520px]">
         <div className="mb-8 flex items-center gap-2.5">
           <div className="grid size-9 place-items-center rounded-xl bg-accent text-accent-fg">
@@ -95,7 +97,7 @@ export function Onboarding() {
         <p className="mt-2 text-[15px] leading-relaxed text-muted">{setup.error} Check that the Volery server is running, then try again.</p>
         <div className="mt-6 flex gap-2">
           <Button onClick={() => location.reload()}>Try again</Button>
-          {isDesktop && <Button onClick={forgetServer}>Change server</Button>}
+          {isApp && <Button onClick={forgetServer}>Change server</Button>}
         </div>
       </Shell>
     );
@@ -104,6 +106,7 @@ export function Onboarding() {
   if (step === "kit" && created) {
     const download = () => {
       const text = `Volery recovery kit\n\nAccount: ${created.me.accountId}\nServer: ${serverOrigin()}\n\nRecovery key:\n${created.kit}\n\nAnyone with this key can read your Volery history. Keep it offline.\n`;
+      if (isIOS) return void shareTextFile("volery-recovery-kit.txt", text).catch((e) => toast(`Couldn't share the file: ${String(e)}`, "error"));
       if (isDesktop) return void saveRecoveryKit(text).catch((e) => toast(`Couldn't save the file: ${String(e)}`, "error"));
       const blob = new Blob([text], { type: "text/plain" });
       const a = document.createElement("a");
@@ -130,7 +133,7 @@ export function Onboarding() {
             {copied ? "Copied" : "Copy"}
           </Button>
           <Button onClick={download}>
-            <Download className="size-4" /> Download as a file
+            <Download className="size-4" /> {isIOS ? "Save to Files" : "Download as a file"}
           </Button>
         </div>
         <label className="mt-6 flex cursor-pointer items-start gap-3 text-[14.5px]">
@@ -296,7 +299,7 @@ export function Onboarding() {
         <Option icon={Link2} title={`Link ${thisClient}`} onClick={() => setStep("link")} />
         <Option icon={KeyRound} title="Use a recovery key" onClick={() => setStep("recover")} />
       </div>
-      {isDesktop ? (
+      {isApp ? (
         <p className="mt-8 text-[13px] text-muted">
           {serverOrigin()} ·{" "}
           <button className="text-accent hover:underline" onClick={forgetServer}>

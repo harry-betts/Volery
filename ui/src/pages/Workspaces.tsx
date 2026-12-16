@@ -1,3 +1,4 @@
+import { newChatPath, usePhone } from "../lib/ios";
 // Workspace board (DESIGN.md §9): every coding workspace on every online
 // device, by what it needs: approval, running, ready for review, idle.
 
@@ -157,6 +158,7 @@ export function Workspaces() {
   });
   const busy = asking.length > 0;
   // Nothing to show until the first device has answered.
+  const phone = usePhone();
   const loading = busy && !ids.some((d) => answers[d] !== undefined);
   const list = (xs: string[]) => xs.map((d) => names[d] ?? "a device").join(", ");
   const silent = ids.filter((d) => answers[d] === "failed" && !asking.includes(d));
@@ -173,7 +175,7 @@ export function Workspaces() {
   };
 
   return (
-    <div className="flex h-full flex-col px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+    <div className="flex h-full flex-col px-4 py-6 sm:px-6 lg:px-8 lg:py-8 phone:h-auto">
       <PageHeader
         title="Workspaces"
         actions={
@@ -222,6 +224,8 @@ export function Workspaces() {
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
           {COLUMNS.map((c) => {
             const list = items.filter((it) => column(it) === c.id);
+            // On a phone the columns are stacked: empty ones are just scrolling.
+            if (phone && !list.length) return null;
             return (
               <section key={c.id} className="flex min-h-0 flex-col rounded-xl border border-border bg-surface">
                 <header className="border-b border-border px-4 py-3">
@@ -236,7 +240,7 @@ export function Workspaces() {
                     return (
                       <Link
                         key={it.workspace.id}
-                        to={last ? `/device/${it.device}/s/${last}` : `/device/${it.device}`}
+                        to={last ? `/device/${it.device}/s/${last}` : newChatPath(it.device)}
                         className="rounded-lg border border-border bg-bg/40 p-3 transition-colors hover:border-border-strong"
                       >
                         <div className="flex items-center gap-2">

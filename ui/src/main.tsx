@@ -6,7 +6,7 @@ import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
 import { Layout } from "./components/Layout";
 import { Button } from "./components/ui";
 import { core } from "./core";
-import { isDesktop, savedServer, serverOrigin } from "./lib/desktop";
+import { isApp, savedServer, serverOrigin } from "./lib/desktop";
 import "./lib/desktopNotifications";
 import "./lib/notifications";
 import { getState, setState, useStore } from "./lib/store";
@@ -46,7 +46,10 @@ const router = createBrowserRouter([
 function Toasts() {
   const toasts = useStore((s) => s.toasts);
   return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[380px] flex-col gap-2" aria-live="polite">
+    <div
+      className="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[380px] flex-col gap-2 phone:inset-x-3 phone:bottom-auto phone:top-[calc(env(safe-area-inset-top)+0.5rem)] phone:w-auto"
+      aria-live="polite"
+    >
       {toasts.map((t) => (
         <div
           key={t.id}
@@ -76,9 +79,9 @@ function App() {
     return (
       <div className="grid min-h-dvh place-items-center px-6 text-center">
         <div className="max-w-md">
-          <h1 className="text-[22px] font-semibold">{isDesktop ? "This app was removed" : "This browser was removed"}</h1>
+          <h1 className="text-[22px] font-semibold">{isApp ? "This app was removed" : "This browser was removed"}</h1>
           <p className="mt-2 text-[15px] leading-relaxed text-muted">
-            {isDesktop ? "A browser on your account removed this app." : "Another browser on your account removed this one."} Link it again or use your recovery key.
+            {isApp ? "A browser on your account removed this app." : "Another browser on your account removed this one."} Link it again or use your recovery key.
           </p>
           <Button className="mt-6" variant="primary" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
             Start over

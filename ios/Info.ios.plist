@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- A self-hosted server may be plain http on a home network or tailnet. Traffic to it is end-to-end encrypted either way. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Volery connects to your Volery server when it's on your local network.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo to attach to a message to an agent.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Used if you record a video from the attachment picker.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose images to attach to a message to an agent.</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<true/>
+</dict>
+</plist>

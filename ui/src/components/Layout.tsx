@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { isUnread, liveDevices, pendingApprovals, useStore } from "../lib/store";
 import { useCollapsed, useMinWidth } from "../lib/collapsed";
+import { usePhone } from "../lib/ios";
 import { useTheme } from "../lib/theme";
 import { AddDevice } from "./AddDevice";
 import { CommandPalette } from "./CommandPalette";
@@ -51,6 +52,49 @@ function Connection({ mini }: { mini?: boolean }) {
   );
 }
 
+/** Screens with the tab bar on a phone; anything deeper is pushed over them, with a back button. */
+const TABS = [
+  { to: "/", label: "Inbox", icon: Inbox },
+  { to: "/devices", label: "Devices", icon: LayoutGrid },
+  { to: "/workspaces", label: "Workspaces", icon: FolderGit2 },
+  { to: "/tasks", label: "Tasks", icon: ListTodo },
+  { to: "/settings", label: "Settings", icon: Settings },
+];
+
+function TabBar({ approvals, unread }: { approvals: number; unread: number }) {
+  const badge = approvals || unread;
+  return (
+    <nav className="flex shrink-0 border-t border-border bg-surface pb-[env(safe-area-inset-bottom)] [html[data-keyboard]_&]:hidden" aria-label="Tabs">
+      {TABS.map((t) => (
+        <NavLink
+          key={t.to}
+          to={t.to}
+          end={t.to === "/"}
+          className={({ isActive }) =>
+            clsx("flex h-[52px] min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[10.5px] font-medium", isActive ? "text-accent" : "text-muted")
+          }
+        >
+          <span className="relative">
+            <t.icon className="size-[23px]" strokeWidth={1.8} />
+            {t.to === "/" && badge > 0 && (
+              <span
+                className={clsx(
+                  "absolute -top-1 left-3.5 min-w-[18px] rounded-full px-1 text-center text-[11px] font-semibold leading-[18px] tabular-nums ring-2 ring-surface",
+                  approvals > 0 ? "bg-warn text-bg" : "bg-accent text-accent-fg",
+                )}
+                aria-label={approvals > 0 ? `${approvals} waiting for approval` : `${unread} unread`}
+              >
+                {badge}
+              </span>
+            )}
+          </span>
+          {t.label}
+        </NavLink>
+      ))}
+    </nav>
+  );
+}
+
 const openSearch = () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
 
 function Logo() {
@@ -90,6 +134,7 @@ export function Layout() {
   const [collapsed, toggleCollapsed] = useCollapsed("nav");
   const mini = wide && collapsed;
   const location = useLocation();
+  const phone = usePhone();
   useEffect(() => setDrawer(false), [location.key]);
   useEffect(() => {
     if (!drawer) return;
@@ -104,8 +149,44 @@ export function Layout() {
     document.title = waiting > 0 ? `(${waiting}) Volery` : "Volery";
   }, [waiting]);
 
+  if (phone) {
+    const tab = TABS.some((t) => t.to === location.pathname);
+    return (
+      <div className="flex h-dvh flex-col overflow-hidden pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+        <div className="shrink-0 bg-surface pt-[env(safe-area-inset-top)]">
+          {tab && (
+            <header className="flex h-12 items-center gap-1 border-b border-border pl-4 pr-2">
+              <div className="flex-1">
+                <Logo />
+              </div>
+              <button
+                onClick={toggleTheme}
+                className="grid size-11 place-items-center rounded-lg text-fg-soft"
+                aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+              >
+                {theme === "dark" ? <Sun className="size-5" /> : <Moon className="size-5" />}
+              </button>
+              <button onClick={openSearch} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label="Search">
+                <Search className="size-5" />
+              </button>
+            </header>
+          )}
+        </div>
+        <div className="pt-2 empty:hidden">
+          <Connection />
+        </div>
+        <main className={clsx("min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain", !tab && "[&>div:not(.h-full)]:pb-[env(safe-area-inset-bottom)]")}>
+          <Outlet />
+        </main>
+        {tab && <TabBar approvals={approvals} unread={unread} />}
+        {adding && admin && <AddDevice onClose={() => setAdding(false)} />}
+        <CommandPalette onAddDevice={admin ? openAdd : undefined} onToggleTheme={toggleTheme} />
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-dvh overflow-hidden">
+    <div className="flex h-dvh overflow-hidden ios:pt-[env(safe-area-inset-top)]">
       {drawer && <div className="fixed inset-0 z-30 bg-black/40 md:hidden" onClick={() => setDrawer(false)} aria-hidden />}
       <aside
         className={clsx(

@@ -7,7 +7,9 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
 import { ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
+import { BackButton } from "../components/BackButton";
 import { SignIn } from "../components/SignIn";
+import { newChatPath, usePhone } from "../lib/ios";
 import { TerminalView } from "../components/TerminalView";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
@@ -59,7 +61,22 @@ function DeleteChat({ session, onClose }: { session: SessionState; onClose: () =
 }
 
 /** A device's chats: a column on wide screens (`onCollapse` hides it), a drawer (`drawer`) on narrow ones. */
-function SessionList({ device, active, drawer, onNavigate, onCollapse }: { device: string; active?: string; drawer?: boolean; onNavigate?: () => void; onCollapse?: () => void }) {
+function SessionList({
+  device,
+  active,
+  drawer,
+  screen,
+  onNavigate,
+  onCollapse,
+}: {
+  device: string;
+  active?: string;
+  drawer?: boolean;
+  /** The whole screen (phones), with "New chat" at the bottom, under the thumb. */
+  screen?: boolean;
+  onNavigate?: () => void;
+  onCollapse?: () => void;
+}) {
   const sessions = useStore((s) =>
     Object.values(s.sessions)
       .filter((x) => x.device === device && x.agent !== "terminal")
@@ -71,13 +88,22 @@ function SessionList({ device, active, drawer, onNavigate, onCollapse }: { devic
   const [deleting, setDeleting] = useState<SessionState | null>(null);
   return (
     <div
-      className={drawer ? "flex h-full w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-card" : "hidden w-64 shrink-0 flex-col border-r border-border lg:flex"}
+      className={
+        screen
+          ? "flex min-h-0 min-w-0 flex-1 flex-col-reverse"
+          : drawer
+            ? "flex h-full w-72 max-w-[85vw] flex-col border-r border-border bg-surface shadow-card"
+            : "hidden w-64 shrink-0 flex-col border-r border-border lg:flex"
+      }
     >
-      <div className="flex gap-1.5 p-3">
+      <div className={clsx("flex gap-1.5 p-3", screen && "px-4 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]")}>
         <Link
-          to={`/device/${device}`}
+          to={newChatPath(device)}
           onClick={onNavigate}
-          className="flex h-9 flex-1 items-center justify-center gap-2 rounded-lg border border-border bg-surface-2 text-[14px] font-medium text-fg hover:border-border-strong"
+          className={clsx(
+            "flex flex-1 items-center justify-center gap-2 font-medium",
+            screen ? "h-12 rounded-xl bg-accent text-[16px] text-accent-fg" : "h-9 rounded-lg border border-border bg-surface-2 text-[14px] text-fg hover:border-border-strong",
+          )}
         >
           <MessageSquarePlus className="size-4" /> New chat
         </Link>
@@ -101,8 +127,8 @@ function SessionList({ device, active, drawer, onNavigate, onCollapse }: { devic
               to={`/device/${device}/s/${x.id}`}
               onClick={onNavigate}
               className={clsx(
-                "block rounded-lg px-2.5 py-2 text-[13.5px] transition-colors",
-                admin && "pr-9",
+                "block rounded-lg px-2.5 py-2 text-[13.5px] transition-colors phone:py-3.5 phone:text-[15.5px]",
+                admin && "pr-9 phone:pr-12",
                 x.id === active ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2",
               )}
             >
@@ -120,7 +146,7 @@ function SessionList({ device, active, drawer, onNavigate, onCollapse }: { devic
               <button
                 type="button"
                 onClick={() => setDeleting(x)}
-                className="absolute right-1 top-1 grid size-7 place-items-center rounded-md text-muted opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+                className="absolute right-1 top-1 grid size-7 place-items-center phone:size-11 rounded-md text-muted opacity-0 transition-opacity hover:bg-danger-soft hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                 aria-label={`Delete ${x.title || "Untitled"}`}
                 title="Delete chat"
               >
@@ -191,7 +217,7 @@ function MissingChat({ device }: { device: string }) {
       ) : (
         <>
           <p className="text-[16px] font-medium text-fg">This chat no longer exists.</p>
-          <Link to={`/device/${device}`} className="mt-2 text-[14px] font-medium text-accent hover:underline">
+          <Link to={newChatPath(device)} className="mt-2 text-[14px] font-medium text-accent hover:underline">
             Start a new chat
           </Link>
         </>
@@ -228,6 +254,7 @@ function NewChat({ device }: { device: string }) {
   const [branch, setBranch] = useState("");
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
+  const phone = usePhone();
   useEffect(() => {
     if (location.state) navigate(location.pathname, { replace: true, state: null });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -311,8 +338,8 @@ function NewChat({ device }: { device: string }) {
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto max-w-3xl px-4 pb-6 pt-10 text-center sm:px-6 sm:pt-14 xl:max-w-4xl 2xl:pt-24">
-          <h2 className="text-[22px] font-semibold tracking-[-0.01em]">Start a chat with {name}</h2>
+        <div className="mx-auto max-w-3xl px-4 pb-6 pt-10 text-center sm:px-6 sm:pt-14 xl:max-w-4xl 2xl:pt-24 phone:pt-1">
+          <h2 className="text-[22px] font-semibold tracking-[-0.01em] phone:hidden">Start a chat with {name}</h2>
           {(!online || !agents.length) && (
             <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
               {!online ? "This device is offline. Your message will wait for it." : "No agents found. Copy an install command from Device settings and run it in the terminal."}
@@ -332,7 +359,7 @@ function NewChat({ device }: { device: string }) {
           )}
           {signingIn && current && <SignIn device={device} agent={current.id} onClose={() => setSigningIn(false)} />}
           {agents.length > 0 && (
-            <div className="mt-8 flex flex-col gap-4 text-left">
+            <div className="mt-8 flex flex-col gap-4 text-left phone:mt-3">
               <section className="rounded-xl border border-border bg-surface p-5">
                 <h3 className="mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted">Agent</h3>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -434,10 +461,10 @@ function NewChat({ device }: { device: string }) {
           )}
         </div>
       </div>
-      <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
+      <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6 phone:px-2.5 phone:pb-[calc(env(safe-area-inset-bottom)+0.5rem)] [html[data-keyboard]_&]:pb-2">
         <div className="mx-auto max-w-3xl xl:max-w-4xl">
           <Composer
-            autoFocus
+            autoFocus={!phone}
             allowImages
             fill={seedFill}
             disabled={!chosen}
@@ -478,7 +505,8 @@ function NewChat({ device }: { device: string }) {
                   toast(`The chat started, but the first message didn't send: ${e instanceof Error ? e.message : String(e)}`, "error"),
                 );
               }
-              navigate(`/device/${device}/s/${session}`);
+              // On a phone, Back from the chat goes to the device's chats, not this form.
+              navigate(`/device/${device}/s/${session}`, { replace: phone });
             }}
           />
         </div>
@@ -504,6 +532,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   const [panel, setPanel] = useState(() => window.matchMedia("(min-width: 1280px)").matches);
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const navigate = useNavigate();
+  const phone = usePhone();
 
   // History is fetched when a chat is first opened, not at sign-in.
   useEffect(() => {
@@ -535,7 +564,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
       return;
     }
     seedImages = images ?? [];
-    navigate(`/device/${session.device}`, { state: { agent: session.agent, cwd: session.cwd, text } satisfies NewChatSeed });
+    navigate(newChatPath(session.device), { state: { agent: session.agent, cwd: session.cwd, text } satisfies NewChatSeed });
   };
   const resend: Resend = (text, images) => {
     if (ended) newChatHere(text, images);
@@ -545,9 +574,10 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
     <div className="flex h-full min-w-0 flex-1">
       <div className="flex h-full min-w-0 flex-1 flex-col">
         {!compactHeader && (
-          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4 sm:gap-3 sm:px-6">
+          <header className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4 sm:gap-3 sm:px-6 phone:gap-1 phone:bg-surface phone:pl-0.5 phone:pr-1.5">
+            {phone && <BackButton to={`/device/${session.device}`} />}
             <StatusDot online={!ended} busy={session.status === "working"} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 phone:pl-1.5">
               <h1 className="truncate text-[15px] font-semibold">{session.title || "Chat"}</h1>
               <p className="truncate text-[12.5px] text-muted">
                 {deviceName} · {name}
@@ -615,7 +645,12 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
           }}
         >
-          <div className={clsx("mx-auto flex max-w-4xl flex-col gap-5 xl:max-w-5xl 2xl:max-w-6xl", embedded ? "px-4 py-4" : "px-4 py-6 sm:px-6 sm:py-8")}>
+          <div
+            className={clsx(
+              "mx-auto flex max-w-4xl flex-col gap-5 xl:max-w-5xl 2xl:max-w-6xl",
+              embedded ? "px-4 py-4 phone:px-3" : "px-4 py-6 sm:px-6 sm:py-8 phone:px-3.5 phone:py-5",
+            )}
+          >
             <ChatItems session={session} agentName={name} onResend={embedded ? undefined : resend} />
           </div>
         </div>
@@ -626,7 +661,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             </Link>
           </div>
         ) : ended ? (
-          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
+          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6 phone:px-2.5 phone:pb-[calc(env(safe-area-inset-bottom)+0.5rem)]">
             <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-3 rounded-2xl border border-border bg-surface px-4 py-3 xl:max-w-5xl 2xl:max-w-6xl">
               <span className="flex-1 text-[14px] text-muted">{task ? "This task has ended." : "This chat has ended."}</span>
               <Button size="sm" variant="primary" onClick={() => newChatHere()}>
@@ -636,7 +671,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             </div>
           </div>
         ) : (
-          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6">
+          <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6 phone:px-2.5 phone:pb-[calc(env(safe-area-inset-bottom)+0.5rem)] [html[data-keyboard]_&]:pb-2">
             <div className="mx-auto max-w-4xl xl:max-w-5xl 2xl:max-w-6xl">
               <Composer
                 fill={fill}
@@ -692,8 +727,8 @@ function DeviceTerminal({ device, name, online, admin }: { device: string; name:
       </div>
     );
   return (
-    <div className="flex min-h-0 flex-1 p-3">
-      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border">
+    <div className="flex min-h-0 flex-1 p-3 phone:p-0 phone:pb-[env(safe-area-inset-bottom)] [html[data-keyboard]_&]:pb-0">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl border border-border phone:rounded-none phone:border-0">
         <TerminalView key={device} device={device} cwd="" />
       </div>
     </div>
@@ -709,7 +744,64 @@ export function DevicePage() {
   const [chats, setChats] = useState(false);
   // Wide screens: the chat list is a column that can be hidden for more room.
   const [listHidden, , setListHidden] = useCollapsed("chats");
-  if (!device || !id) return <div className="p-8 text-muted">This device isn't part of your account.</div>;
+  const phone = usePhone();
+  if (!device || !id)
+    return (
+      <div className="p-8 text-muted">
+        {phone && <BackButton to="/devices" />}
+        This device isn't part of your account.
+      </div>
+    );
+
+  if (phone) {
+    // One screen at a time: the device's chats, then a chat, a new chat, its terminal or its settings.
+    if (session) return <SessionView key={session.id} session={session} />;
+    const home = !sid && !tab;
+    const title = tab === "terminal" ? "Terminal" : tab === "settings" ? "Device settings" : tab === "new" ? "New chat" : null;
+    return (
+      <div className="flex h-full flex-col">
+        <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border bg-surface pl-0.5 pr-1.5">
+          <BackButton to={home ? "/devices" : `/device/${id}`} />
+          <div className="min-w-0 flex-1 pl-1">
+            <div className="flex items-center gap-2">
+              {!title && <StatusDot online={online} />}
+              <h1 className="truncate text-[16px] font-semibold">{title ?? device.name}</h1>
+            </div>
+            {title ? (
+              <p className="truncate text-[12.5px] text-muted">{device.name}</p>
+            ) : (
+              device.orchestratorHost && <p className="truncate text-[12.5px] text-muted">Hosts tasks</p>
+            )}
+          </div>
+          {home && admin && (
+            <Link to={`/device/${id}/terminal`} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label={`A terminal on ${device.name}`}>
+              <SquareTerminal className="size-[22px]" />
+            </Link>
+          )}
+          {home && (
+            <Link to={`/device/${id}/settings`} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label="Device settings">
+              <Settings2 className="size-[22px]" />
+            </Link>
+          )}
+        </header>
+        {tab === "terminal" ? (
+          <DeviceTerminal device={id} name={device.name} online={online} admin={admin} />
+        ) : tab === "settings" ? (
+          <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
+            <DeviceSettings id={id} />
+          </div>
+        ) : sid ? (
+          <MissingChat key={sid} device={id} />
+        ) : tab === "new" ? (
+          <div className="flex min-h-0 flex-1">
+            <NewChat key={id} device={id} />
+          </div>
+        ) : (
+          <SessionList device={id} screen />
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">

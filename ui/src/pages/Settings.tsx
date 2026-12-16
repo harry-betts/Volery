@@ -2,6 +2,7 @@ import { Bell, CheckCircle2, History, KeyRound, Link2, LogOut, Monitor, Trash2 }
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
+import { isIOS } from "../lib/ios";
 import { isDesktop, thisClient } from "../lib/desktop";
 import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
 import { core } from "../core";
@@ -533,12 +534,15 @@ export function Settings() {
 
       <RecoveryCard admin={admin} browsers={clients.length} upgradeNeeded={upgradeNeeded} busy={rosterBusy} setBusy={setRosterBusy} onLink={() => setLinking(true)} />
 
-      {isDesktop ? <DesktopNotificationsCard /> : <NotificationsCard />}
+      {/* iOS suspends the app in the background and a web view has no push: nothing to turn on. */}
+      {isIOS ? null : isDesktop ? <DesktopNotificationsCard /> : <NotificationsCard />}
 
       <HistoryCard admin={admin} />
 
       <Card title={`Sign out of ${thisClient}`} icon={LogOut}>
-        <p className="text-[14px] leading-relaxed text-muted">If this computer is shared or being given away, also remove {thisClient} from another one.</p>
+        <p className="text-[14px] leading-relaxed text-muted">
+          If this {isIOS ? "iPhone or iPad" : "computer"} is shared or being given away, also remove {thisClient} from another one.
+        </p>
         <Button variant="danger" className="mt-3" onClick={() => setForget(true)}>
           Sign out and delete keys
         </Button>
