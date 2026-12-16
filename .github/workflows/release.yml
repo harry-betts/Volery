@@ -282,12 +282,12 @@ jobs:
           docker buildx imagetools create -t "$IMAGE:${{ needs.version.outputs.version }}" -t "$IMAGE:latest" $(printf "$IMAGE@sha256:%s " *)
           docker buildx imagetools inspect "$IMAGE:${{ needs.version.outputs.version }}"
 
-  # The desktop app (desktop/), added to the release once it exists: a failure
-  # here never holds back the server or devices. Not code-signed.
+  # The desktop app (desktop/), not code-signed. Built alongside everything
+  # else as soon as the web app is ready, and added to the release once that
+  # exists: the release never waits for it, and a failure here never holds it back.
   desktop:
     name: Desktop app (${{ matrix.name }})
-    needs: [version, ui, release]
-    if: ${{ !cancelled() && needs.ui.result == 'success' && (needs.release.result == 'success' || github.ref_type != 'tag') }}
+    needs: [version, ui]
     strategy:
       fail-fast: false
       matrix:
@@ -297,8 +297,6 @@ jobs:
           - { name: Windows, runner: windows-latest, bundles: nsis }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    permissions:
-      contents: write
     defaults:
       run:
         shell: bash
@@ -328,7 +326,22 @@ jobs:
         with:
           name: desktop-${{ matrix.name }}
           path: out/*
-      - if: github.ref_type == 'tag'
-        env:
+
+  desktop-release:
+    name: Desktop app (add to the release)
+    needs: [desktop, release]
+    # Whichever platforms built get uploaded.
+    if: ${{ !cancelled() && github.ref_type == 'tag' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: desktop-*
+          merge-multiple: true
+      - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" out/* --clobber
+        run: gh release upload "$GITHUB_REF_NAME" out/* --clobber --repo "$GITHUB_REPOSITORY"
