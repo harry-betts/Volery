@@ -1,7 +1,22 @@
 import type { AgentOption } from "../generated/AgentOption";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
-import { FileDiff, FolderOpen, GitBranch, List, MessageSquarePlus, PanelLeftClose, PanelLeftOpen, PanelRight, Settings2, Sparkles, SquareTerminal, Trash2, X } from "lucide-react";
+import {
+  ChevronRight,
+  FileDiff,
+  FolderOpen,
+  GitBranch,
+  List,
+  MessageSquarePlus,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
+  Settings2,
+  Sparkles,
+  SquareTerminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
@@ -370,9 +385,23 @@ function NewChat({ device }: { device: string }) {
     const v = picked[o.id];
     return v && o.choices.some((c) => c.id === v) ? v : undefined;
   };
-  const primary = settings.filter((o) => rank(o) < 3);
-  const extra = settings.filter((o) => rank(o) >= 3);
+  // Agent, model and folder are always shown; everything else waits behind "More options".
+  const modelOptions = settings.filter((o) => rank(o) === 0);
+  const extra = settings.filter((o) => rank(o) > 0);
   const [more, setMore] = useState(false);
+  const hasMode = !!current && current.modes.length > 1;
+  const optionLabel = (o: AgentOption, v: string) => labelChoices(o.choices, o.default, v).find((c) => c.id === v)?.label ?? v;
+  /** Hidden settings that aren't at their default, so a closed "More options" still says what's set. */
+  const changed = [
+    ...extra.flatMap((o) => {
+      const v = pickedFor(o);
+      return v && v !== o.default ? [`${optionName(o.id, o.name, current?.id)}: ${optionLabel(o, v)}`] : [];
+    }),
+    ...(hasMode && mode && mode !== current?.default_mode && current?.modes.some((m) => m.id === mode)
+      ? [`Mode: ${labelChoices(current.modes, current.default_mode, mode).find((m) => m.id === mode)?.label ?? mode}`]
+      : []),
+    ...(branch.trim() ? [`Branch: ${branch.trim()}`] : []),
+  ];
   const F = phone ? Row : Field;
   const control = phone ? rowControl : inputClass;
   const optionField = (o: AgentOption) => (
@@ -387,9 +416,51 @@ function NewChat({ device }: { device: string }) {
       </select>
     </F>
   );
-  const section = "rounded-xl border border-border bg-surface p-5 phone:p-0 phone:pt-3";
-  const caption = "mb-4 text-[12px] font-medium uppercase tracking-[0.06em] text-muted phone:mb-0 phone:px-4";
-  const grid = "grid grid-cols-1 gap-4 sm:grid-cols-2 phone:gap-0";
+  const section = "rounded-xl border border-border bg-surface p-5 phone:p-0";
+  const grid = "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 phone:gap-0";
+  const folderField = phone ? (
+    <Row label="Folder">
+      <input className={rowControl} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="Home folder" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+      <button
+        type="button"
+        disabled={!online}
+        onClick={(e) => {
+          e.preventDefault();
+          setPicking(true);
+        }}
+        className="-mr-2 grid size-11 shrink-0 place-items-center rounded-full text-accent disabled:text-muted"
+        aria-label="Browse folders on the device"
+      >
+        <FolderOpen className="size-5" />
+      </button>
+    </Row>
+  ) : (
+    <Field label="Folder">
+      <div className="flex gap-2">
+        <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="Home folder" spellCheck={false} />
+        <Button
+          disabled={!online}
+          onClick={() => setPicking(true)}
+          title={online ? "Browse folders on the device" : "The device is offline"}
+          aria-label="Browse folders on the device"
+        >
+          <FolderOpen className="size-4" />
+        </Button>
+      </div>
+    </Field>
+  );
+  const branchField = phone ? (
+    <Row label="New branch">
+      <input className={rowControl} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="Optional" spellCheck={false} autoCapitalize="off" autoCorrect="off" />
+    </Row>
+  ) : (
+    <Field label="New branch (optional)">
+      <div className="relative">
+        <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+        <input className={clsx(inputClass, "pl-9")} value={branch} onChange={(e) => setBranch(e.target.value)} placeholder="e.g. fix/login-timeout" spellCheck={false} />
+      </div>
+    </Field>
+  );
 
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col">
@@ -417,8 +488,7 @@ function NewChat({ device }: { device: string }) {
           {agents.length > 0 && (
             <div className="mt-8 flex flex-col gap-4 text-left phone:mt-3">
               <section className={section}>
-                <h3 className={caption}>Agent</h3>
-                <div className={clsx(grid, "lg:grid-cols-3")}>
+                <div className={grid}>
                   <F label="Agent">
                     <select className={control} value={chosen} onChange={(e) => setAgent(e.target.value)}>
                       {agents.map((a) => (
@@ -455,8 +525,10 @@ function NewChat({ device }: { device: string }) {
                       </div>
                     </F>
                   )}
-                  {primary.filter((o) => rank(o) < 2).map(optionField)}
-                  {current && current.modes.length > 1 && (
+                  {modelOptions.map(optionField)}
+                  {folderField}
+                  {more && extra.filter((o) => rank(o) === 1).map(optionField)}
+                  {more && hasMode && current && (
                     <F label="Mode">
                       <select className={control} value={mode || current.default_mode || ""} onChange={(e) => pick((p) => ({ ...p, mode: e.target.value }))}>
                         {!current.default_mode && <option value="">Agent decides</option>}
@@ -468,82 +540,18 @@ function NewChat({ device }: { device: string }) {
                       </select>
                     </F>
                   )}
-                  {primary.filter((o) => rank(o) >= 2).map(optionField)}
-                  {more && extra.map(optionField)}
+                  {more && extra.filter((o) => rank(o) > 1).map(optionField)}
+                  {more && branchField}
                 </div>
-                {extra.length > 0 && !more && (
-                  <button
-                    type="button"
-                    className="mt-4 text-[13.5px] text-muted hover:text-fg phone:mt-0 phone:min-h-12 phone:w-full phone:border-t phone:border-border phone:px-4 phone:text-left phone:text-[14.5px] phone:text-accent"
-                    onClick={() => setMore(true)}
-                  >
-                    More options ({extra.map((o) => optionName(o.id, o.name, current?.id)).join(", ")})
-                  </button>
-                )}
-              </section>
-              <section className={section}>
-                <h3 className={caption}>Where it works</h3>
-                {phone ? (
-                  <div>
-                    <Row label="Folder">
-                      <input
-                        className={rowControl}
-                        value={cwd}
-                        onChange={(e) => setCwd(e.target.value)}
-                        placeholder="Home folder"
-                        spellCheck={false}
-                        autoCapitalize="off"
-                        autoCorrect="off"
-                      />
-                      <button
-                        type="button"
-                        disabled={!online}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          setPicking(true);
-                        }}
-                        className="-mr-2 grid size-11 shrink-0 place-items-center rounded-full text-accent disabled:text-muted"
-                        aria-label="Browse folders on the device"
-                      >
-                        <FolderOpen className="size-5" />
-                      </button>
-                    </Row>
-                    <Row label="New branch">
-                      <input
-                        className={rowControl}
-                        value={branch}
-                        onChange={(e) => setBranch(e.target.value)}
-                        placeholder="Optional"
-                        spellCheck={false}
-                        autoCapitalize="off"
-                        autoCorrect="off"
-                      />
-                    </Row>
-                  </div>
-                ) : (
-                  <div className={grid}>
-                    <Field label="Folder">
-                      <div className="flex gap-2">
-                        <input className={inputClass} value={cwd} onChange={(e) => setCwd(e.target.value)} placeholder="~" spellCheck={false} />
-                        <Button disabled={!online} onClick={() => setPicking(true)} title={online ? "Browse folders on the device" : "The device is offline"}>
-                          <FolderOpen className="size-4" />
-                        </Button>
-                      </div>
-                    </Field>
-                    <Field label="Branch (optional)">
-                      <div className="relative">
-                        <GitBranch className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
-                        <input
-                          className={clsx(inputClass, "pl-9")}
-                          value={branch}
-                          onChange={(e) => setBranch(e.target.value)}
-                          placeholder="e.g. fix/login-timeout"
-                          spellCheck={false}
-                        />
-                      </div>
-                    </Field>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  aria-expanded={more}
+                  className="mt-4 flex items-center gap-1 text-[13.5px] text-muted hover:text-fg phone:mt-0 phone:min-h-12 phone:w-full phone:border-t phone:border-border phone:px-4 phone:text-[14.5px] phone:text-accent"
+                  onClick={() => setMore(!more)}
+                >
+                  <ChevronRight className={clsx("size-4 shrink-0 transition-transform", more && "rotate-90")} />
+                  <span className="truncate">{more ? "Fewer options" : changed.length ? `More options · ${changed.join(", ")}` : "More options"}</span>
+                </button>
               </section>
             </div>
           )}
@@ -644,6 +652,18 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
     const el = scroller.current;
     if (stick.current && el) el.scrollTop = el.scrollHeight;
   }, [session.items, session.live]);
+  // Messages finish laying out after they arrive (markdown, highlighting, images):
+  // while following the chat, stay at the bottom as they grow.
+  useEffect(() => {
+    const el = scroller.current;
+    const content = el?.firstElementChild;
+    if (!el || !content) return;
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, []);
 
   // Viewing a chat reads it, including when coming back to this tab.
   useEffect(() => {
@@ -791,6 +811,8 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
                     .catch((e) => toast(String(e), "error"))
                 }
                 onSend={async (text, images) => {
+                  // Sending always brings the newest messages into view.
+                  stick.current = true;
                   // Omit `images` when empty: an `undefined` field isn't "missing" to the core.
                   // If it doesn't go, it stays in the chat as not sent (Retry, Discard), so the box clears.
                   await sendPrompt(session.id, images.length ? { type: "prompt", text, images } : { type: "prompt", text });

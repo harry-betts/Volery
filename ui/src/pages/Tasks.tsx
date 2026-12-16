@@ -1,7 +1,7 @@
 import { BackButton, ScreenBar } from "../components/BackButton";
 import { usePhone } from "../lib/ios";
 import clsx from "clsx";
-import { PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
+import { ChevronRight, PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Composer } from "../components/Chat";
@@ -134,7 +134,9 @@ function ChooseHost() {
         ) : (
           <section className="rounded-xl border border-border bg-surface p-5 shadow-card">
             <h2 className="text-[16px] font-semibold">Which device should host tasks?</h2>
-            {!admin && <p className="mt-1 text-[14px] text-muted">Ask an admin to choose one.</p>}
+            <p className="mt-1 text-[14px] leading-relaxed text-muted">
+              It plans each task and starts chats on your other devices. Pick one that's usually on.{!admin && " Ask an admin to choose one."}
+            </p>
             <div className="mt-4 divide-y divide-border">
               {devices.map((d) => (
                 <div key={d.id} className="flex items-center gap-3 py-2.5">
@@ -179,7 +181,10 @@ export function NewTask() {
   const hostInfo = useStore((s) => (host ? s.info[host.id] : undefined));
   const info = useStore((s) => s.info);
   const notes = useStore((s) => s.notes);
-  const [picked, setPicked] = useState<Set<string>>(() => new Set(seed.devices ?? []));
+  // Until you pick, a task may use every online device.
+  const [pickedSet, setPicked] = useState<Set<string> | null>(() => (seed.devices ? new Set(seed.devices) : null));
+  const online = useStore((s) => s.online);
+  const [more, setMore] = useState(false);
   const [agent, setAgent] = useState("");
   const [limitSessions, setLimitSessions] = useState(false);
   const [limitTime, setLimitTime] = useState(false);
@@ -200,6 +205,14 @@ export function NewTask() {
   const chosenAgent = (hostAgents.some((a) => a.id === agent) ? agent : "") || hostAgents.find((a) => a.id === "volery-orchestrator")?.id || hostAgents[0]?.id || "";
 
   if (!host) return <ChooseHost />;
+  const picked = pickedSet ?? new Set(candidates.filter((d) => online.has(d.id)).map((d) => d.id));
+  const agentLabel = hostAgents.find((a) => a.id === chosenAgent)?.name;
+  const summary = [
+    hosts.length > 1 ? `On ${host.name}` : null,
+    agentLabel ? `Planned by ${agentLabel}` : null,
+    limitSessions ? `Up to ${maxSessions} chats` : null,
+    limitTime ? `${maxMinutes} min` : null,
+  ].filter(Boolean);
   // Ticked devices that can still be used (one carried over from an earlier task may be gone).
   const using = [...picked].filter((id) => candidates.some((d) => d.id === id));
 
@@ -243,7 +256,7 @@ export function NewTask() {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 text-[14.5px] font-medium">
                       {d.name}
-                      {d.id === host.id && <Badge tone="accent">Orchestrator</Badge>}
+                      {d.id === host.id && <Badge tone="accent">Plans the task</Badge>}
                     </div>
                     <div className="truncate text-[12.5px] text-muted">{(info[d.id]?.agents ?? []).map((a) => a.name).join(", ") || "no agents reported"}</div>
                   </div>
@@ -260,41 +273,59 @@ export function NewTask() {
             )}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          {hosts.length > 1 && (
-            <Field label="Coordinated by">
-              <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
-                {hosts.map((h) => (
-                  <option key={h.id} value={h.id}>
-                    {h.name}
-                    {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
-                  </option>
-                ))}
-              </select>
-            </Field>
+        <div>
+          <button type="button" aria-expanded={more} className="flex max-w-full items-center gap-1 text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(!more)}>
+            <ChevronRight className={clsx("size-4 shrink-0 transition-transform", more && "rotate-90")} />
+            <span className="truncate">{more ? "Fewer options" : summary.length ? `More options · ${summary.join(" · ")}` : "More options"}</span>
+          </button>
+          {more && (
+            <div className="mt-4 flex flex-col gap-4">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {hosts.length > 1 && (
+                  <Field label="Coordinated by">
+                    <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
+                      {hosts.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.name}
+                          {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
+                <Field label={`Agent that plans it (on ${host.name})`}>
+                  <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)} disabled={hostAgents.length === 0}>
+                    {hostAgents.length === 0 && <option value="">No agents reported yet</option>}
+                    {hostAgents.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <div className="divide-y divide-border rounded-xl border border-border bg-surface">
+                <Limit
+                  label="Limit device chats"
+                  off="No limit"
+                  on={limitSessions}
+                  onToggle={() => setLimitSessions(!limitSessions)}
+                  value={maxSessions}
+                  onChange={setMaxSessions}
+                  max={50}
+                />
+                <Limit
+                  label="Time limit (minutes)"
+                  off="Up to 7 days"
+                  on={limitTime}
+                  onToggle={() => setLimitTime(!limitTime)}
+                  value={maxMinutes}
+                  onChange={setMaxMinutes}
+                  max={1440}
+                />
+              </div>
+            </div>
           )}
-          <Field label={`Orchestrator agent on ${host.name}`}>
-            <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)} disabled={hostAgents.length === 0}>
-              {hostAgents.length === 0 && <option value="">No agents reported yet</option>}
-              {hostAgents.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        </div>
-        <div className="divide-y divide-border rounded-xl border border-border bg-surface">
-          <Limit
-            label="Limit device chats"
-            off="No limit"
-            on={limitSessions}
-            onToggle={() => setLimitSessions(!limitSessions)}
-            value={maxSessions}
-            onChange={setMaxSessions}
-            max={50}
-          />
-          <Limit label="Time limit (minutes)" off="Up to 7 days" on={limitTime} onToggle={() => setLimitTime(!limitTime)} value={maxMinutes} onChange={setMaxMinutes} max={1440} />
         </div>
         <Composer
           fill={fill}

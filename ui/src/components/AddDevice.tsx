@@ -1,4 +1,4 @@
-import { CheckCircle2, RefreshCw, ShieldCheck } from "lucide-react";
+import { CheckCircle2, ChevronRight, RefreshCw, ShieldCheck } from "lucide-react";
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { core } from "../core";
@@ -176,7 +176,14 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
               ) : (
                 <CodeBox label="Install and join (run in a terminal)" text={commands.unix} />
               )}
-              <CodeBox label="Already have voleryd installed?" text={commands.manual} />
+              <details className="group">
+                <summary className="flex cursor-pointer list-none items-center gap-1 text-[13.5px] text-muted hover:text-fg">
+                  <ChevronRight className="size-4 transition-transform group-open:rotate-90" /> voleryd is already installed there
+                </summary>
+                <div className="mt-2">
+                  <CodeBox label="Join (run in a terminal)" text={commands.manual} />
+                </div>
+              </details>
             </>
           ) : (
             !code &&

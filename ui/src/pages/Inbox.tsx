@@ -127,7 +127,7 @@ export function Inbox() {
             )
           }
         >
-          {hasDevices && "Chats that need you, are running or finished lately show up here."}
+          {hasDevices ? "Chats that need you, are running or finished lately show up here." : "Add a computer or server, then chat with the AI agents on it from here."}
         </Empty>
       ) : (
         <div className="flex flex-col gap-8">

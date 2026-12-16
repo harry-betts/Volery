@@ -27,8 +27,8 @@ The home page, with everything from every device:
 ## Start a chat
 
 1. Choose a device in the sidebar.
-2. Under **Agent**, pick the agent, and change its model, effort or **Mode** if you like. Extra settings are under **More options**.
-3. Under **Where it works**, choose a **Folder**. Empty means the home folder.
+2. Pick the **Agent** and **Model**, and a **Folder** (empty means the home folder).
+3. If you like, open **More options** for effort, **Mode**, a new git branch and anything else the agent offers. When it's closed, it lists what you've changed.
 4. Type your message and press Enter.
 
 If the agent isn't signed in on that device, you'll see a **Sign in** button (see [Agents](agents.md#sign-an-agent-in)). If the device is offline, your message waits for it.
@@ -68,8 +68,7 @@ Open the device, choose **Device settings**, then **Permissions**:
 - **When you start a chat, risky actions…**: **Ask me**, **Allow without asking** or **Deny without asking**.
 - **When a task starts one…**: the same, plus **Ask me about dangerous actions** (the default). Commands like `docker ps`, `df -h`, running tests and edits to ordinary files in your home folder just run. Deleting things, `sudo`, stopping or restarting services, pushing code, piping a download into a shell, and touching keys, dotfiles or system files still ask. **Ask me about everything** asks for each command and edit.
 - **Always allow**: kinds of action that never ask, such as **Read files**, **Search** or **Run commands**.
-- **Folders agents may work in**: by default, only the home folder and its subfolders.
-- **Max chats at once**, **Deny unanswered requests after (minutes)**, **The orchestrator may start chats here** and **Allowed agents**.
+- Under **Folders, limits and agents**: **Folders agents may work in** (by default, only the home folder and its subfolders), **Max chats at once**, **Deny unanswered requests after (minutes)**, **Tasks may start chats here** and **Agents that may run here**.
 
 Choose **Save policy**.
 
@@ -98,8 +97,8 @@ An orchestrator agent splits the task up, starts a chat on each device it needs,
 
 1. Open **Tasks** and choose **New task**.
 2. The first time, choose a device to host tasks, ideally one that's usually on.
-3. Under **Devices it may use**, tick the devices. The orchestrator can't touch any others.
-4. Check the **Orchestrator agent**. **Limit device chats** and **Time limit (minutes)** are off by default; without a time limit a task can run for up to 7 days.
+3. Under **Devices it may use**, untick any device it shouldn't use (every online device starts ticked). The orchestrator can't touch any others.
+4. **More options** has the **Agent that plans it**, **Limit device chats** and **Time limit (minutes)**. The limits are off by default; without a time limit a task can run for up to 7 days.
 5. Describe the task and press Enter.
 
 The orchestrator's chat is on the left and its device chats are under **Devices** on the right. A device chat that needs your approval opens by itself.
@@ -108,9 +107,9 @@ The orchestrator's chat is on the left and its device chats are under **Devices*
 - **End task** ends them all. The history stays.
 - **New task with these devices** starts another once a task has ended.
 
-Each device applies its own [permission rules](#choose-what-needs-asking). A device only takes part while **The orchestrator may start chats here** is on (the default).
+Each device applies its own [permission rules](#choose-what-needs-asking). A device only takes part while **Tasks may start chats here** is on (the default).
 
-To tell the orchestrator what a device is for, fill in **Notes for the orchestrator** in its **Device settings**, for example "Home NAS. Media is in /srv/media." To orchestrate with your own API key, see [the built-in orchestrator](agents.md#the-built-in-orchestrator).
+To tell the orchestrator what a device is for, fill in **What tasks should know about this device** under **Tasks across devices** in its **Device settings**, for example "Home NAS. Media is in /srv/media." To orchestrate with your own API key, see [the built-in orchestrator](agents.md#the-built-in-orchestrator).
 
 ## Work on code in a workspace
 

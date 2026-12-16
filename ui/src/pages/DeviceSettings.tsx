@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronDown, ExternalLink, FolderOpen, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { FolderPicker } from "../components/DeviceTools";
@@ -600,7 +600,7 @@ function PolicySummary({ p, agentNames, dangerousOnly }: { p: DevicePolicy; agen
     <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-[14px] sm:grid-cols-[220px_1fr]">
       <dt className="text-muted">Risky actions in your chats</dt>
       <dd>{PERMISSION_LABEL[p.default_permission]}</dd>
-      <dt className="text-muted">In chats the orchestrator starts</dt>
+      <dt className="text-muted">In chats a task starts</dt>
       <dd>{p.orchestrator_may_start ? (dangerousOnly ? TASK_ASK_LABEL[taskAsk(p)] : PERMISSION_LABEL[p.orchestrated_permission]) : "Not allowed"}</dd>
       <dt className="text-muted">Always allowed</dt>
       <dd>{kinds.length ? kinds.join(", ") : "Nothing"}</dd>
@@ -628,6 +628,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
   const [sent, setSent] = useState<SentPolicy | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [moreOpen, setMoreOpen] = useState(false);
   const dirty = !!(p && base && !samePolicy(p, base));
   // Applied: the device reports it. Different: a file on the device keeps some of it stricter.
   const status = policyStatus(sent, current, now);
@@ -729,38 +730,55 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
           ))}
         </div>
       </div>
-      <FolderList device={id} online={online} value={p.allowed_cwds} onChange={(v) => edit({ allowed_cwds: v })} />
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Field label="Max chats at once">
-          <NumberInput min={1} max={32} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
-        </Field>
-        <Field label="Deny unanswered requests after (minutes)">
-          <NumberInput min={1} max={1440} value={Math.max(1, Math.round(p.approval_timeout_secs / 60))} onChange={(n) => edit({ approval_timeout_secs: n * 60 })} />
-        </Field>
-      </div>
-      <label className="flex items-center gap-2 text-[14px]">
-        <input type="checkbox" className="accent-[var(--accent)]" checked={p.orchestrator_may_start} onChange={(e) => edit({ orchestrator_may_start: e.target.checked })} />
-        The orchestrator may start chats here
-      </label>
-      {agents.length > 1 && (
-        <div className="flex flex-col gap-1.5">
-          <div className="text-[13.5px] font-medium">Allowed agents</div>
-          <div className="flex flex-wrap gap-2">
-            {agents.map((a) => (
-              <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-[13.5px]">
-                <input
-                  type="checkbox"
-                  className="accent-[var(--accent)]"
-                  checked={p.allowed_agents.includes(a.id)}
-                  onChange={() => edit({ allowed_agents: p.allowed_agents.includes(a.id) ? p.allowed_agents.filter((x) => x !== a.id) : [...p.allowed_agents, a.id] })}
-                />
-                {a.name}
-              </label>
-            ))}
+      <details className="group" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+        <summary className="flex cursor-pointer list-none items-center gap-1 text-[13.5px] text-muted hover:text-fg">
+          <ChevronRight className="size-4 transition-transform group-open:rotate-90" /> Folders, limits and agents
+        </summary>
+        <div className="mt-4 flex flex-col gap-5">
+          <FolderList device={id} online={online} value={p.allowed_cwds} onChange={(v) => edit({ allowed_cwds: v })} />
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field label="Max chats at once">
+              <NumberInput min={1} max={32} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
+            </Field>
+            <Field label="Deny unanswered requests after (minutes)">
+              <NumberInput min={1} max={1440} value={Math.max(1, Math.round(p.approval_timeout_secs / 60))} onChange={(n) => edit({ approval_timeout_secs: n * 60 })} />
+            </Field>
           </div>
-          <span className="text-[12.5px] text-muted">If none are ticked, all are allowed.</span>
+          <label className="flex items-center gap-2 text-[14px]">
+            <input type="checkbox" className="accent-[var(--accent)]" checked={p.orchestrator_may_start} onChange={(e) => edit({ orchestrator_may_start: e.target.checked })} />
+            Tasks may start chats here
+          </label>
+          {agents.length > 1 && (
+            <div className="flex flex-col gap-1.5">
+              <div className="text-[13.5px] font-medium">Agents that may run here</div>
+              <div className="flex flex-wrap gap-2">
+                {agents.map((a) => {
+                  // An empty list means every agent (also ones installed later).
+                  const all = p.allowed_agents.length === 0;
+                  const on = all || p.allowed_agents.includes(a.id);
+                  const ticked = all ? agents.map((x) => x.id) : p.allowed_agents;
+                  return (
+                    <label key={a.id} className="flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-surface-2 px-3 py-1.5 text-[13.5px]">
+                      <input
+                        type="checkbox"
+                        className="accent-[var(--accent)]"
+                        checked={on}
+                        // At least one agent stays allowed.
+                        disabled={on && ticked.length === 1}
+                        onChange={() => {
+                          const next = on ? ticked.filter((x) => x !== a.id) : [...ticked, a.id];
+                          edit({ allowed_agents: agents.every((x) => next.includes(x.id)) ? [] : next });
+                        }}
+                      />
+                      {a.name}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
-      )}
+      </details>
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="primary" disabled={busy || !dirty} onClick={() => void save()}>
           {busy ? <Spinner /> : "Save policy"}
@@ -924,14 +942,6 @@ function DeviceSettingsFor({ id }: { id: string }) {
               <code>{d.safetyCode}</code>
             </dd>
           </dl>
-          <Field label="Notes for the orchestrator">
-            <textarea
-              className={`${inputClass} h-20 resize-y py-2`}
-              value={note}
-              onChange={(e) => setNote(id, e.target.value)}
-              placeholder="e.g. Media + backups. ZFS pool at /mnt/tank."
-            />
-          </Field>
         </div>
       </Section>
 
@@ -949,7 +959,17 @@ function DeviceSettingsFor({ id }: { id: string }) {
       </Section>
 
       <Section title="Tasks across devices">
-        <TaskHosting id={id} host={d.orchestratorHost} online={online} admin={admin} busy={busy} setHost={(on) => void edit("orchestrator", on ? "on" : "off")} />
+        <div className="flex flex-col gap-5">
+          <TaskHosting id={id} host={d.orchestratorHost} online={online} admin={admin} busy={busy} setHost={(on) => void edit("orchestrator", on ? "on" : "off")} />
+          <Field label="What tasks should know about this device" hint="Tasks read this when they plan work across your devices.">
+            <textarea
+              className={`${inputClass} h-20 resize-y py-2`}
+              value={note}
+              onChange={(e) => setNote(id, e.target.value)}
+              placeholder="e.g. Media + backups. ZFS pool at /mnt/tank."
+            />
+          </Field>
+        </div>
       </Section>
 
       {admin && (

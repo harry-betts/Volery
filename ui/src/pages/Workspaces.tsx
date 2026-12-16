@@ -179,7 +179,9 @@ export function Workspaces() {
       <PageHeader
         title="Workspaces"
         actions={
-          onlineIds && (
+          // An empty page has its own "New workspace" button.
+          onlineIds &&
+          items.length > 0 && (
             <div className="flex gap-2">
               <Button size="sm" variant="ghost" onClick={load} disabled={busy} title="Refresh" aria-label="Refresh">
                 <RefreshCw className={clsx("size-4", busy && "animate-spin")} />
@@ -218,7 +220,9 @@ export function Workspaces() {
             )
           }
         >
-          {onlineIds ? notes : "Your devices are offline."}
+          {!onlineIds
+            ? "Your devices are offline."
+            : notes || "A workspace is a git branch in its own folder: an agent works on it without touching your checkout, and you review the changes here."}
         </Empty>
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">

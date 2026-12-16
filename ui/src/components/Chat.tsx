@@ -651,7 +651,8 @@ export function PermissionCard({
         {it.orchestrated ? `${words.title} (part of a task)` : words.title}
         <span className={clsx("ml-auto shrink-0 text-[12px] font-medium uppercase tracking-[0.05em]", riskTone)}>{it.risk} risk</span>
       </div>
-      {it.tool !== it.summary && <p className="mt-1 text-[13px] text-muted">{it.tool}</p>}
+      {/* The tool's own name, unless it only repeats the title or the command ("Run command", "Edit /etc/motd"). */}
+      {it.tool && !it.tool.includes(it.summary) && !/^[A-Za-z]+( [A-Za-z]+)?$/.test(it.tool.trim()) && <p className="mt-1 text-[13px] text-muted">{it.tool}</p>}
       <pre className="mt-2.5 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13.5px] text-fg">{it.summary}</pre>
       {diffs.length > 0 && (
         <div className="mt-2.5 overflow-hidden rounded-lg border border-border bg-bg">
