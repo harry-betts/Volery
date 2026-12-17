@@ -7,6 +7,9 @@
 # (Arch: webkit2gtk-4.1; Debian/Ubuntu: libwebkit2gtk-4.1-dev; Fedora: webkit2gtk4.1-devel).
 set -eu
 cd "$(dirname "$0")/.."
+# Tools from `cargo install` (wasm-bindgen, cargo-zigbuild), even if this shell's PATH lacks them.
+cargo_bin=${CARGO_HOME:-$HOME/.cargo}/bin
+case ":$PATH:" in *":$cargo_bin:"*) ;; *) [ -d "$cargo_bin" ] && PATH="$cargo_bin:$PATH" ;; esac
 
 [ "$(uname -s)" = Linux ] || { echo "error: this installs on Linux; on macOS and Windows use the app from the GitHub release" >&2; exit 1; }
 data=${XDG_DATA_HOME:-$HOME/.local/share}

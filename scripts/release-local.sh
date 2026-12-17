@@ -32,6 +32,9 @@
 # wasm-bindgen and npm (as for the web app), and ssh + rsync for a remote host.
 set -eu
 cd "$(dirname "$0")/.."
+# Tools from `cargo install` (wasm-bindgen, cargo-zigbuild), even if this shell's PATH lacks them.
+cargo_bin=${CARGO_HOME:-$HOME/.cargo}/bin
+case ":$PATH:" in *":$cargo_bin:"*) ;; *) [ -d "$cargo_bin" ] && PATH="$cargo_bin:$PATH" ;; esac
 
 HOST=${VOLERY_DEPLOY_HOST:-pi}
 ARCHES=${VOLERY_DEVICE_ARCHES:-x86_64 aarch64}
