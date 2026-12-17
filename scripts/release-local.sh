@@ -8,8 +8,9 @@
 #   scripts/release-local.sh --build    build and sign only (into dist-local/), don't deploy
 #
 # Settings (environment):
-#   VOLERY_RELEASE_KEY   your release key file (from `volery-release keygen`). Required:
-#                        devices only install releases signed with it.
+#   VOLERY_RELEASE_KEY   your release key file (from `volery-release keygen`); default
+#                        ~/.config/volery-release/release.key. Devices only install
+#                        releases signed with it: keep a copy somewhere safe.
 #   VOLERY_DEPLOY_HOST   where the server runs, for ssh (default: pi). `local`
 #                        uses Docker on this machine (for testing).
 #   VOLERY_DEVICE_ARCHES Linux CPU types to build voleryd for (default: "x86_64 aarch64").
@@ -72,8 +73,15 @@ if ! command -v zig >/dev/null 2>&1 && [ -z "${CARGO_ZIGBUILD_ZIG_PATH:-}" ] && 
   export CARGO_ZIGBUILD_ZIG_PATH="$HOME/.local/bin/python-zig"
 fi
 
-KEY=${VOLERY_RELEASE_KEY:-}
-[ -n "$KEY" ] && [ -f "$KEY" ] || die "set VOLERY_RELEASE_KEY to your release key file (make one with: volery-release keygen <file>)"
+KEY=${VOLERY_RELEASE_KEY:-$HOME/.config/volery-release/release.key}
+if [ ! -f "$KEY" ]; then
+  echo "error: there's no release key at $KEY." >&2
+  echo "Make one (once), then run this again:" >&2
+  echo "  cargo build --release -p voleryd --bin volery-release" >&2
+  echo "  mkdir -p \"$(dirname "$KEY")\" && target/release/volery-release keygen \"$KEY\"" >&2
+  echo "Or set VOLERY_RELEASE_KEY to where yours is." >&2
+  exit 1
+fi
 V=$(version)
 
 # Where the server runs decides its CPU type.

@@ -236,8 +236,10 @@ The Docker image and GitHub releases aren't signed. To use signed upgrades with 
 `scripts/release-local.sh` puts a release on your server and Linux devices in a few minutes, without waiting for GitHub to build it. It builds the web app, the server and a static `voleryd` for Linux x86_64 and ARM on this machine, signs them with your release key, copies them to the server's host over SSH, builds an image there from them (nothing is compiled there), and restarts the server on it.
 
 ```bash
-VOLERY_RELEASE_KEY=/media/usb/volery-release.key scripts/release-local.sh --bump
+scripts/release-local.sh --bump
 ```
+
+- The key is read from `~/.config/volery-release/release.key`, or from `VOLERY_RELEASE_KEY` if you set it.
 
 - `--bump` raises the patch version first (commit that afterwards); without it the version in `Cargo.toml` is released. `--build` only builds and signs into `dist-local/`.
 - `VOLERY_DEPLOY_HOST` is the SSH host running the server with Docker Compose (default `pi`). The script finds the running Volery container and its compose files itself, and adds `volery-local.override.yml` next to them, which pins the new image and sets `VOLERY_RELEASE_PUBKEY`. Running your usual `docker compose up -d` without that file goes back to the published image.

@@ -36,6 +36,9 @@ fn main() {
             if Path::new(path).exists() {
                 die(format!("{path} exists; refusing to overwrite a release key"));
             }
+            if let Some(dir) = Path::new(path).parent().filter(|d| !d.as_os_str().is_empty() && !d.is_dir()) {
+                die(format!("the folder {} doesn't exist; create it first (mkdir -p {})", dir.display(), dir.display()));
+            }
             let k = SigningKey::generate().unwrap_or_else(|e| die(e));
             write_secret(path, &hex::encode(k.seed()));
             println!("{}", hex::encode(k.verifying_key().as_bytes()));
