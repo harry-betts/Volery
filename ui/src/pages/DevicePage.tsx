@@ -299,7 +299,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 const rowControl = "h-[50px] min-w-0 flex-1 truncate bg-transparent text-right text-[15.5px] text-muted outline-none [text-align-last:right] placeholder:text-muted/70";
 
 /** What a new chat can start from (from "Start a new chat" links on ended chats). */
-type NewChatSeed = { agent?: string; cwd?: string; text?: string };
+export type NewChatSeed = { agent?: string; cwd?: string; text?: string; readOnly?: boolean };
 // Images to carry into the next new chat: too big for the history entry, so kept here.
 let seedImages: Attachment[] = [];
 
@@ -338,7 +338,7 @@ function NewChat({ device }: { device: string }) {
   const [agent, setAgent] = useState(seed.agent ?? last.agent);
   const [cwd, setCwd] = useState(seed.cwd ?? "");
   const [branch, setBranch] = useState("");
-  const [readOnly, setReadOnly] = useState(false);
+  const [readOnly, setReadOnly] = useState(seed.readOnly ?? false);
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const phone = usePhone();

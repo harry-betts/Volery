@@ -625,6 +625,7 @@ impl Daemon {
             version: env!("CARGO_PKG_VERSION").into(),
             load: config::load(),
             policy: self.policy(),
+            health: config::health(),
         };
         self.slot("status", p).await;
     }

@@ -12,6 +12,7 @@ import { type ConnectionState, type CoreEvent, type EnrolPending, type Me, type 
 import type { AgentInfo } from "../generated/AgentInfo";
 import type { DevicePolicy } from "../generated/DevicePolicy";
 import type { Load } from "../generated/Load";
+import type { Health } from "../generated/Health";
 import type { Payload } from "../generated/Payload";
 import type { PendingApproval } from "../generated/PendingApproval";
 import type { TaskOrigin } from "../generated/TaskOrigin";
@@ -26,6 +27,8 @@ export interface DeviceInfo {
   version: string;
   load: Load | null;
   policy: DevicePolicy;
+  /** Uptime, free disk, failed services, updates waiting (voleryd 0.1.17+). */
+  health?: Health;
   at: number;
 }
 
@@ -599,7 +602,9 @@ function onSlot(ev: CoreEvent) {
   if (ev.fromRole !== "device") return;
   const dev = ev.from;
   if (p.type === "device_info") {
-    setState((s) => ({ info: { ...s.info, [dev]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load, policy: p.policy, at: ev.ts } } }));
+    setState((s) => ({
+      info: { ...s.info, [dev]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load, policy: p.policy, health: p.health, at: ev.ts } },
+    }));
   } else if (p.type === "live_sessions") {
     setState((s) => {
       const deviceLive = { ...s.deviceLive, [dev]: Object.fromEntries(p.sessions.map((x) => [x.id, x.state])) };

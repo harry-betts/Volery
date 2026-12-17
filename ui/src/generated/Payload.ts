@@ -5,6 +5,7 @@ import type { Attachment } from "./Attachment";
 import type { Decision } from "./Decision";
 import type { DevicePolicy } from "./DevicePolicy";
 import type { FileDiff } from "./FileDiff";
+import type { Health } from "./Health";
 import type { LiveSession } from "./LiveSession";
 import type { Load } from "./Load";
 import type { NoteEntry } from "./NoteEntry";
@@ -295,7 +296,11 @@ load: Load | null,
 /**
  * The policy currently in force (after local restrictions).
  */
-policy: DevicePolicy, } | { "type": "policy_update", 
+policy: DevicePolicy, 
+/**
+ * What an admin wants to know about the machine (voleryd 0.1.17+).
+ */
+health?: Health, } | { "type": "policy_update", 
 /**
  * The policy.
  */

@@ -258,6 +258,10 @@ pub enum Payload {
         load: Option<Load>,
         /// The policy currently in force (after local restrictions).
         policy: DevicePolicy,
+        /// What an admin wants to know about the machine (voleryd 0.1.17+).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        health: Option<Health>,
     },
     /// New policy for a device (slot `policy`, sent by an admin browser).
     PolicyUpdate {
@@ -573,6 +577,27 @@ pub struct Load {
     pub mem: u8,
     /// Root filesystem used.
     pub disk: u8,
+}
+
+/// A machine's health, beyond its load: what an admin would check first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct Health {
+    /// Seconds since boot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub uptime_secs: Option<u64>,
+    /// Free space on the root filesystem, bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub disk_free_bytes: Option<u64>,
+    /// systemd units in a failed state.
+    #[serde(default)]
+    pub failed_services: Vec<String>,
+    /// OS package updates waiting (None: unknown, e.g. no supported package manager).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub updates: Option<u32>,
 }
 
 /// What a device allows (DESIGN.md §9). Enforced by the daemon; a local file can

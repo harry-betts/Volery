@@ -1,7 +1,10 @@
 import clsx from "clsx";
 import { Layers, Cpu, Plus, Server, Sparkles } from "lucide-react";
-import { useState } from "react";
-import { Link } from "react-router";
+import { useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { bytes, problemsFor, uptime } from "../lib/health";
+import { newChatPath } from "../lib/ios";
+import type { NewChatSeed } from "./DevicePage";
 import { AddDevice } from "../components/AddDevice";
 import { Badge, Button, Empty, Meter, PageHeader, StatusDot } from "../components/ui";
 import { liveDevices, pendingApprovals, timeAgo, useStore } from "../lib/store";
@@ -13,7 +16,26 @@ function DeviceCard({ id }: { id: string }) {
   const note = useStore((s) => s.notes[id]);
   const working = useStore((s) => Object.values(s.sessions).some((x) => x.device === id && x.status === "working"));
   const approvals = useStore((s) => pendingApprovals(s).filter((a) => a.session.device === id).length);
+  const infos = useStore((s) => s.info);
+  const onlineSet = useStore((s) => s.online);
+  const problems = useMemo(() => problemsFor(infos, onlineSet, id), [infos, onlineSet, id]);
+  const lastChat = useStore((s) =>
+    Math.max(
+      0,
+      ...Object.values(s.sessions)
+        .filter((x) => x.device === id && x.agent !== "terminal")
+        .map((x) => x.lastActivity),
+    ),
+  );
+  const navigate = useNavigate();
   if (!d) return null;
+  const h = info?.health;
+  const facts = [
+    h?.uptime_secs !== undefined && `Up ${uptime(h.uptime_secs)}`,
+    h?.disk_free_bytes !== undefined && `${bytes(h.disk_free_bytes)} free`,
+    h?.updates === 0 && "Up to date",
+    lastChat > 0 && `Last chat ${timeAgo(lastChat)}`,
+  ].filter(Boolean) as string[];
   const Icon = info?.os.toLowerCase().includes("raspberry") ? Cpu : Server;
 
   return (
@@ -43,6 +65,32 @@ function DeviceCard({ id }: { id: string }) {
           <Meter label="Memory" value={info.load.mem} />
           <Meter label="Disk" value={info.load.disk} />
         </div>
+      )}
+
+      {online && facts.length > 0 && <p className="mt-3 text-[12.5px] text-muted">{facts.join(" · ")}</p>}
+
+      {problems.length > 0 && (
+        <ul className="mt-3 flex flex-col gap-1.5">
+          {problems.map((p) => (
+            <li key={p.id} className="flex items-center gap-2 text-[13px]">
+              <span className={clsx("size-2 shrink-0 rounded-full", p.severity === "danger" ? "bg-danger" : p.severity === "warn" ? "bg-warn" : "bg-accent")} />
+              <span className={clsx("min-w-0 flex-1 truncate", p.severity === "danger" ? "text-danger" : "text-fg-soft")}>{p.text}</span>
+              {p.prompt && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    navigate(newChatPath(id), { state: { text: p.prompt, readOnly: true } satisfies NewChatSeed });
+                  }}
+                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[12.5px] font-medium text-accent hover:bg-accent-soft"
+                >
+                  Ask an agent
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
 
       <div className="min-h-4 flex-1" />

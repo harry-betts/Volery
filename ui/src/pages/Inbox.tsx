@@ -2,12 +2,15 @@
 // Needs approval → waiting for your reply → running → recently finished.
 
 import clsx from "clsx";
+import { useMemo } from "react";
 import { CheckCheck, Inbox as InboxIcon, Layers, SquarePen } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { Suggestions } from "../components/Suggestions";
 import { DEVICE_PROMPTS, FLEET_PROMPTS } from "../lib/prompts";
 import { newChatPath } from "../lib/ios";
 import type { NewTaskSeed } from "./Tasks";
+import type { NewChatSeed } from "./DevicePage";
+import { attention } from "../lib/health";
 import { PermissionCard } from "../components/Chat";
 import { useNewChat } from "../components/NewChat";
 import { Button, Empty, PageHeader, StatusDot } from "../components/ui";
@@ -107,7 +110,18 @@ export function Inbox() {
   /** A suggestion: to all devices when there are several, else to the one. */
   const ask = (text: string) =>
     deviceCount > 1 ? navigate("/tasks/new", { state: { text } satisfies NewTaskSeed }) : devices[0] && navigate(newChatPath(devices[0].id), { state: { text } });
-  const empty = approvals.length + reply.length + running.length + finished.length === 0;
+  const infos = useStore((s) => s.info);
+  const onlineSet = useStore((s) => s.online);
+  const problems = useMemo(
+    () =>
+      attention(
+        infos,
+        onlineSet,
+        devices.map((d) => d.id),
+      ),
+    [infos, onlineSet, devices],
+  );
+  const empty = problems.length + approvals.length + reply.length + running.length + finished.length === 0;
   const [startChat, newChatDialog] = useNewChat();
 
   return (
@@ -147,6 +161,28 @@ export function Inbox() {
       )}
       {empty ? null : (
         <div className="flex flex-col gap-8">
+          <Section title="Needs attention" count={problems.length}>
+            <div className="flex flex-col">
+              {problems.map((p) => (
+                <div key={p.id} className="flex items-center gap-3 rounded-lg px-3 py-2.5 hover:bg-surface-2">
+                  <span className={clsx("size-2 shrink-0 rounded-full", p.severity === "danger" ? "bg-danger" : "bg-warn")} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[14.5px] text-fg phone:text-[16px]">{p.text}</div>
+                    <div className="text-[13px] text-muted">{devices.find((d) => d.id === p.device)?.name}</div>
+                  </div>
+                  {p.prompt ? (
+                    <Button size="sm" onClick={() => navigate(newChatPath(p.device), { state: { text: p.prompt, readOnly: true } satisfies NewChatSeed })}>
+                      Ask an agent
+                    </Button>
+                  ) : (
+                    <Link to={`/device/${p.device}/settings`} className="shrink-0 text-[13px] font-medium text-accent hover:underline">
+                      Device settings
+                    </Link>
+                  )}
+                </div>
+              ))}
+            </div>
+          </Section>
           <Section title="Needs your approval" count={approvals.length}>
             <div className="flex flex-col gap-5 px-3">
               {approvals.map(({ session, item }) => (

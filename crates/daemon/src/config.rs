@@ -824,6 +824,66 @@ pub fn load() -> Option<Load> {
     })
 }
 
+/// The machine's health: uptime, free disk, failed services, pending updates.
+/// Cheap parts are read each time; the update count is refreshed in the
+/// background every few hours (it asks the package manager).
+pub fn health() -> Option<volery_protocol::payload::Health> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let uptime_secs = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| s as u64);
+    let disk_free_bytes = std::process::Command::new("df")
+        .args(["-Pk", "/"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok())
+        .map(|kb| kb * 1024);
+    let failed_services = std::process::Command::new("systemctl")
+        .args(["--failed", "--no-legend", "--plain", "--no-pager"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_whitespace().next().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    Some(volery_protocol::payload::Health { uptime_secs, disk_free_bytes, failed_services, updates: pending_updates() })
+}
+
+/// The last count of pending OS updates, refreshed in the background when stale.
+fn pending_updates() -> Option<u32> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::Instant, Option<u32>, bool)>> = Mutex::new(None);
+    const EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let (at, count, running) = c.unwrap_or((std::time::Instant::now() - EVERY - std::time::Duration::from_secs(1), None, false));
+    if at.elapsed() >= EVERY && !running {
+        *c = Some((at, count, true));
+        std::thread::spawn(|| {
+            let n = count_updates();
+            *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), n, false));
+        });
+    }
+    count
+}
+
+/// Pending package updates from the package manager's local view (no refresh,
+/// nothing installed): apt, pacman (checkupdates if present) or dnf.
+fn count_updates() -> Option<u32> {
+    let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok();
+    if let Some(o) = run("apt-get", &["-s", "-o", "Debug::NoLocking=1", "upgrade"]).filter(|o| o.status.success()) {
+        return Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("Inst ")).count() as u32);
+    }
+    // checkupdates: exit 2 means "none"; it uses a copy of the sync database.
+    if let Some(o) = run("checkupdates", &[]).filter(|o| o.status.success() || o.status.code() == Some(2)) {
+        return Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count() as u32);
+    }
+    if let Some(o) = run("pacman", &["-Qu"]).filter(|o| o.status.success() || o.status.code() == Some(1)) {
+        return Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| !l.trim().is_empty()).count() as u32);
+    }
+    // dnf check-update: exit 100 with the list, 0 with none.
+    if let Some(o) = run("dnf", &["-q", "--cacheonly", "check-update"]).filter(|o| matches!(o.status.code(), Some(0 | 100))) {
+        return Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.split_whitespace().count() == 3).count() as u32);
+    }
+    None
+}
+
 /// Resolves a requested working directory against policy. `allowed` empty means
 /// "the home directory and below".
 pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, String> {
