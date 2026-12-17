@@ -36,7 +36,7 @@ On Windows, `voleryd` only runs while you're signed in. For an always-on device,
 ## What the installer does
 
 1. Downloads `voleryd` from your server, or the same version from the [GitHub releases](https://github.com/harry-betts/Volery/releases) if your server has no build for this machine.
-2. Checks it against `SHA256SUMS` and checks that it runs.
+2. Checks it against `SHA256SUMS` (and stops if there are none) and checks that it runs.
 3. Asks to join your account and shows the safety code.
 4. Sets `voleryd` to start on its own:
    - **Linux**: a systemd user service, with lingering on so it runs after you log out and starts at boot. It saves your current `PATH` to find your agents.
@@ -54,6 +54,7 @@ On Linux and macOS, put these before `sh`: `... | VOLERY_SERVER=https://volery.e
 |---|---|
 | `VOLERY_PREFIX` | Where the program goes. Default: `~/.local/bin` (Windows: `%LOCALAPPDATA%\Programs\Volery`). |
 | `VOLERY_HOME` | Where keys and state go. Default: `~/.config/volery` (Windows: `%APPDATA%\Volery`). |
+| `VOLERY_ALLOW_UNVERIFIED=1` | Install even if the server has no `SHA256SUMS` to check the download against. |
 | `VOLERY_NO_SERVICE=1` | Don't set up the service or scheduled task. You run `voleryd run` yourself. |
 | `VOLERY_RELEASES` | Where to download from when your server has no build for this machine. Default: GitHub releases. |
 

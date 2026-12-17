@@ -151,6 +151,7 @@ Environment variables read by the server:
 | `VOLERY_QUOTA_MB` | `0` | Stored megabytes allowed per account. `0` means unlimited. Live streaming doesn't count. |
 | `VOLERY_RELEASE_PUBKEY` | none | Your release signing public key. See [Sign your releases](#sign-your-releases). |
 | `VOLERY_METRICS_TOKEN` | none | Turns on [metrics](#monitoring). At least 16 characters. |
+| `VOLERY_TRUSTED_PROXY` | off | `1`: the reverse proxy is on a private address rather than on this machine (Docker), so believe its `X-Forwarded-For`. The compose file sets it. Don't set it if clients can reach the server directly. |
 | `VOLERY_PUSH_CONTACT` | `mailto:push@volery.invalid` | How push services can contact you. Set a real `mailto:` address for notifications on Safari and iOS. |
 | `RUST_LOG` | `info` | Log level. Logs contain ids, never message content. |
 
@@ -274,6 +275,22 @@ To restore:
 1. Stop the server.
 2. Replace the database file with the backup, and delete any `volery.db-wal` and `volery.db-shm` files next to it.
 3. Start the server.
+
+A restore takes the server back in time. Anything that changed after the backup is undone there, but browsers and devices remember the newest device list they've seen and refuse an older one. If you added or removed a browser or device since the backup, they'll say the server offered an older list: restore a newer backup if you have one, otherwise sign in again with your recovery key and add the devices again.
+
+## Accounts
+
+See the accounts on your server, or delete one (its devices, browsers and stored history go with it):
+
+```bash
+VOLERY_DB=/var/lib/volery/volery.db volery-server accounts
+```
+
+```bash
+VOLERY_DB=/var/lib/volery/volery.db volery-server delete-account <id>
+```
+
+With Docker, put `docker compose -f deploy/docker-compose.yml exec volery` in front.
 
 ## Monitoring
 

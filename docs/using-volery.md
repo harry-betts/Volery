@@ -18,7 +18,7 @@ The sidebar has:
 
 The home page, with everything from every device:
 
-- **Needs attention**: only what's worth interrupting you for: failed services, a disk 95% full or more, no agent signed in, and scheduled checks that found something. Click one to open a read-only chat with the question filled in (or, for a check, what it found). With nothing wrong, the section isn't shown.
+- **Needs attention**: only what's worth interrupting you for: failed services, a disk 95% full or more, a device that's been offline for over an hour, no agent signed in, and scheduled checks that found something. Click one to open a read-only chat with the question filled in (or, for a check, what it found). With nothing wrong, the section isn't shown.
 - **Needs your approval**: requests you can answer there.
 - **Waiting for your reply**: finished chats you haven't read.
 - **Running**: chats and tasks working now.
@@ -106,6 +106,8 @@ A device can look itself over on a schedule and tell you only when something's w
 - **Tell me**: only when it finds a problem, or after every run.
 - **Also add it to** your other online devices.
 
+The time of day is the device's clock; the list shows it in your time too. Past runs are under **Earlier runs**, including ones that couldn't run. If the device was off at the time, the check runs when it's back.
+
 The device runs the check itself, even with no browser open. A problem sends a notification and shows under **Needs attention**; **Run now** runs it straight away. Check chats are labelled **Scheduled check** in the device's chat list and don't fill the inbox.
 
 ## Manage your chats
@@ -185,6 +187,8 @@ Admins change roles or remove browsers under **Settings → Browsers and apps**.
 ## Keep your recovery key safe
 
 The recovery key is the only way back in if you lose every linked browser. On a new browser, choose **Use a recovery key**.
+
+To make sure the key you wrote down is right, choose **Check that the key you saved works** under **Settings → Recovery key**. It's checked in the browser and isn't sent anywhere.
 
 Volery doesn't store it and can't reset it. Keep it offline, for example in a password manager or on paper.
 

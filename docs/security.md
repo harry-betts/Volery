@@ -48,7 +48,9 @@ Agents run with the permissions of the user that runs `voleryd`.
 - whether requests are asked, allowed or denied, separately for your chats and the orchestrator's
 - which kinds of request are always allowed (by default: reading, searching and thinking)
 
-"Deny without asking" overrides any earlier "allow for this chat". The always-allowed kinds are still allowed.
+"Deny without asking" overrides any earlier "allow for this chat". The always-allowed kinds are still allowed. Commands that look dangerous (see below) are asked about even when **Run commands** is always allowed.
+
+**Read-only chats, tasks and scheduled checks** start the agent in its own read-only or plan mode, refuse to start if it has none, and deny every request to edit, run, delete or move. A task's read-only flag is part of what your browser signs in the grant. Read-only still depends on the agent asking before it acts, so it isn't a sandbox. A device on an older `voleryd` doesn't enforce it, and the app doesn't offer it there.
 
 For chats started by a task, "ask" means "ask about what looks dangerous" unless you choose **Ask me about everything**. The device decides from the command or path, using a list (`crates/daemon/src/danger.rs`). **It catches mistakes. It isn't a sandbox, and a determined agent can write a command the list doesn't recognise.**
 
@@ -130,7 +132,7 @@ The same Rust code runs on machines, on the server and, as WebAssembly, in the b
 - Every envelope is signed by its sender. The server checks the signature against the device list before storing or forwarding, and so does every recipient.
 - The header is signed and authenticated but not encrypted. It holds the protocol version, suite, a unique id, the account, sender, recipients, chat id, key epoch, message kind, slot name and a timestamp.
 - The payload is padded to 256 B, 1 KiB, 4 KiB, 16 KiB or 64 KiB (then multiples of 64 KiB) before encryption.
-- **Replays:** the server refuses a repeated envelope id, and recipients ignore ids they've seen.
+- **Replays:** the server refuses a repeated envelope id. Machines also keep the ids of messages that do something (open a chat, send a prompt, answer an approval, run a command) on disk and refuse them if they come again or are too old, so a server can't replay them.
 - **Ordering:** the server orders messages within a chat. A malicious server could withhold or reorder them, but not alter or forge them. Recipients notice gaps by index and fetch what's missing.
 - Only a chat's opener and its machine may hand out new chat keys, and a chat has exactly one opening.
 
@@ -159,6 +161,7 @@ The same Rust code runs on machines, on the server and, as WebAssembly, in the b
 ### On the machine
 
 - `voleryd` and its helper `sessiond` talk over local connections only their own user can open: a Unix socket with mode `0600` on Linux and macOS, and on Windows a named pipe that refuses remote clients and is open only to its creator and SYSTEM.
+- The socket has no further password: anything already running as `voleryd`'s user can use it (and could read `voleryd`'s keys anyway).
 - The orchestrator agent reaches its fleet tools with a per-chat secret passed in its environment.
 - Device output given to the orchestrator is labelled as untrusted data. Agent Markdown is sanitised before the browser shows it.
 
@@ -172,7 +175,7 @@ The same Rust code runs on machines, on the server and, as WebAssembly, in the b
 
 - Connections are rate-limited from before sign-in and capped per browser or machine. Clients that can't keep up are disconnected.
 - `VOLERY_QUOTA_MB` sets an optional storage quota per account.
-- Behind a reverse proxy on the same machine, the server uses the last `X-Forwarded-For` entry and ignores earlier ones, which the client controls. For public servers, also rate-limit new connections per IP at the proxy.
+- Behind a reverse proxy on the same machine (or on a private address, with `VOLERY_TRUSTED_PROXY=1`), the server uses the last `X-Forwarded-For` entry and ignores earlier ones, which the client controls. For public servers, also rate-limit new connections per IP at the proxy.
 
 ### Tests
 
