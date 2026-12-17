@@ -17,11 +17,12 @@ import {
   Trash2,
   X,
   Eye,
+  ScrollText,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
-import { ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../components/Chat";
+import { ChatChanges, ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { BackButton } from "../components/BackButton";
 import { SignIn } from "../components/SignIn";
@@ -37,6 +38,7 @@ import { DeviceSettings } from "./DeviceSettings";
 import type { NewTaskSeed } from "./Tasks";
 import { Suggestions } from "../components/Suggestions";
 import { ReadOnlyToggle } from "../components/ReadOnlyToggle";
+import { DeviceActivity } from "./DeviceActivity";
 import { DEVICE_PROMPTS } from "../lib/prompts";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
@@ -840,6 +842,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             )}
           >
             <ChatItems session={session} agentName={name} onResend={embedded ? undefined : resend} />
+            <ChatChanges session={session} />
           </div>
         </div>
         {embedded ? (
@@ -948,7 +951,7 @@ export function DevicePage() {
     // One screen at a time: the device's chats, then a chat, a new chat, its terminal or its settings.
     if (session) return <SessionView key={session.id} session={session} />;
     const home = !sid && !tab;
-    const title = tab === "terminal" ? "Terminal" : tab === "settings" ? "Device settings" : tab === "new" ? "New chat" : null;
+    const title = tab === "terminal" ? "Terminal" : tab === "settings" ? "Device settings" : tab === "activity" ? "Activity" : tab === "new" ? "New chat" : null;
     return (
       <div className="flex h-full flex-col">
         <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border bg-surface pl-0.5 pr-1.5">
@@ -964,6 +967,11 @@ export function DevicePage() {
               device.orchestratorHost && <p className="truncate text-[12.5px] text-muted">Hosts tasks</p>
             )}
           </div>
+          {home && (
+            <Link to={`/device/${id}/activity`} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label={`What agents did on ${device.name}`}>
+              <ScrollText className="size-[22px]" />
+            </Link>
+          )}
           {home && admin && (
             <Link to={`/device/${id}/terminal`} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label={`A terminal on ${device.name}`}>
               <SquareTerminal className="size-[22px]" />
@@ -977,6 +985,10 @@ export function DevicePage() {
         </header>
         {tab === "terminal" ? (
           <DeviceTerminal device={id} name={device.name} online={online} admin={admin} />
+        ) : tab === "activity" ? (
+          <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
+            <DeviceActivity id={id} online={online} />
+          </div>
         ) : tab === "settings" ? (
           <div className="min-h-0 flex-1 overflow-y-auto pb-[env(safe-area-inset-bottom)]">
             <DeviceSettings id={id} />
@@ -1032,6 +1044,13 @@ export function DevicePage() {
         >
           <MessageSquarePlus className="size-4" /> <span className="hidden sm:inline">New chat</span>
         </Link>
+        <Link
+          to={tab === "activity" ? `/device/${id}` : `/device/${id}/activity`}
+          className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px]", tab === "activity" ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
+          title={`What agents did on ${device.name}`}
+        >
+          <ScrollText className="size-4" /> <span className="hidden sm:inline">Activity</span>
+        </Link>
         {admin && (
           <Link
             to={tab === "terminal" ? `/device/${id}` : `/device/${id}/terminal`}
@@ -1050,6 +1069,10 @@ export function DevicePage() {
       </div>
       {tab === "terminal" ? (
         <DeviceTerminal device={id} name={device.name} online={online} admin={admin} />
+      ) : tab === "activity" ? (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <DeviceActivity id={id} online={online} />
+        </div>
       ) : tab === "settings" ? (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <DeviceSettings id={id} />

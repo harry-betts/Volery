@@ -92,6 +92,10 @@ pub(crate) struct Live {
     held: Vec<ToSessiond>,
     /// A read-only chat: requests to change anything are denied.
     read_only: bool,
+    /// The chat's title, for the activity log.
+    title: String,
+    /// What each open approval request is about, for the activity log.
+    asked: HashMap<String, String>,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -121,6 +125,8 @@ struct PersistedSession {
     children: Vec<PersistedChild>,
     #[serde(default)]
     read_only: bool,
+    #[serde(default)]
+    title: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -433,6 +439,7 @@ impl Daemon {
                 task_children: l.task.as_ref().map_or(0, |t| t.children),
                 task_expired: l.task.as_ref().is_some_and(|t| t.expired),
                 read_only: l.read_only,
+                title: l.title.clone(),
                 children: self
                     .children
                     .iter()
@@ -505,6 +512,8 @@ impl Daemon {
                     preparing: false,
                     held: vec![],
                     read_only: p.read_only,
+                    title: p.title,
+                    asked: HashMap::new(),
                 },
             );
         }
@@ -539,6 +548,21 @@ impl Daemon {
     pub(crate) async fn record(&mut self, sid: &Id, payload: Payload) {
         let me = &self.me;
         let Some(live) = self.sessions.get_mut(sid) else { return };
+        // The device's activity log: commands, file changes and approval decisions.
+        let asked = match &payload {
+            Payload::PermissionRequest { request_id, summary, .. } => {
+                live.asked.insert(request_id.clone(), summary.clone());
+                None
+            }
+            Payload::PermissionResolved { request_id, .. } => live.asked.remove(request_id),
+            _ => None,
+        };
+        if live.agent != crate::terminal::AGENT_ID
+            && let Some((kind, summary, status, detail)) = crate::activity::entry_for(&payload, asked.as_deref())
+        {
+            let e = crate::activity::Entry { at: now_s(), session: hex(sid), chat: live.title.clone(), kind, summary, status, detail };
+            crate::activity::append(&self.paths.dir, &e);
+        }
         match live.sess.seal(me, &payload) {
             Ok(env) => self.outbox.push_back(env),
             Err(e) => tracing::error!("seal failed: {e}"),
@@ -954,16 +978,19 @@ impl Daemon {
                 preparing: false,
                 held: vec![],
                 read_only: false,
+                title: String::new(),
+                asked: HashMap::new(),
             },
         );
 
-        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, read_only, .. } = payload else {
+        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, read_only, title, .. } = payload else {
             self.end_with_error(sid, "This chat couldn't start: the device got an unexpected first message. Try starting it again.".into()).await;
             return;
         };
         let read_only = read_only.unwrap_or(false);
         if let Some(l) = self.sessions.get_mut(&sid) {
             l.read_only = read_only;
+            l.title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| prompt.lines().next().unwrap_or("").chars().take(80).collect());
         }
         let policy = self.policy();
         // Chats only: a person's terminal is how they fix a busy machine, so it neither counts nor is limited.

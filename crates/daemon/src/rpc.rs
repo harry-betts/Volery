@@ -59,6 +59,13 @@ impl Daemon {
             self.rpc_reply(from, id, result, false).await;
             return;
         }
+        if method == "activity.list" {
+            let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
+            let before = params.get("before").and_then(Value::as_u64);
+            let result = Ok(crate::activity::list(&self.paths.dir, limit, before));
+            self.rpc_reply(from, id, result, false).await;
+            return;
+        }
         if method.starts_with("always_allow.") {
             let dir = &self.paths.dir;
             let result = match method.as_str() {

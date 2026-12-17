@@ -15,6 +15,7 @@
 //! `--home <dir>`) to change the state directory, `RUST_LOG=debug` for verbose logs.
 
 mod acp;
+mod activity;
 mod agent;
 mod byok;
 mod config;
