@@ -96,6 +96,9 @@ pub(crate) struct Live {
     title: String,
     /// What each open approval request is about, for the activity log.
     asked: HashMap<String, String>,
+    /// Started for this scheduled check (its id), and what the agent has said so far.
+    schedule: Option<String>,
+    schedule_text: String,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -208,6 +211,10 @@ fn allow_key(kind: &str, summary: &str) -> String {
 
 fn hex(id: &Id) -> String {
     volery_core::id_hex(id)
+}
+
+pub(crate) fn now_secs() -> u64 {
+    now_s()
 }
 
 fn now_s() -> u64 {
@@ -514,6 +521,8 @@ impl Daemon {
                     read_only: p.read_only,
                     title: p.title,
                     asked: HashMap::new(),
+                    schedule: None,
+                    schedule_text: String::new(),
                 },
             );
         }
@@ -557,6 +566,11 @@ impl Daemon {
             Payload::PermissionResolved { request_id, .. } => live.asked.remove(request_id),
             _ => None,
         };
+        if live.schedule.is_some()
+            && let Payload::AgentMessage { text, parent: None } = &payload
+        {
+            live.schedule_text.push_str(text);
+        }
         if live.agent != crate::terminal::AGENT_ID
             && let Some((kind, summary, status, detail)) = crate::activity::entry_for(&payload, asked.as_deref())
         {
@@ -837,7 +851,10 @@ impl Daemon {
                     if status_ticks % 10 == 1 {
                         self.refresh_sign_in();
                     }
-                    if self.conn.is_some() { self.publish_status().await }
+                    if self.conn.is_some() {
+                        self.run_due_schedules().await;
+                        self.publish_status().await
+                    }
                 }
                 _ = tokio::signal::ctrl_c() => {
                     tracing::info!("stopping (sessions keep running in sessiond)");
@@ -981,6 +998,8 @@ impl Daemon {
                 read_only: false,
                 title: String::new(),
                 asked: HashMap::new(),
+                schedule: None,
+                schedule_text: String::new(),
             },
         );
 
@@ -1381,8 +1400,15 @@ impl Daemon {
                 }
                 self.rotate(&sid).await;
                 self.publish_sessions().await;
+                // A scheduled check: its first turn is its answer.
+                if queued == 0 && self.sessions.get(&sid).is_some_and(|l| l.schedule.is_some()) {
+                    self.finish_schedule(sid, None).await;
+                }
             }
             SessEvent::Ended { reason } => {
+                if self.sessions.get(&sid).is_some_and(|l| l.schedule.is_some()) {
+                    self.finish_schedule(sid, Some(reason.clone())).await;
+                }
                 // A sign-in terminal finished: check whether it worked.
                 if self.sessions.get(&sid).is_some_and(|l| l.login_for.is_some()) {
                     self.refresh_sign_in();
@@ -1489,5 +1515,97 @@ impl Daemon {
         }
         self.persist_sessions();
         self.publish_sessions().await;
+    }
+}
+
+/// Scheduled checks (see `schedules.rs`): started here, on this device, in a read-only chat.
+impl Daemon {
+    /// Starts every check that's due.
+    pub(crate) async fn run_due_schedules(&mut self) {
+        let (now, offset) = (now_s(), crate::schedules::local_offset());
+        let due: Vec<String> = crate::schedules::load(&self.paths.dir).into_iter().filter(|s| crate::schedules::due(s, now, offset)).map(|s| s.id).collect();
+        for id in due {
+            if let Err(e) = self.run_schedule(&id).await {
+                tracing::warn!(schedule = %id, "scheduled check didn't start: {e}");
+                crate::schedules::finished(&self.paths.dir, &id, now, "failed", &e, "");
+            }
+        }
+    }
+
+    /// Starts one check now; returns its chat (hex).
+    pub(crate) async fn run_schedule(&mut self, id: &str) -> Result<String, String> {
+        let s = crate::schedules::load(&self.paths.dir).into_iter().find(|s| s.id == id).ok_or("That scheduled check doesn't exist any more.")?;
+        let agents = self.agent_list();
+        // The agent the check names, and no other (it may not be one that should run unattended);
+        // none named: the device's first agent that's signed in.
+        let agent = if s.agent.is_empty() {
+            agents
+                .iter()
+                .find(|a| a.id != "volery-orchestrator" && a.signed_in != Some(false))
+                .map(|a| a.id.clone())
+                .ok_or("No agent on this device is signed in to run the check.")?
+        } else {
+            agents.iter().find(|a| a.id == s.agent).map(|a| a.id.clone()).ok_or_else(|| format!("The agent {:?} isn't on this device any more.", s.agent))?
+        };
+        let cid = volery_core::new_id().map_err(|e| e.to_string())?;
+        let mut sess = Session::create(self.account, cid, Recipients::endpoint_and_clients(self.me.id)).map_err(|e| e.to_string())?;
+        let open = Payload::SessionOpen {
+            agent,
+            cwd: String::new(),
+            title: Some(s.name.clone()),
+            prompt: format!("{}{}", s.prompt, crate::schedules::STATUS_ASK),
+            origin: None,
+            task: None,
+            workspace: None,
+            start: None,
+            read_only: Some(true),
+            schedule: Some(s.name.clone()),
+        };
+        let targets = session::targets(&self.roster, &[self.me.id]).map_err(|e| e.to_string())?;
+        let env = sess.seal_open(&self.me, &open, &targets).map_err(|e| e.to_string())?;
+        self.outbox.push_back(env);
+        self.flush().await;
+        crate::schedules::started(&self.paths.dir, id, now_s());
+        // The server doesn't send a device its own messages: open it here.
+        self.open_session(cid, sess, None, self.me.id, open).await;
+        match self.sessions.get_mut(&cid) {
+            Some(l) => l.schedule = Some(s.id.clone()),
+            // Refused (too many chats, an agent that isn't allowed): its chat says why.
+            None => {
+                let why = "The check couldn't start; its chat says why (often: the device is already running as many chats as it allows).";
+                crate::schedules::finished(&self.paths.dir, id, now_s(), "failed", why, &hex(&cid));
+                self.publish_status().await;
+                return Err(why.into());
+            }
+        }
+        tracing::info!(check = %s.name, session = %hex(&cid), "scheduled check started");
+        Ok(hex(&cid))
+    }
+
+    /// A check's chat answered (or ended without answering): note the result,
+    /// tell people if it found something, and close the chat.
+    async fn finish_schedule(&mut self, sid: Id, ended: Option<String>) {
+        let Some(l) = self.sessions.get_mut(&sid) else { return };
+        let Some(id) = l.schedule.take() else { return };
+        let text = std::mem::take(&mut l.schedule_text);
+        let (result, summary) = match &ended {
+            Some(reason) => ("failed", format!("The check stopped before it answered ({reason}).")),
+            None => {
+                let (r, s) = crate::schedules::result_of(&text);
+                (r, s)
+            }
+        };
+        crate::schedules::finished(&self.paths.dir, &id, now_s(), result, &summary, &hex(&sid));
+        let only_problems = crate::schedules::load(&self.paths.dir).iter().find(|s| s.id == id).is_none_or(|s| s.only_problems);
+        let name = self.sessions.get(&sid).map(|l| l.title.clone()).unwrap_or_default();
+        if result != "ok" || !only_problems {
+            let title = if result == "ok" { format!("{}: {name} is fine", self.device_name()) } else { format!("{}: {name} found something", self.device_name()) };
+            let url = self.session_url(&sid);
+            self.notify(&title, &summary, &url, &format!("c{}", &hex(&sid)[..12]), result != "ok").await;
+        }
+        if ended.is_none() {
+            self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
+        }
+        self.publish_status().await;
     }
 }

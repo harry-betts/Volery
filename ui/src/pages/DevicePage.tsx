@@ -18,6 +18,7 @@ import {
   X,
   Eye,
   ScrollText,
+  CalendarClock,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -98,7 +99,13 @@ function ChatRow({ x, device }: { x: SessionState; device: string }) {
         </div>
         <div className="mt-0.5 flex items-center gap-2">
           <p className={clsx("line-clamp-2 min-w-0 flex-1 text-[14px] leading-snug", waiting ? "text-warn" : "text-muted")}>
-            {x.task ? "Task orchestrator" : x.openedBy === "orchestrator" ? `Part of a task${preview ? ` · ${preview}` : ""}` : preview || (x.status === "ended" ? "Ended" : " ")}
+            {x.task
+              ? "Task orchestrator"
+              : x.schedule
+                ? "Scheduled check"
+                : x.openedBy === "orchestrator"
+                  ? `Part of a task${preview ? ` · ${preview}` : ""}`
+                  : preview || (x.status === "ended" ? "Ended" : " ")}
           </p>
           {unread && <span className="size-2.5 shrink-0 rounded-full bg-accent" aria-label="Unread" />}
         </div>
@@ -197,7 +204,8 @@ function SessionList({
                 </div>
                 {(x.openedBy === "orchestrator" || x.task) && (
                   <div className="mt-0.5 flex items-center gap-1 pl-[18px] text-[12px] text-muted">
-                    <Sparkles className="size-3" /> {x.task ? "Task orchestrator" : "Part of a task"}
+                    {x.schedule ? <CalendarClock className="size-3" /> : <Sparkles className="size-3" />}{" "}
+                    {x.task ? "Task orchestrator" : x.schedule ? "Scheduled check" : "Part of a task"}
                   </div>
                 )}
               </Link>

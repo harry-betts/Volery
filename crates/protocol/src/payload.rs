@@ -41,6 +41,10 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         read_only: Option<bool>,
+        /// Started by the device for one of its scheduled checks (its name).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        schedule: Option<String>,
     },
     /// A user (or orchestrator) message to the agent.
     Prompt {
@@ -598,6 +602,24 @@ pub struct Health {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub updates: Option<u32>,
+    /// Scheduled checks whose last run found a problem (or didn't finish).
+    #[serde(default)]
+    pub checks: Vec<CheckProblem>,
+}
+
+/// A scheduled check that found something.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct CheckProblem {
+    /// The check's name.
+    pub name: String,
+    /// What it found, in one line.
+    pub summary: String,
+    /// The chat it ran in (hex).
+    pub session: String,
+    /// When it ran (Unix seconds).
+    #[ts(type = "number")]
+    pub at: u64,
 }
 
 /// What a device allows (DESIGN.md §9). Enforced by the daemon; a local file can

@@ -59,6 +59,22 @@ impl Daemon {
             self.rpc_reply(from, id, result, false).await;
             return;
         }
+        if method.starts_with("schedule.") {
+            let dir = self.paths.dir.clone();
+            let result = match method.as_str() {
+                "schedule.list" => Ok(json!({ "schedules": crate::schedules::load(&dir), "utcOffset": crate::schedules::local_offset() })),
+                "schedule.save" | "schedule.remove" | "schedule.run" if !admin => Err("Only an admin can change scheduled checks.".into()),
+                "schedule.save" => crate::schedules::upsert(&dir, params.get("schedule").unwrap_or(&Value::Null), crate::run::now_secs()).map(|s| json!({ "schedule": s })),
+                "schedule.remove" => crate::schedules::remove(&dir, str_param(&params, "id")).map(|_| json!({})),
+                "schedule.run" => self.run_schedule(str_param(&params, "id")).await.map(|session| json!({ "session": session })),
+                m => Err(format!("This device's voleryd doesn't support {m:?} yet. Update voleryd on the device.")),
+            };
+            if method != "schedule.list" && result.is_ok() {
+                self.publish_status().await;
+            }
+            self.rpc_reply(from, id, result, false).await;
+            return;
+        }
         if method == "activity.list" {
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
             let before = params.get("before").and_then(Value::as_u64);

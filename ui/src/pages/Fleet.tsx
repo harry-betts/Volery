@@ -75,6 +75,19 @@ function DeviceCard({ id }: { id: string }) {
             <li key={p.id} className="flex items-center gap-2 text-[13px]">
               <span className={clsx("size-2 shrink-0 rounded-full", p.severity === "danger" ? "bg-danger" : p.severity === "warn" ? "bg-warn" : "bg-accent")} />
               <span className={clsx("min-w-0 flex-1 truncate", p.severity === "danger" ? "text-danger" : "text-fg-soft")}>{p.text}</span>
+              {p.session && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    navigate(`/device/${id}/s/${p.session}`);
+                  }}
+                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[12.5px] font-medium text-accent hover:bg-accent-soft"
+                >
+                  See what it found
+                </button>
+              )}
               {p.prompt && (
                 <button
                   type="button"

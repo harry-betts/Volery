@@ -119,7 +119,7 @@ async fn full_flow() {
     // ---- open, records, live ----------------------------------------------
     let sid = volery_core::new_id().unwrap();
     let mut c_sess = Session::create(account_id, sid, Recipients::endpoint_and_clients(device.id)).unwrap();
-    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hello".into(), origin: None, task: None, workspace: None, start: None, read_only: None };
+    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hello".into(), origin: None, task: None, workspace: None, start: None, read_only: None, schedule: None };
     let env = c_sess.seal_open(&acct.identity, &open, &targets(&roster2, &[device.id]).unwrap()).unwrap();
     assert!(matches!(client.request(Request::Send { env: env.clone() }).await.unwrap(), Response::Sent { cursor: 0 }));
     assert!(client.request(Request::Send { env }).await.is_err(), "replayed envelope accepted");
@@ -625,7 +625,7 @@ async fn inbox_replay_is_ordered_while_live_traffic_arrives() {
     // While the device is offline: an Open and enough records for several replay pages.
     let sid = volery_core::new_id().unwrap();
     let mut sess = Session::create(f.acct.keyring.account, sid, Recipients::endpoint_and_clients(device.id)).unwrap();
-    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hi".into(), origin: None, task: None, workspace: None, start: None, read_only: None };
+    let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hi".into(), origin: None, task: None, workspace: None, start: None, read_only: None, schedule: None };
     f.client.request(Request::Send { env: sess.seal_open(&f.acct.identity, &open, &targets(&roster, &[device.id]).unwrap()).unwrap() }).await.unwrap();
     let big = Payload::Prompt { text: incompressible(60 * 1024), images: vec![] };
     const BACKLOG: usize = 80;

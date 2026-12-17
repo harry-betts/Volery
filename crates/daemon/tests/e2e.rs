@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::{
     process::{Child, Command},
     sync::mpsc::UnboundedReceiver,
@@ -295,7 +295,7 @@ impl Browser {
     }
 
     async fn open_with(&mut self, device: Id, agent: &str, prompt: &str, task: Option<TaskSpec>, start: Option<volery_protocol::payload::StartChoices>) -> Id {
-        self.open_payload(device, Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start, read_only: None }).await
+        self.open_payload(device, Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start, read_only: None, schedule: None }).await
     }
 
     async fn open_payload(&mut self, device: Id, p: Payload) -> Id {
@@ -456,12 +456,43 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.set_policy(nas, anything).await;
     b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission == PermissionDefault::Allow)).await;
     let ro = b
-        .open_payload(nas, Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "clean up the disk".into(), origin: None, task: None, workspace: None, start: None, read_only: Some(true) })
+        .open_payload(nas, Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "clean up the disk".into(), origin: None, task: None, workspace: None, start: None, read_only: Some(true), schedule: None })
         .await;
     let (_, _, r) = b.until(30, |(s, _, p)| *s == Some(ro) && matches!(p, Payload::PermissionResolved { .. })).await;
     assert!(matches!(&r, Payload::PermissionResolved { decision: Decision::Deny, reason, .. } if reason.contains("read-only")), "{r:?}");
     b.until(20, is_turn_end(ro)).await;
     b.say(ro, Payload::SessionClose).await;
+
+    // ---- a scheduled check runs read-only and records what it found -------
+    let saved = b
+        .rpc(nas, "schedule.save", json!({ "schedule": { "id": "", "name": "Daily check", "agent": "mock", "prompt": "Check the disks. Pretend a problem.", "at": "03:00", "only_problems": true, "enabled": true } }))
+        .await
+        .unwrap();
+    let check_id = saved["schedule"]["id"].as_str().unwrap().to_owned();
+    b.rpc(nas, "schedule.run", json!({ "id": check_id })).await.unwrap();
+    // It opens a read-only chat (possibly before the reply to "run").
+    let opened = |(_, f, p): &(Option<Id>, Id, Payload)| *f == nas && matches!(p, Payload::SessionOpen { schedule: Some(n), read_only: Some(true), .. } if n == "Daily check");
+    if !b.log.iter().any(opened) {
+        b.until(30, opened).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let result = loop {
+        let list = b.rpc(nas, "schedule.list", Value::Null).await.unwrap();
+        let s = list["schedules"].as_array().unwrap().iter().find(|s| s["id"] == check_id.as_str()).cloned().unwrap();
+        if s["last_result"].is_string() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "the check never finished: {s}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    };
+    assert_eq!(result["last_result"], "problem", "{result}");
+    assert!(result["last_summary"].as_str().unwrap().contains("91% full"), "{result}");
+    // The device's health names it (that report may have come in while we were asking).
+    let reports_it = |(s, f, p): &(Option<Id>, Id, Payload)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { health: Some(h), .. } if h.checks.iter().any(|c| c.name == "Daily check"));
+    if !b.log.iter().any(reports_it) {
+        b.until(30, reports_it).await;
+    }
+    b.rpc(nas, "schedule.remove", json!({ "id": check_id })).await.unwrap();
 
     // ---- restart voleryd: the agent keeps running in sessiond -------------
     b.set_policy(nas, DevicePolicy::default()).await;
@@ -563,6 +594,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
             workspace: Some(volery_protocol::payload::WorkspaceRequest { id: String::new(), branch: branch.into(), base: None }),
             start: None,
             read_only: None,
+            schedule: None,
         };
         let wsid = b.open_payload(nas, open("e2e-images")).await;
         let png = volery_protocol::payload::Attachment { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), name: Some("x.png".into()) };

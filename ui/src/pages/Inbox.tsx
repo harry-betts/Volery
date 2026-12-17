@@ -33,7 +33,8 @@ function laneCounts(s: State, task: string): [number, number] {
 function groups(s: State) {
   // A task's device chats show in the task itself (their approvals still come here).
   const all = Object.values(s.sessions)
-    .filter((x) => isChat(x) && !x.origin?.orchestrator_session)
+    // Scheduled checks show under "Needs attention" when they find something, not as chats.
+    .filter((x) => isChat(x) && !x.origin?.orchestrator_session && !x.schedule)
     .sort((a, b) => b.lastActivity - a.lastActivity);
   const waitingIds = new Set(pendingApprovals(s).map((a) => a.session.id));
   const recentCut = Date.now() - RECENT_DAYS * 86_400_000;
@@ -170,7 +171,11 @@ export function Inbox() {
                     <div className="truncate text-[14.5px] text-fg phone:text-[16px]">{p.text}</div>
                     <div className="text-[13px] text-muted">{devices.find((d) => d.id === p.device)?.name}</div>
                   </div>
-                  {p.prompt ? (
+                  {p.session ? (
+                    <Link to={`/device/${p.device}/s/${p.session}`} className="shrink-0 text-[13px] font-medium text-accent hover:underline">
+                      See what it found
+                    </Link>
+                  ) : p.prompt ? (
                     <Button size="sm" onClick={() => navigate(newChatPath(p.device), { state: { text: p.prompt, readOnly: true } satisfies NewChatSeed })}>
                       Ask an agent
                     </Button>

@@ -1,0 +1,253 @@
+//! Scheduled checks: a question the device asks one of its own agents now and
+//! then ("check disks, failed services and updates"), in a read-only chat, so
+//! it can only look. The agent ends with a status line; a problem notifies
+//! the account's browsers and shows in the device's health ("Needs attention").
+//! Set up by an admin (`schedule.*` RPCs); kept in `schedules.json`.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const FILE: &str = "schedules.json";
+const MAX: usize = 20;
+
+/// Added to every check's question, so its answer can be read without a person.
+pub const STATUS_ASK: &str = "\n\nThis is a scheduled check: look, but don't change anything. End your reply with one line on its own: `STATUS: OK` if everything looks fine, or `STATUS: PROBLEM: <what needs attention, in one line>`.";
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Schedule {
+    pub id: String,
+    pub name: String,
+    pub prompt: String,
+    /// Agent id; empty: the device's first agent that's signed in.
+    #[serde(default)]
+    pub agent: String,
+    /// Daily at this local time, `HH:MM`.
+    #[serde(default)]
+    pub at: Option<String>,
+    /// Or every this many hours.
+    #[serde(default)]
+    pub every_hours: Option<u32>,
+    /// Notify only when it finds a problem (else after every run).
+    #[serde(default = "yes")]
+    pub only_problems: bool,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Unix seconds: when it was added (nothing runs for times before that).
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub last_run: Option<u64>,
+    /// `ok`, `problem`, `unclear` or `failed`.
+    #[serde(default)]
+    pub last_result: Option<String>,
+    #[serde(default)]
+    pub last_summary: Option<String>,
+    #[serde(default)]
+    pub last_session: Option<String>,
+}
+
+pub fn load(dir: &Path) -> Vec<Schedule> {
+    std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save(dir: &Path, all: &[Schedule]) -> Result<(), String> {
+    let b = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(FILE), b).map_err(|e| format!("The device couldn't save its scheduled checks: {e}"))
+}
+
+fn hhmm(at: &str) -> Option<(u64, u64)> {
+    let (h, m) = at.split_once(':')?;
+    let (h, m) = (h.parse::<u64>().ok()?, m.parse::<u64>().ok()?);
+    (h < 24 && m < 60).then_some((h, m))
+}
+
+/// Seconds east of UTC here (0 where it can't be read).
+pub fn local_offset() -> i64 {
+    #[cfg(unix)]
+    {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as libc::time_t;
+        // SAFETY: localtime_r only writes into `tm`.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { !libc::localtime_r(&now, &mut tm).is_null() } {
+            return tm.tm_gmtoff;
+        }
+    }
+    0
+}
+
+/// Whether `s` should run at `now` (Unix seconds), with the clock `offset` seconds east of UTC.
+pub fn due(s: &Schedule, now: u64, offset: i64) -> bool {
+    if !s.enabled {
+        return false;
+    }
+    let since = s.last_run.unwrap_or(0).max(s.created);
+    if let Some((h, m)) = s.at.as_deref().and_then(hhmm) {
+        let local = now as i64 + offset;
+        let slot = local - local.rem_euclid(86_400) + (h * 3600 + m * 60) as i64 - offset;
+        return slot >= 0 && now as i64 >= slot && (since as i64) < slot;
+    }
+    match s.every_hours {
+        Some(n) if n > 0 => now >= since + u64::from(n) * 3600,
+        _ => false,
+    }
+}
+
+/// What the agent said, as a result and a one-line summary.
+pub fn result_of(text: &str) -> (&'static str, String) {
+    let line = text.lines().rev().map(str::trim).find(|l| l.to_ascii_uppercase().trim_start_matches(['*', '`', '_']).starts_with("STATUS:"));
+    let Some(line) = line else { return ("unclear", "The check finished without saying whether everything is fine.".into()) };
+    let rest = line.trim_matches(['*', '`', '_']).split_once(':').map_or("", |x| x.1).trim().trim_matches(['*', '`', '_']).trim();
+    let up = rest.to_ascii_uppercase();
+    if up.starts_with("OK") {
+        ("ok", "Everything looks fine.".into())
+    } else if up.starts_with("PROBLEM") {
+        let what = rest[7..].trim_start_matches([':', ' ', '-']).trim();
+        ("problem", if what.is_empty() { "Something needs attention.".into() } else { what.chars().take(200).collect() })
+    } else {
+        ("unclear", rest.chars().take(200).collect())
+    }
+}
+
+/// A new or changed check, from an admin's browser.
+pub fn upsert(dir: &Path, v: &Value, now: u64) -> Result<Schedule, String> {
+    let mut s: Schedule = serde_json::from_value(v.clone()).map_err(|e| format!("That isn't a scheduled check: {e}"))?;
+    s.name = s.name.trim().chars().take(80).collect();
+    s.prompt = s.prompt.trim().chars().take(4000).collect();
+    if s.name.is_empty() || s.prompt.is_empty() {
+        return Err("A check needs a name and something to check.".into());
+    }
+    match (&s.at, s.every_hours) {
+        (Some(a), _) if hhmm(a).is_none() => return Err("The time must look like 08:30.".into()),
+        (None, None) | (None, Some(0)) => return Err("Say when it runs: a time each day, or every few hours.".into()),
+        (None, Some(n)) if n > 24 * 7 => return Err("Every few hours means at most once a week (168 hours).".into()),
+        _ => {}
+    }
+    let mut all = load(dir);
+    match all.iter_mut().find(|x| x.id == s.id && !s.id.is_empty()) {
+        Some(old) => {
+            // Keep what the device knows about its runs.
+            s.created = old.created;
+            s.last_run = old.last_run;
+            s.last_result = old.last_result.clone();
+            s.last_summary = old.last_summary.clone();
+            s.last_session = old.last_session.clone();
+            *old = s.clone();
+        }
+        None => {
+            if all.len() >= MAX {
+                return Err(format!("A device keeps at most {MAX} scheduled checks."));
+            }
+            s.id = hex::encode(volery_core::new_id().map_err(|e| e.to_string())?);
+            s.created = now;
+            s.last_run = None;
+            s.last_result = None;
+            s.last_summary = None;
+            s.last_session = None;
+            all.push(s.clone());
+        }
+    }
+    save(dir, &all)?;
+    Ok(s)
+}
+
+pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
+    let mut all = load(dir);
+    all.retain(|s| s.id != id);
+    save(dir, &all)
+}
+
+/// Records a run's outcome.
+pub fn finished(dir: &Path, id: &str, at: u64, result: &str, summary: &str, session: &str) {
+    let mut all = load(dir);
+    if let Some(s) = all.iter_mut().find(|s| s.id == id) {
+        s.last_run = Some(at);
+        s.last_result = Some(result.into());
+        s.last_summary = Some(summary.into());
+        s.last_session = Some(session.into());
+        let _ = save(dir, &all);
+    }
+}
+
+/// Marks a run as started (so a slow run isn't started twice).
+pub fn started(dir: &Path, id: &str, at: u64) {
+    let mut all = load(dir);
+    if let Some(s) = all.iter_mut().find(|s| s.id == id) {
+        s.last_run = Some(at);
+        let _ = save(dir, &all);
+    }
+}
+
+/// Checks whose last run found something, for the device's health.
+pub fn problems(dir: &Path) -> Vec<volery_protocol::payload::CheckProblem> {
+    load(dir)
+        .into_iter()
+        .filter(|s| s.enabled && matches!(s.last_result.as_deref(), Some("problem" | "unclear" | "failed")))
+        .map(|s| volery_protocol::payload::CheckProblem {
+            name: s.name,
+            summary: s.last_summary.unwrap_or_default(),
+            session: s.last_session.unwrap_or_default(),
+            at: s.last_run.unwrap_or(0),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check() -> Schedule {
+        Schedule {
+            id: "a".into(),
+            name: "Daily".into(),
+            prompt: "Check".into(),
+            agent: String::new(),
+            at: Some("08:30".into()),
+            every_hours: None,
+            only_problems: true,
+            enabled: true,
+            created: 0,
+            last_run: None,
+            last_result: None,
+            last_summary: None,
+            last_session: None,
+        }
+    }
+
+    #[test]
+    fn runs_once_a_day_at_its_local_time() {
+        let day = 20_000 * 86_400; // some UTC midnight
+        let s = Schedule { created: day, ..check() };
+        // UTC: not before 08:30, then once.
+        assert!(!due(&s, day + 8 * 3600, 0));
+        assert!(due(&s, day + 8 * 3600 + 1800, 0));
+        let ran = Schedule { last_run: Some(day + 8 * 3600 + 1800), ..s.clone() };
+        assert!(!due(&ran, day + 20 * 3600, 0));
+        assert!(due(&ran, day + 86_400 + 9 * 3600, 0), "the next day");
+        // Eleven hours east of UTC: 08:30 there is 21:30 UTC the day before.
+        assert!(due(&s, day + 86_400 - 2 * 3600, 11 * 3600));
+        assert!(!due(&Schedule { enabled: false, ..s }, day + 9 * 3600, 0));
+    }
+
+    #[test]
+    fn runs_every_few_hours_from_when_it_was_added() {
+        let s = Schedule { at: None, every_hours: Some(6), created: 1000, ..check() };
+        assert!(!due(&s, 1000 + 5 * 3600, 0));
+        assert!(due(&s, 1000 + 6 * 3600, 0));
+        let ran = Schedule { last_run: Some(1000 + 6 * 3600), ..s };
+        assert!(!due(&ran, 1000 + 7 * 3600, 0));
+    }
+
+    #[test]
+    fn reads_the_status_line() {
+        assert_eq!(result_of("Disks fine.\nSTATUS: OK").0, "ok");
+        assert_eq!(result_of("Root is 96% full.\n**STATUS: PROBLEM: / is 96% full**"), ("problem", "/ is 96% full".into()));
+        assert_eq!(result_of("`STATUS: PROBLEM - nginx failed`").1, "nginx failed");
+        assert_eq!(result_of("All good I think").0, "unclear");
+    }
+}

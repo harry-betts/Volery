@@ -14,6 +14,8 @@ export type Problem = {
   text: string;
   /** What to ask the device's agent (read-only, so it only looks). */
   prompt: string;
+  /** A scheduled check's chat, to see what it found. */
+  session?: string;
 };
 
 export function bytes(n: number) {
@@ -67,6 +69,9 @@ export function problemsFor(infos: Infos, online: Set<string>, device: string): 
   const signedOut = info.agents.filter((a) => a.signed_in === false && a.id !== "volery-orchestrator");
   if (signedOut.length && signedOut.length === info.agents.filter((a) => a.id !== "volery-orchestrator").length) {
     out.push({ id: `${device}:agents`, device, severity: "warn", text: "No agent is signed in", prompt: "" });
+  }
+  for (const c of h?.checks ?? []) {
+    out.push({ id: `${device}:check:${c.name}`, device, severity: "warn", text: `${c.name}: ${c.summary}`, prompt: "", session: c.session || undefined });
   }
   if (h?.updates) {
     out.push({

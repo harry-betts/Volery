@@ -828,8 +828,9 @@ pub fn load() -> Option<Load> {
 /// Cheap parts are read each time; the update count is refreshed in the
 /// background every few hours (it asks the package manager).
 pub fn health() -> Option<volery_protocol::payload::Health> {
+    let checks = crate::schedules::problems(&home());
     if !cfg!(target_os = "linux") {
-        return None;
+        return Some(volery_protocol::payload::Health { checks, ..Default::default() });
     }
     let uptime_secs = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| s as u64);
     let disk_free_bytes = std::process::Command::new("df")
@@ -843,7 +844,7 @@ pub fn health() -> Option<volery_protocol::payload::Health> {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_whitespace().next().map(str::to_owned)).collect())
         .unwrap_or_default();
-    Some(volery_protocol::payload::Health { uptime_secs, disk_free_bytes, failed_services, updates: pending_updates() })
+    Some(volery_protocol::payload::Health { uptime_secs, disk_free_bytes, failed_services, updates: pending_updates(), checks })
 }
 
 /// The last count of pending OS updates, refreshed in the background when stale.

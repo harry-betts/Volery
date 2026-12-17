@@ -103,6 +103,8 @@ export interface SessionState {
   origin: TaskOrigin | null;
   /** The agent may look but not change anything. */
   readOnly?: boolean;
+  /** Started by the device for this scheduled check (its name). */
+  schedule?: string;
   openedBy: "me" | "client" | "orchestrator";
   /** When it was opened (sender's clock, ms). */
   created: number;
@@ -666,6 +668,7 @@ function onSessionEnvelope(ev: CoreEvent) {
         sess.task = p.task;
         sess.origin = p.origin;
         sess.readOnly = !!p.read_only;
+        sess.schedule = p.schedule ?? undefined;
         place(sess, idx, { kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at, ...own });
         break;
       case "prompt":

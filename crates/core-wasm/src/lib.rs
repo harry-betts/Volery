@@ -732,7 +732,7 @@ impl Client {
         }
         let sid = volery_core::new_id().map_err(js)?;
         let mut s = Session::create(self.keyring.account, sid, Recipients::endpoint_and_clients(dev)).map_err(js)?;
-        let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task, workspace, start, read_only: read_only.filter(|r| *r) };
+        let p = Payload::SessionOpen { agent: agent.into(), cwd: cwd.into(), title, prompt: prompt.into(), origin: None, task, workspace, start, read_only: read_only.filter(|r| *r), schedule: None };
         let env = s.seal_open(&self.me, &p, &self.targets(roster, &[dev])?).map_err(js)?;
         self.sessions.insert(sid, s);
         #[derive(Serialize)]

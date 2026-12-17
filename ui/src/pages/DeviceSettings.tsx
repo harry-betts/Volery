@@ -6,6 +6,7 @@ import { FolderPicker } from "../components/DeviceTools";
 import { NumberInput } from "../components/NumberInput";
 import { Button, CodeBox, Field, Modal, Spinner, inputClass } from "../components/ui";
 import { SignIn } from "../components/SignIn";
+import { ScheduledChecks } from "../components/ScheduledChecks";
 import { POLICY_GRACE_MS, type SentPolicy, listNames, newAgents, policyStatus, samePolicy } from "../components/uiLogic";
 import { core } from "../core";
 import type { DevicePolicy } from "../generated/DevicePolicy";
@@ -1056,6 +1057,10 @@ function DeviceSettingsFor({ id }: { id: string }) {
 
       <Section title="Agents">
         <AgentsList id={id} online={online} admin={admin} />
+      </Section>
+
+      <Section title="Scheduled checks">
+        <ScheduledChecks id={id} online={online} admin={admin} />
       </Section>
 
       <Section title="Permissions">

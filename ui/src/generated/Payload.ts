@@ -59,7 +59,11 @@ start?: StartChoices,
  * A read-only chat: the agent may look but not change anything
  * (the device denies every request to edit, run, delete or move).
  */
-read_only?: boolean, } | { "type": "prompt", 
+read_only?: boolean, 
+/**
+ * Started by the device for one of its scheduled checks (its name).
+ */
+schedule?: string, } | { "type": "prompt", 
 /**
  * Message text.
  */

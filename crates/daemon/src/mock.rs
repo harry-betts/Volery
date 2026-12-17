@@ -143,6 +143,11 @@ async fn run_prompt(out: Out, waiters: Waiters, next: Arc<AtomicU64>, cancelled:
         None => text,
     };
     let lower = text.to_lowercase();
+    // A scheduled check: answer with the status line it asks for.
+    if lower.contains("this is a scheduled check") {
+        let status = if lower.contains("pretend a problem") { "STATUS: PROBLEM: / is 91% full (mock)" } else { "STATUS: OK" };
+        return if say(&out, &sid, &format!("(mock agent) Checked the disks, services and updates.\n\n{status}"), &cancelled, 25).await { "end_turn" } else { "cancelled" };
+    }
     let slow = lower.contains("slow");
     let delay = if slow { 400 } else { 25 };
     if !say(&out, &sid, &format!("(mock agent) You said: \"{}\".", text.trim()), &cancelled, delay).await {

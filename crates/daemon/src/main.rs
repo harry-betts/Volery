@@ -29,6 +29,7 @@ mod pty;
 mod rpc;
 mod run;
 mod allowlist;
+mod schedules;
 mod sessiond;
 mod update;
 mod terminal;
