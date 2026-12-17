@@ -191,7 +191,16 @@ export function NewTask() {
   );
   const autoDevice = devices.find((d) => d.id === autoId);
   const auto = useMemo(() => (autoDevice ? { id: autoDevice.id, name: autoDevice.name, online: true, busy: 0 } : undefined), [autoDevice?.id, autoDevice?.name]); // eslint-disable-line react-hooks/exhaustive-deps
-  const host = hosts.find((h) => h.id === hostId) ?? hosts[0] ?? auto;
+  // An admin may pick any device to plan it; one that doesn't host tasks yet is set up to when the task is sent.
+  const pickable = useStore((s) =>
+    admin
+      ? liveDevices(s)
+          .filter((d) => !hosts.some((h) => h.id === d.id))
+          .map((d) => ({ id: d.id, name: d.name, online: s.online.has(d.id), busy: Object.values(s.deviceLive[d.id] ?? {}).length }))
+      : [],
+  );
+  const host = hosts.find((h) => h.id === hostId) ?? pickable.find((h) => h.id === hostId) ?? hosts[0] ?? auto;
+  const hostsTasks = hosts.some((h) => h.id === host?.id);
   const hostInfo = useStore((s) => (host ? s.info[host.id] : undefined));
   const info = useStore((s) => s.info);
   const notes = useStore((s) => s.notes);
@@ -223,7 +232,7 @@ export function NewTask() {
   const picked = pickedSet ?? new Set(candidates.filter((d) => online.has(d.id)).map((d) => d.id));
   const agentLabel = hostAgents.find((a) => a.id === chosenAgent)?.name;
   const summary = [
-    hosts.length !== 1 ? `Planned on ${host.name}` : null,
+    `Planned on ${host.name}`,
     agentLabel ? `Planned by ${agentLabel}` : null,
     limitSessions ? `Up to ${maxSessions} chats` : null,
     limitTime ? `${maxMinutes} min` : null,
@@ -299,18 +308,16 @@ export function NewTask() {
           {more && (
             <div className="mt-4 flex flex-col gap-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                {hosts.length > 1 && (
-                  <Field label="Coordinated by">
-                    <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
-                      {hosts.map((h) => (
-                        <option key={h.id} value={h.id}>
-                          {h.name}
-                          {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                )}
+                <Field label="Device that plans it" hint={hostsTasks ? undefined : `${host.name} will be set to host tasks when you send this.`}>
+                  <select className={inputClass} value={host.id} onChange={(e) => setHostId(e.target.value)}>
+                    {[...hosts, ...pickable].map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.name}
+                        {h.online ? (h.busy ? ` · ${h.busy} running` : "") : " · offline"}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
                 <Field label={`Agent that plans it (on ${host.name})`}>
                   <select className={inputClass} value={chosenAgent} onChange={(e) => setAgent(e.target.value)} disabled={hostAgents.length === 0}>
                     {hostAgents.length === 0 && <option value="">No agents reported yet</option>}
@@ -371,7 +378,7 @@ export function NewTask() {
               grant: null, // signed by the core when the task is sent
             };
             // The first task: let the picked device host tasks, and give it a moment to hear so.
-            if (host === auto) {
+            if (!hostsTasks) {
               await core.rosterEdit("orchestrator", host.id, "on");
               for (let i = 0; i < 50 && !getState().roster?.endpoints.find((e) => e.id === host.id)?.orchestratorHost; i++) await new Promise((r) => setTimeout(r, 200));
               await new Promise((r) => setTimeout(r, 1500));
