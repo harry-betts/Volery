@@ -154,11 +154,11 @@ impl Paths {
     /// Notes when the policy now arriving was made. False: one made later is already in force.
     pub fn note_policy_time(&self, ts: u64) -> bool {
         let newest = std::fs::read_to_string(self.p("policy-time")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
-        if ts < newest {
+        // One dated in the future would lock out every policy made after it (and each
+        // admin's copy is delivered again on every connect), so it doesn't count at all.
+        if ts < newest || ts > volery_core::now_ms() + 10 * 60_000 {
             return false;
         }
-        // An admin's clock running fast mustn't lock out the policies that come after.
-        let ts = ts.min(volery_core::now_ms());
         if ts > newest {
             let _ = self.write_secret("policy-time", ts.to_string().as_bytes());
         }
@@ -897,7 +897,7 @@ fn output(cmd: &str, args: &[&str]) -> Option<String> {
 
 /// Runs a command and collects its output, giving up (and stopping it) after `limit`.
 fn output_within(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<std::process::Output> {
-    let mut child = std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut child = std::process::Command::new(cmd).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
     let mut pipe = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut out = vec![];

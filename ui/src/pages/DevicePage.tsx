@@ -690,6 +690,7 @@ function NewChat({ device }: { device: string }) {
                   return m || config.length ? { mode: m, config } : null;
                 })(),
               });
+              draftReadOnly.delete(device);
               saveNewChatPrefs(device, chosen, {
                 // A choice that's the default now isn't kept, so it follows the agent if its default changes.
                 picked: Object.fromEntries(Object.entries(picked).filter(([id, v]) => settings.find((o) => o.id === id)?.default !== v)),

@@ -633,11 +633,15 @@ impl Daemon {
                 }
                 if let Some(secs) = wait {
                     tracing::warn!("send failed, will try again in {secs}s: {e}");
-                    // Answers to requests aren't stored, so they don't wait behind it.
-                    let (now_ok, rest): (Vec<_>, Vec<_>) = self.outbox.drain(..).partition(|x| matches!(x.header.kind, Kind::RpcReply | Kind::Live));
-                    self.outbox = rest.into();
-                    for x in now_ok {
-                        let _ = conn.request(Request::Send { env: x }).await;
+                    // A full account only stops what's stored: answers to requests go past it.
+                    while secs == 60
+                        && let Some(i) = self.outbox.iter().position(|x| matches!(x.header.kind, Kind::RpcReply | Kind::Live))
+                    {
+                        let Some(x) = self.outbox.remove(i) else { break };
+                        if conn.request(Request::Send { env: x.clone() }).await.is_err() {
+                            self.outbox.insert(i, x);
+                            break;
+                        }
                     }
                     self.outbox.push_front(env);
                     self.flush_after = Some(tokio::time::Instant::now() + Duration::from_secs(secs));
@@ -1755,6 +1759,10 @@ impl Daemon {
         for sid in stuck {
             self.finish_schedule(sid, Some(format!("it was still running after {} minutes", CHECK_LIMIT_SECS / 60))).await;
             self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
+        }
+        // Checks run read-only, which waits for an update to finish.
+        if sessiond::outdated() {
+            return;
         }
         let offset = crate::schedules::local_offset();
         for s in crate::schedules::load(&self.paths.dir) {
