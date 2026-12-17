@@ -16,6 +16,7 @@ import {
   SquareTerminal,
   Trash2,
   X,
+  Eye,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -35,6 +36,7 @@ import { type AgentPicks, loadNewChatPrefs, saveNewChatPrefs } from "../lib/newC
 import { DeviceSettings } from "./DeviceSettings";
 import type { NewTaskSeed } from "./Tasks";
 import { Suggestions } from "../components/Suggestions";
+import { ReadOnlyToggle } from "../components/ReadOnlyToggle";
 import { DEVICE_PROMPTS } from "../lib/prompts";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
@@ -334,6 +336,7 @@ function NewChat({ device }: { device: string }) {
   const [agent, setAgent] = useState(seed.agent ?? last.agent);
   const [cwd, setCwd] = useState(seed.cwd ?? "");
   const [branch, setBranch] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const phone = usePhone();
@@ -594,6 +597,7 @@ function NewChat({ device }: { device: string }) {
                   {more && extra.filter((o) => rank(o) > 1).map(optionField)}
                   {more && branchField}
                 </div>
+                <ReadOnlyToggle on={readOnly} onChange={setReadOnly} row={phone} />
                 <button
                   type="button"
                   aria-expanded={more}
@@ -649,6 +653,7 @@ function NewChat({ device }: { device: string }) {
                 title: images.length ? text.split("\n")[0].slice(0, 80) || "Images" : null,
                 prompt: images.length ? "" : text,
                 workspace: b ? { id: "", branch: b } : null,
+                readOnly,
                 start: (() => {
                   const config = settings.flatMap((o): [string, string][] => {
                     const v = pickedFor(o);
@@ -754,7 +759,14 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             {phone && <BackButton to={`/device/${session.device}`} />}
             <StatusDot online={!ended} busy={session.status === "working"} />
             <div className="min-w-0 flex-1 phone:pl-1.5">
-              <h1 className="truncate text-[15px] font-semibold">{session.title || "Chat"}</h1>
+              <h1 className="flex items-center gap-2 text-[15px] font-semibold">
+                <span className="truncate">{session.title || "Chat"}</span>
+                {session.readOnly && (
+                  <Badge>
+                    <Eye className="size-3" /> Read-only
+                  </Badge>
+                )}
+              </h1>
               <p className="truncate text-[12.5px] text-muted">
                 {deviceName} · {name}
                 {session.cwd && (
@@ -857,7 +869,8 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
                 controls={session.controls}
                 agent={agentInfo}
                 allowImages
-                onSetMode={(mode_id) => void core.sendInSession(session.id, { type: "set_mode", mode_id }).catch((e) => toast(String(e), "error"))}
+                // A read-only chat keeps its mode (the device ignores changes too).
+                onSetMode={session.readOnly ? undefined : (mode_id) => void core.sendInSession(session.id, { type: "set_mode", mode_id }).catch((e) => toast(String(e), "error"))}
                 onSetConfig={(config_id, value) =>
                   void core
                     .sendInSession(session.id, {

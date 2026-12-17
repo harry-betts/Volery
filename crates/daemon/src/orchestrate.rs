@@ -281,6 +281,7 @@ impl Daemon {
             task: None,
             // Coding: work on its own branch in a fresh worktree of the repository at `cwd`.
             start: None,
+            read_only: spec.read_only.filter(|r| *r),
             workspace: args.get("branch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(|b| volery_protocol::payload::WorkspaceRequest { id: String::new(), branch: b.to_owned(), base: None }),
         };
         let targets = match session::targets(&self.roster, &[dev_id]) {

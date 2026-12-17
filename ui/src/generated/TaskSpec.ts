@@ -26,4 +26,9 @@ max_minutes: number,
 /**
  * Signed by the browser that created the task.
  */
-grant: TaskGrant | null, };
+grant: TaskGrant | null, 
+/**
+ * The device chats it starts are read-only (the orchestrator's own chat isn't:
+ * it needs its fleet tools).
+ */
+read_only?: boolean, };

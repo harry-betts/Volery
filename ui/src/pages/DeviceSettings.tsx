@@ -1,3 +1,4 @@
+import clsx from "clsx";
 import { CheckCircle2, ShieldCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
@@ -24,6 +25,44 @@ const KINDS: [string, string][] = [
   ["delete", "Delete files"],
   ["move", "Move files"],
 ];
+
+/** Starting points for a device's permissions; the settings below fine-tune them. */
+const PRESETS = [
+  {
+    id: "careful",
+    label: "Careful",
+    hint: "Asks before anything that changes the machine, in chats and in tasks.",
+    policy: { default_permission: "ask", orchestrated_permission: "ask", orchestrated_ask_all: true, auto_allow_kinds: ["read", "search", "think"] },
+  },
+  {
+    id: "balanced",
+    label: "Balanced",
+    hint: "Chats ask before changes; tasks only ask about dangerous actions.",
+    policy: { default_permission: "ask", orchestrated_permission: "ask", orchestrated_ask_all: false, auto_allow_kinds: ["read", "search", "think"] },
+  },
+  {
+    id: "trusting",
+    label: "Trusting",
+    hint: "Edits and commands run without asking. Deleting and moving files still ask.",
+    policy: { default_permission: "ask", orchestrated_permission: "ask", orchestrated_ask_all: false, auto_allow_kinds: ["read", "search", "think", "fetch", "edit", "execute"] },
+  },
+] as const satisfies {
+  id: string;
+  label: string;
+  hint: string;
+  policy: Pick<DevicePolicy, "default_permission" | "orchestrated_permission" | "orchestrated_ask_all" | "auto_allow_kinds">;
+}[];
+
+function presetOf(p: DevicePolicy) {
+  const same = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+  return PRESETS.find(
+    (x) =>
+      x.policy.default_permission === p.default_permission &&
+      x.policy.orchestrated_permission === p.orchestrated_permission &&
+      x.policy.orchestrated_ask_all === p.orchestrated_ask_all &&
+      same(x.policy.auto_allow_kinds, p.auto_allow_kinds),
+  )?.id;
+}
 
 const PERMISSION_LABEL: Record<PermissionDefault, string> = { ask: "Ask me", allow: "Allow without asking", deny: "Deny without asking" };
 
@@ -729,8 +768,29 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
   };
   const toggleKind = (k: string) => edit({ auto_allow_kinds: p.auto_allow_kinds.includes(k) ? p.auto_allow_kinds.filter((x) => x !== k) : [...p.auto_allow_kinds, k] });
 
+  const preset = presetOf(p);
   return (
     <div className="flex flex-col gap-5">
+      <div>
+        <div role="radiogroup" aria-label="How careful" className="flex rounded-lg border border-border bg-surface-2 p-0.5 sm:inline-flex">
+          {PRESETS.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              role="radio"
+              aria-checked={preset === x.id}
+              onClick={() => edit({ ...x.policy, auto_allow_kinds: [...x.policy.auto_allow_kinds] })}
+              className={clsx(
+                "h-8 flex-1 rounded-md px-3.5 text-[13.5px] font-medium transition-colors phone:h-10",
+                preset === x.id ? "bg-surface text-fg shadow-card" : "text-muted hover:text-fg",
+              )}
+            >
+              {x.label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-[13px] text-muted">{PRESETS.find((x) => x.id === preset)?.hint ?? "Custom: your own mix of the settings below."}</p>
+      </div>
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="When you start a chat, risky actions…">
           <PermissionSelect value={p.default_permission} onChange={(v) => edit({ default_permission: v })} />

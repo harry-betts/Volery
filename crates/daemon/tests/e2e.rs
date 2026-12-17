@@ -295,7 +295,7 @@ impl Browser {
     }
 
     async fn open_with(&mut self, device: Id, agent: &str, prompt: &str, task: Option<TaskSpec>, start: Option<volery_protocol::payload::StartChoices>) -> Id {
-        self.open_payload(device, Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start }).await
+        self.open_payload(device, Payload::SessionOpen { agent: agent.into(), cwd: "".into(), title: None, prompt: prompt.into(), origin: None, task, workspace: None, start, read_only: None }).await
     }
 
     async fn open_payload(&mut self, device: Id, p: Payload) -> Id {
@@ -451,6 +451,18 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     assert!(matches!(&r, Payload::PermissionResolved { decision: Decision::Deny, .. }), "{r:?}");
     b.until(20, is_turn_end(sid)).await;
 
+    // ---- a read-only chat: changes are denied even where the policy allows everything ----
+    let anything = DevicePolicy { auto_allow_kinds: vec!["read".into(), "execute".into(), "edit".into()], default_permission: PermissionDefault::Allow, ..Default::default() };
+    b.set_policy(nas, anything).await;
+    b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission == PermissionDefault::Allow)).await;
+    let ro = b
+        .open_payload(nas, Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "clean up the disk".into(), origin: None, task: None, workspace: None, start: None, read_only: Some(true) })
+        .await;
+    let (_, _, r) = b.until(30, |(s, _, p)| *s == Some(ro) && matches!(p, Payload::PermissionResolved { .. })).await;
+    assert!(matches!(&r, Payload::PermissionResolved { decision: Decision::Deny, reason, .. } if reason.contains("read-only")), "{r:?}");
+    b.until(20, is_turn_end(ro)).await;
+    b.say(ro, Payload::SessionClose).await;
+
     // ---- restart voleryd: the agent keeps running in sessiond -------------
     b.set_policy(nas, DevicePolicy::default()).await;
     b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission != PermissionDefault::Deny)).await;
@@ -550,6 +562,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
             task: None,
             workspace: Some(volery_protocol::payload::WorkspaceRequest { id: String::new(), branch: branch.into(), base: None }),
             start: None,
+            read_only: None,
         };
         let wsid = b.open_payload(nas, open("e2e-images")).await;
         let png = volery_protocol::payload::Attachment { mime_type: "image/png".into(), data: "iVBORw0KGgo=".into(), name: Some("x.png".into()) };
@@ -694,6 +707,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_sessions: 3,
         max_minutes: 10,
         grant: Some(grant),
+        read_only: None,
     };
     // The mock orchestrator really uses the fleet tools: it starts the task on the NAS.
     let osid = b.open(homelab, "mock", "run the docker cleanup", Some(task)).await;
@@ -727,6 +741,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_sessions: 2,
         max_minutes: 10,
         grant: Some(grant),
+        read_only: None,
     };
     let osid5 = b.open(homelab, "mock", "check the uptime", Some(task)).await;
     let (quiet, _, _) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid5) && matches!(p, Payload::SessionOpen { origin: Some(o), .. } if o.task_id == "t5")).await;
@@ -760,6 +775,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_sessions: 2,
         max_minutes: 10,
         grant: Some(grant),
+        read_only: None,
     };
     let osid2 = b.open(homelab, "volery-orchestrator", "check the disks on my NAS", Some(task)).await;
     b.until(60, is_turn_end(osid2)).await;
@@ -788,6 +804,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_sessions: 2,
         max_minutes: 10,
         grant: Some(grant),
+        read_only: None,
     };
     let osid3 = b.open(homelab, "mock", "run the docker cleanup", Some(task)).await;
     let (own, _, _) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid3) && matches!(p, Payload::SessionOpen { origin: Some(o), .. } if o.task_id == "t4")).await;
@@ -816,7 +833,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     }
 
     // A task without a grant is refused by the host.
-    let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None };
+    let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None, read_only: None };
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
     let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(bsid) && matches!(p, Payload::Error { .. })).await;
     assert!(matches!(e, Payload::Error { message } if message.contains("grant")));

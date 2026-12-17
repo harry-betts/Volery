@@ -335,6 +335,14 @@ impl Controls {
         offered && m.get("currentModeId").and_then(Value::as_str) != Some(mode)
     }
 
+    /// The agent's mode that can't change anything, if it has one.
+    fn read_only_mode(&self) -> Option<String> {
+        let modes = self.modes.as_ref()?.get("availableModes")?.as_array()?;
+        let id = |m: &Value| m.get("id").and_then(Value::as_str).map(str::to_owned);
+        let text = |m: &Value| format!("{} {}", m.get("id").and_then(Value::as_str).unwrap_or(""), m.get("name").and_then(Value::as_str).unwrap_or("")).to_lowercase().replace(['-', '_'], " ");
+        modes.iter().find(|m| text(m).contains("read only") || text(m).contains("readonly")).or_else(|| modes.iter().find(|m| id(m).as_deref() == Some("plan"))).and_then(id)
+    }
+
     fn payload(&self) -> Option<Payload> {
         let config_options = self.options();
         (self.modes.is_some() || config_options.is_some() || self.commands.is_some()).then(|| Payload::SessionControls { modes: self.modes.clone(), config_options, commands: self.commands.clone() })
@@ -521,6 +529,9 @@ pub struct StartSpec {
     /// Started only to learn the agent's models: never resumed after a restart.
     #[serde(default)]
     pub probe: bool,
+    /// A read-only chat: starts in the agent's read-only mode, where it has one.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// Agent processes shared by sessions that use the same agent command (ACP
@@ -608,10 +619,13 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         }?;
         let _ = ev.send(SessEvent::Started { agent_name: st.name.clone(), acp_session: st.id.to_string(), resumable: Some(st.resumable) });
         let mut controls = Controls { modes: st.modes.clone(), config_options: st.config_options.clone(), models: st.models.clone(), commands: None };
-        // A new chat starts in the agent's asking mode, where it has one
-        // (before the first report, so that's the default people see).
+        // A read-only chat starts in the agent's read-only mode (Codex's
+        // "read-only", Claude Code's "plan"); otherwise a new chat starts in the
+        // agent's asking mode, where it has one (before the first report, so
+        // that's the default people see).
+        let read_only_mode = if start.read_only { controls.read_only_mode() } else { None };
         if start.resume.is_none()
-            && let Some(mode) = crate::config::ask_mode(&start.spec.id)
+            && let Some(mode) = read_only_mode.as_deref().or_else(|| crate::config::ask_mode(&start.spec.id))
             && controls.should_switch_to(mode)
         {
             let done = change(&agent, &st.id, Change::Mode(mode.to_owned()), controls.uses_session_models()).await;

@@ -53,7 +53,12 @@ workspace?: WorkspaceRequest,
 /**
  * Mode and model to set before the first message.
  */
-start?: StartChoices, } | { "type": "prompt", 
+start?: StartChoices, 
+/**
+ * A read-only chat: the agent may look but not change anything
+ * (the device denies every request to edit, run, delete or move).
+ */
+read_only?: boolean, } | { "type": "prompt", 
 /**
  * Message text.
  */

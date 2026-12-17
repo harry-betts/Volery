@@ -116,6 +116,8 @@ export interface OpenSessionArgs {
   workspace?: { id: string; branch: string; base?: string | null } | null;
   /** Mode and model to set before the first message. */
   start?: { mode?: string | null; config: [string, string | boolean][] } | null;
+  /** The agent may look but not change anything. */
+  readOnly?: boolean;
 }
 
 export interface DirEntry {

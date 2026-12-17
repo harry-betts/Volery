@@ -98,6 +98,8 @@ export interface SessionState {
   placed: Placed[];
   task: TaskSpec | null;
   origin: TaskOrigin | null;
+  /** The agent may look but not change anything. */
+  readOnly?: boolean;
   openedBy: "me" | "client" | "orchestrator";
   /** When it was opened (sender's clock, ms). */
   created: number;
@@ -658,6 +660,7 @@ function onSessionEnvelope(ev: CoreEvent) {
         sess.title = p.title || p.prompt.split("\n")[0].slice(0, 80);
         sess.task = p.task;
         sess.origin = p.origin;
+        sess.readOnly = !!p.read_only;
         place(sess, idx, { kind: "user", id: nid(), text: p.prompt, author, mine: ev.mine, at, ...own });
         break;
       case "prompt":

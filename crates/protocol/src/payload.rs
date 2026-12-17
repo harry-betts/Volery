@@ -36,6 +36,11 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         start: Option<StartChoices>,
+        /// A read-only chat: the agent may look but not change anything
+        /// (the device denies every request to edit, run, delete or move).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        read_only: Option<bool>,
     },
     /// A user (or orchestrator) message to the agent.
     Prompt {
@@ -420,6 +425,11 @@ pub struct TaskSpec {
     pub max_minutes: u32,
     /// Signed by the browser that created the task.
     pub grant: Option<TaskGrant>,
+    /// The device chats it starts are read-only (the orchestrator's own chat isn't:
+    /// it needs its fleet tools).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_only: Option<bool>,
 }
 
 /// A device the orchestrator may use.

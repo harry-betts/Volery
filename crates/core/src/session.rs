@@ -374,7 +374,7 @@ mod tests {
         let me = &w.a.identity;
         let sid = crate::new_id().unwrap();
         let mut client = Session::create(w.a.keyring.account, sid, Recipients::endpoint_and_clients(w.dev.id)).unwrap();
-        let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hi".into(), origin: None, task: None, workspace: None, start: None };
+        let open = Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hi".into(), origin: None, task: None, workspace: None, start: None, read_only: None };
         let env = client.seal_open(me, &open, &targets(&w.roster, &[w.dev.id]).unwrap()).unwrap();
         assert_eq!(env.header.kind, Kind::Open);
 

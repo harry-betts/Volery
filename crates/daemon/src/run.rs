@@ -90,6 +90,8 @@ pub(crate) struct Live {
     /// Commands that arrived while preparing (a first message with images,
     /// settings, Stop): sent right after the agent's start.
     held: Vec<ToSessiond>,
+    /// A read-only chat: requests to change anything are denied.
+    read_only: bool,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -117,6 +119,8 @@ struct PersistedSession {
     /// waited on, read and cancelled after a restart.
     #[serde(default)]
     children: Vec<PersistedChild>,
+    #[serde(default)]
+    read_only: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -337,7 +341,7 @@ impl Daemon {
         }
         let sd = self.sessiond.as_ref().ok_or("The device can't start agents right now (its background process isn't running). Restart voleryd on the device.")?;
         let sid = volery_core::new_id().map_err(|e| e.to_string())?;
-        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: crate::config::user_home(), prompt: None, mcp: vec![], resume: None, initial: None, probe: true } });
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd: crate::config::user_home(), prompt: None, mcp: vec![], resume: None, initial: None, probe: true, read_only: false } });
         self.probes.insert(sid, (agent.to_owned(), std::time::Instant::now()));
         Ok(())
     }
@@ -428,6 +432,7 @@ impl Daemon {
                 task_started_ms: l.task.as_ref().map(|t| now.saturating_sub(u64::try_from(t.started.elapsed().as_millis()).unwrap_or(u64::MAX))),
                 task_children: l.task.as_ref().map_or(0, |t| t.children),
                 task_expired: l.task.as_ref().is_some_and(|t| t.expired),
+                read_only: l.read_only,
                 children: self
                     .children
                     .iter()
@@ -499,6 +504,7 @@ impl Daemon {
                     controls_seen: true,
                     preparing: false,
                     held: vec![],
+                    read_only: p.read_only,
                 },
             );
         }
@@ -934,13 +940,31 @@ impl Daemon {
     pub(crate) async fn open_session(&mut self, sid: Id, sess: Session, orchestrator: Option<Id>, opener: Id, payload: Payload) {
         self.sessions.insert(
             sid,
-            Live { sess, orchestrator, pending: HashMap::new(), session_allow: HashSet::new(), task: None, state: "working", fleet_token: None, agent: String::new(), login_for: None, controls_seen: false, preparing: false, held: vec![] },
+            Live {
+                sess,
+                orchestrator,
+                pending: HashMap::new(),
+                session_allow: HashSet::new(),
+                task: None,
+                state: "working",
+                fleet_token: None,
+                agent: String::new(),
+                login_for: None,
+                controls_seen: false,
+                preparing: false,
+                held: vec![],
+                read_only: false,
+            },
         );
 
-        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, .. } = payload else {
+        let Payload::SessionOpen { agent, cwd, prompt, origin, task, workspace, start, read_only, .. } = payload else {
             self.end_with_error(sid, "This chat couldn't start: the device got an unexpected first message. Try starting it again.".into()).await;
             return;
         };
+        let read_only = read_only.unwrap_or(false);
+        if let Some(l) = self.sessions.get_mut(&sid) {
+            l.read_only = read_only;
+        }
         let policy = self.policy();
         // Chats only: a person's terminal is how they fix a busy machine, so it neither counts nor is limited.
         let active = self.sessions.iter().filter(|(id, l)| **id == sid || l.agent != crate::terminal::AGENT_ID).count() as u32;
@@ -1102,7 +1126,7 @@ impl Daemon {
         {
             l.state = "idle"; // no turn to run yet
         }
-        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start, probe: false } });
+        sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start, probe: false, read_only: self.sessions.get(&sid).is_some_and(|l| l.read_only) } });
         for m in held {
             sd.send(m);
         }
@@ -1160,6 +1184,8 @@ impl Daemon {
             }
             Payload::TerminalResize { cols, rows } if role == Role::Client => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
             // Agent controls: from a person's browser only.
+            // A read-only chat keeps its mode (another could let the agent change things without asking).
+            Payload::SetMode { .. } if role == Role::Client && self.sessions.get(&sid).is_some_and(|l| l.read_only) => {}
             Payload::SetMode { mode_id } if role == Role::Client => self.send_to_session(&sid, ToSessiond::SetMode { sid: sh, mode_id }),
             Payload::SetConfigOption { config_id, value } if role == Role::Client => self.send_to_session(&sid, ToSessiond::SetConfig { sid: sh, config_id, value }),
             Payload::SessionClose => {
@@ -1349,6 +1375,16 @@ impl Daemon {
         let kind = raw.get("kind").and_then(Value::as_str).unwrap_or("other").to_owned();
         let summary = summary_of(&raw);
         let orchestrated = live.orchestrator.is_some();
+        // A read-only chat may look (read, search, think, fetch) and nothing else, whatever the policy says.
+        let looks_only = matches!(kind.as_str(), "read" | "search" | "think" | "fetch");
+        if live.read_only && !looks_only {
+            let tool = raw.get("title").and_then(Value::as_str).unwrap_or("Tool").to_owned();
+            let risk = risk_for(&kind, &summary);
+            self.send_sessiond(ToSessiond::Permission { sid: hex(&sid), ask_id: ask_id.clone(), allow: false });
+            self.record(&sid, Payload::PermissionRequest { request_id: ask_id.clone(), tool, summary, args: raw, risk, orchestrated }).await;
+            self.record(&sid, Payload::PermissionResolved { request_id: ask_id, decision: Decision::Deny, reason: "this chat is read-only".into() }).await;
+            return;
+        }
         let default = if orchestrated { policy.orchestrated_permission } else { policy.default_permission };
         // Order matters: explicit policy allows, then "deny without asking"
         // (which overrides earlier session approvals), then session approvals.

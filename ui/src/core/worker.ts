@@ -1147,7 +1147,7 @@ const methods: RpcMethods = {
   },
 
   async openSession(p) {
-    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null, p.workspace ?? null, p.start ?? null) as {
+    const r = client!.openSession(p.device, p.agent, p.cwd, p.title ?? null, p.prompt, p.task ?? null, p.workspace ?? null, p.start ?? null, p.readOnly ?? undefined) as {
       session: string;
       envelope: Uint8Array;
       task: TaskSpec | null;
@@ -1166,6 +1166,7 @@ const methods: RpcMethods = {
         origin: null,
         task: r.task,
         ...(p.workspace ? { workspace: { id: p.workspace.id, branch: p.workspace.branch, base: p.workspace.base ?? null } } : {}),
+        ...(p.readOnly ? { read_only: true } : {}),
       },
       { pending: true },
     );

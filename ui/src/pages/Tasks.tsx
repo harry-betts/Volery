@@ -11,6 +11,7 @@ import { core } from "../core";
 import type { TaskSpec } from "../generated/TaskSpec";
 import { type SessionState, forgetSession, getState, liveDevices, toast, useStore } from "../lib/store";
 import { Suggestions } from "../components/Suggestions";
+import { ReadOnlyToggle } from "../components/ReadOnlyToggle";
 import { FLEET_PROMPTS } from "../lib/prompts";
 import { useCollapsed } from "../lib/collapsed";
 import { SessionView } from "./DevicePage";
@@ -200,6 +201,7 @@ export function NewTask() {
   const [more, setMore] = useState(false);
   const [agent, setAgent] = useState("");
   const [limitSessions, setLimitSessions] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
   const [limitTime, setLimitTime] = useState(false);
   const [maxSessions, setMaxSessions] = useState(6);
   const [maxMinutes, setMaxMinutes] = useState(60);
@@ -286,6 +288,9 @@ export function NewTask() {
             )}
           </div>
         </div>
+        <div className="-mt-2 rounded-xl border border-border bg-surface px-4 pb-3 pt-0">
+          <ReadOnlyToggle on={readOnly} onChange={setReadOnly} />
+        </div>
         <div>
           <button type="button" aria-expanded={more} className="flex max-w-full items-center gap-1 text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(!more)}>
             <ChevronRight className={clsx("size-4 shrink-0 transition-transform", more && "rotate-90")} />
@@ -362,6 +367,7 @@ export function NewTask() {
               })),
               max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
               max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
+              read_only: readOnly || undefined,
               grant: null, // signed by the core when the task is sent
             };
             // The first task: let the picked device host tasks, and give it a moment to hear so.
