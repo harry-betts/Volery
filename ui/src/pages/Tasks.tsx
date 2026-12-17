@@ -2,7 +2,8 @@ import { BackButton, ScreenBar } from "../components/BackButton";
 import { usePhone } from "../lib/ios";
 import clsx from "clsx";
 import { Layers, ChevronRight, PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AgentSettingsFields, agentSettings, changedSettings, settingsSummary } from "../components/AgentSettings";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Composer } from "../components/Chat";
 import { NumberInput } from "../components/NumberInput";
@@ -209,6 +210,8 @@ export function NewTask() {
   const online = useStore((s) => s.online);
   const [more, setMore] = useState(false);
   const [agent, setAgent] = useState("");
+  // Settings for the planning agent, per device and agent; only changes from its defaults are sent.
+  const [plannerPicks, setPlannerPicks] = useState<Record<string, Record<string, string>>>({});
   const [limitSessions, setLimitSessions] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [limitTime, setLimitTime] = useState(false);
@@ -227,6 +230,18 @@ export function NewTask() {
   const hostAgents = hostInfo?.agents ?? [];
   // The built-in orchestrator is the natural choice when it's set up.
   const chosenAgent = (hostAgents.some((a) => a.id === agent) ? agent : "") || hostAgents.find((a) => a.id === "volery-orchestrator")?.id || hostAgents[0]?.id || "";
+  const planner = hostAgents.find((a) => a.id === chosenAgent);
+  const plannerOptions = agentSettings(planner);
+  const plannerPicked = plannerPicks[`${host?.id}/${chosenAgent}`] ?? {};
+  // The device learns an agent's models the first time (no prompt, nothing spent).
+  const probed = useRef(new Set<string>());
+  useEffect(() => {
+    if (!more || !host?.online || !planner || plannerOptions.length || planner.signed_in === false || planner.id === "volery-orchestrator") return;
+    const key = `${host.id}/${planner.id}`;
+    if (probed.current.has(key)) return;
+    probed.current.add(key);
+    core.rpc(host.id, "agents.probe", { agent: planner.id }).catch(() => {});
+  }, [more, host?.id, host?.online, planner, plannerOptions.length]);
 
   if (!host) return <ChooseHost />;
   const picked = pickedSet ?? new Set(candidates.filter((d) => online.has(d.id)).map((d) => d.id));
@@ -234,6 +249,7 @@ export function NewTask() {
   const summary = [
     `Planned on ${host.name}`,
     agentLabel ? `Planned by ${agentLabel}` : null,
+    ...settingsSummary(planner, plannerOptions, plannerPicked),
     limitSessions ? `Up to ${maxSessions} chats` : null,
     limitTime ? `${maxMinutes} min` : null,
   ].filter(Boolean);
@@ -328,6 +344,14 @@ export function NewTask() {
                     ))}
                   </select>
                 </Field>
+                {planner && (
+                  <AgentSettingsFields
+                    agent={planner}
+                    options={plannerOptions}
+                    picked={plannerPicked}
+                    onPick={(id, v) => setPlannerPicks((all) => ({ ...all, [`${host.id}/${planner.id}`]: { ...plannerPicked, [id]: v } }))}
+                  />
+                )}
               </div>
               <div className="divide-y divide-border rounded-xl border border-border bg-surface">
                 <Limit
@@ -383,7 +407,18 @@ export function NewTask() {
               for (let i = 0; i < 50 && !getState().roster?.endpoints.find((e) => e.id === host.id)?.orchestratorHost; i++) await new Promise((r) => setTimeout(r, 200));
               await new Promise((r) => setTimeout(r, 1500));
             }
-            const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });
+            const { session } = await core.openSession({
+              device: host.id,
+              agent: chosenAgent,
+              cwd: "",
+              title: text.split("\n")[0].slice(0, 80),
+              prompt: text,
+              task,
+              start: (() => {
+                const config = changedSettings(plannerOptions, plannerPicked);
+                return config.length ? { mode: null, config } : null;
+              })(),
+            });
             navigate(`/tasks/${session}`, { replace: phone });
           }}
         />

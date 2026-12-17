@@ -122,7 +122,7 @@ An orchestrator agent splits the task up, starts a chat on each device it needs,
 1. Choose **New chat → All devices**, or **Ask all devices** on the Devices page.
 2. The first time, Volery picks an online device to host tasks (plan them and start the chats); you can pick another under **More options** later, or in Device settings.
 3. Under **Devices it may use**, untick any device it shouldn't use (every online device starts ticked). The orchestrator can't touch any others. Switch on **Read-only** so the chats it starts on each device can only look.
-4. **More options** has the **Device that plans it** (any of your devices; one that doesn't host tasks yet is set up to), the **Agent that plans it**, **Limit device chats** and **Time limit (minutes)**. The limits are off by default; without a time limit a task can run for up to 7 days.
+4. **More options** has the **Device that plans it** (any of your devices; one that doesn't host tasks yet is set up to), the **Agent that plans it** and its settings (model, effort and so on), **Limit device chats** and **Time limit (minutes)**. The limits are off by default; without a time limit a task can run for up to 7 days.
 5. Describe the task and press Enter.
 
 The orchestrator's chat is on the left and its device chats are under **Devices** on the right. A device chat that needs your approval opens by itself.
