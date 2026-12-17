@@ -1,7 +1,7 @@
 // node --test ui/src/components/uiLogic.test.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { POLICY_GRACE_MS, listNames, newAgents, policyStatus, samePolicy, withdrawnReason } from "./uiLogic.ts";
+import { POLICY_GRACE_MS, listNames, newAgents, newerThan, policyStatus, samePolicy, versionStatus, withdrawnReason } from "./uiLogic.ts";
 
 const policy = (over = {}) => ({
   default_permission: "ask",
@@ -64,4 +64,22 @@ test("newly found agents", () => {
   assert.equal(listNames(["A"]), "A");
   assert.equal(listNames(["A", "B"]), "A and B");
   assert.equal(listNames(["A", "B", "C"]), "A, B and C");
+});
+
+test("versions compare by number, with or without a v", () => {
+  assert.equal(newerThan("0.1.10", "0.1.9"), true);
+  assert.equal(newerThan("v0.2.0", "0.1.13"), true);
+  assert.equal(newerThan("0.1.13", "0.1.13"), false);
+  assert.equal(newerThan("0.1.12", "0.1.13"), false);
+});
+
+test("the app knows whether it's the newest version", () => {
+  assert.deepEqual(versionStatus("0.1.13", ["v0.1.13"], false, false), { kind: "latest" });
+  assert.deepEqual(versionStatus("0.1.13", ["v0.1.14", null, "0.1.13"], false, false), { kind: "newer", version: "0.1.14" });
+  // The newest of several sources wins, even while still checking.
+  assert.deepEqual(versionStatus("0.1.13", ["0.1.14", "0.2.0"], true, false), { kind: "newer", version: "0.2.0" });
+  assert.deepEqual(versionStatus("0.1.13", [null], true, false), { kind: "checking" });
+  assert.deepEqual(versionStatus("0.1.13", [], false, true), { kind: "unknown" });
+  // An older server isn't an update.
+  assert.deepEqual(versionStatus("0.1.13", ["0.1.12"], false, false), { kind: "latest" });
 });

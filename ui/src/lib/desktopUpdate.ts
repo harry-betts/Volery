@@ -18,12 +18,14 @@ function invoke<T>(cmd: string): Promise<T> {
   return (window as unknown as { __TAURI_INTERNALS__: { invoke<R>(cmd: string): Promise<R> } }).__TAURI_INTERNALS__.invoke<T>(cmd);
 }
 
+/** Asks the app's updater for a newer release. Fails when offline or while a release is still uploading. */
+export function checkDesktopUpdate(): Promise<void> {
+  if (!isDesktop || state.installing) return Promise.resolve();
+  return invoke<{ enabled: boolean; version: string | null }>("update_check").then((r) => set(r));
+}
+
 function check() {
-  if (state.installing) return;
-  invoke<{ enabled: boolean; version: string | null }>("update_check").then(
-    (r) => set(r),
-    () => {}, // Offline, or a release still uploading: the next check will do.
-  );
+  checkDesktopUpdate().catch(() => {}); // the next check will do
 }
 
 export function installUpdate() {

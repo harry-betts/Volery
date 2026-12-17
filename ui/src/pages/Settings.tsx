@@ -1,4 +1,4 @@
-import { Bell, CheckCircle2, Download, History, KeyRound, Link2, LogOut, Monitor, Palette, Trash2 } from "lucide-react";
+import { RefreshCw, Bell, CheckCircle2, Download, History, Info, KeyRound, Link2, LogOut, Monitor, Palette, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
@@ -7,6 +7,8 @@ import { appVersion, isApp, isDesktop, newerThan, thisClient } from "../lib/desk
 import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
 import { core } from "../core";
 import { installUpdate, useDesktopUpdate } from "../lib/desktopUpdate";
+import { checkForUpdates, checkIfStale, useAppUpdate } from "../lib/appUpdate";
+import { versionStatus } from "../components/uiLogic";
 import { disablePush, enablePush } from "../lib/notifications";
 import { ISSUES_URL, RELEASES_URL, REPO_URL } from "../lib/project";
 import { toast, useStore } from "../lib/store";
@@ -74,48 +76,88 @@ function AppearanceCard() {
   );
 }
 
-/** The apps carry their own copy of the interface, so updating the server doesn't update them. */
-function AppUpdateCard() {
+/** Which version this is, whether it's the newest, and (desktop) installing the newer one. */
+function useVersionStatus() {
   const online = useStore((s) => s.connection === "online");
   const [server, setServer] = useState<string | null>(null);
   useEffect(() => {
-    if (online) void core.serverVersion().then(setServer);
+    // A browser runs the server's own interface: only the apps can be behind it.
+    if (online && isApp) void core.serverVersion().then(setServer);
   }, [online]);
-  const update = useDesktopUpdate();
-  if (update.version)
-    return (
-      <Card title="Update this app" icon={Download}>
-        <p className="text-[14px] leading-relaxed text-muted">
-          Version {update.version} is available. You have {appVersion}.
-        </p>
-        <Button variant="primary" className="mt-3" disabled={update.installing} onClick={installUpdate}>
-          {update.installing ? (
-            <>
-              <Spinner /> Updating…
-            </>
-          ) : (
-            "Update and restart"
-          )}
-        </Button>
-      </Card>
-    );
-  if (!server || !newerThan(server, appVersion)) return null;
+  useEffect(() => {
+    if (isApp) checkIfStale();
+  }, []);
+  const check = useAppUpdate();
+  const desktop = useDesktopUpdate();
+  return versionStatus(appVersion, [check.latest, desktop.version, server], check.checking, check.failed);
+}
+
+function VersionCard({ status }: { status: ReturnType<typeof versionStatus> }) {
+  const check = useAppUpdate();
+  const desktop = useDesktopUpdate();
+  const newer = status.kind === "newer" ? status.version : null;
+  // The app's updater has the new version ready to install.
+  const installable = !!newer && desktop.enabled && !!desktop.version && !newerThan(newer, desktop.version);
   return (
-    <Card title="Update this app" icon={Download}>
-      <p className="text-[14px] leading-relaxed text-muted">
-        This app is on {appVersion} and your server is on {server}. New features arrive when you update the app.
-      </p>
-      {/* Not for iOS (built and sideloaded), or an app that updates itself and has found nothing yet. */}
-      {!isIOS && !update.enabled && (
-        <a
-          href={RELEASES_URL}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-3 inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110 phone:h-11"
-        >
-          Download the new version
-        </a>
-      )}
+    <Card
+      title="Version"
+      icon={Info}
+      action={
+        isApp && (
+          <Button size="sm" variant="ghost" disabled={check.checking || desktop.installing} onClick={() => void checkForUpdates()}>
+            <RefreshCw className={clsx("size-4", check.checking && "animate-spin")} /> Check for updates
+          </Button>
+        )
+      }
+    >
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[14.5px]">
+        <span>Volery {appVersion}</span>
+        {isApp && (
+          <span className={clsx("flex items-center gap-1.5 text-[13.5px]", newer ? "font-medium text-accent" : "text-muted")}>
+            {status.kind === "checking" ? (
+              <>
+                <Spinner /> Checking for updates…
+              </>
+            ) : status.kind === "latest" ? (
+              <>
+                <CheckCircle2 className="size-4 text-ok" /> Latest version
+              </>
+            ) : status.kind === "unknown" ? (
+              "Couldn't check for updates"
+            ) : (
+              <>
+                <Download className="size-4" /> Version {newer} is available
+              </>
+            )}
+          </span>
+        )}
+      </div>
+      {!isApp && <p className="mt-1 text-[13.5px] text-muted">This browser updates with your Volery server.</p>}
+      {newer &&
+        (installable ? (
+          <Button variant="primary" className="mt-3" disabled={desktop.installing} onClick={installUpdate}>
+            {desktop.installing ? (
+              <>
+                <Spinner /> Updating…
+              </>
+            ) : (
+              `Update to ${newer} and restart`
+            )}
+          </Button>
+        ) : isDesktop && desktop.enabled ? (
+          <p className="mt-2 text-[13.5px] text-muted">Its download isn't ready yet. Check again in a few minutes.</p>
+        ) : isIOS ? (
+          <p className="mt-2 text-[13.5px] text-muted">Install it the same way you installed this app.</p>
+        ) : (
+          <a
+            href={RELEASES_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-3 inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110 phone:h-11"
+          >
+            <Download className="size-4" /> Download {newer}
+          </a>
+        ))}
     </Card>
   );
 }
@@ -559,11 +601,13 @@ export function Settings() {
   const [forget, setForget] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const [roleChange, setRoleChange] = useState<{ id: string; name: string; admin: boolean } | null>(null);
+  const version = useVersionStatus();
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader title="Settings" />
-      {isApp && <AppUpdateCard />}
+      {/* An update waiting goes first; otherwise the version sits at the end. */}
+      {version.kind === "newer" && <VersionCard status={version} />}
       <AppearanceCard />
 
       <Card
@@ -615,6 +659,8 @@ export function Settings() {
       {isIOS ? null : isDesktop ? <DesktopNotificationsCard /> : <NotificationsCard />}
 
       <HistoryCard admin={admin} />
+
+      {version.kind !== "newer" && <VersionCard status={version} />}
 
       <Card title={`Sign out of ${thisClient}`} icon={LogOut}>
         <p className="text-[14px] leading-relaxed text-muted">

@@ -49,3 +49,34 @@ export function newAgents(before: string[], after: { id: string; name: string }[
 export function listNames(names: string[]): string {
   return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
+
+/** Whether release `a` is newer than release `b` ("0.1.10" is newer than "0.1.9"; a leading "v" is fine). */
+export function newerThan(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((v) =>
+    v
+      .replace(/^v/, "")
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0),
+  );
+  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return false;
+}
+
+/**
+ * Is this app the newest Volery? `known` are versions heard of anywhere (the
+ * latest release, the app's own updater, the server); any of them newer wins.
+ */
+export function versionStatus(
+  current: string,
+  known: (string | null | undefined)[],
+  checking: boolean,
+  failed: boolean,
+): { kind: "checking" } | { kind: "newer"; version: string } | { kind: "latest" } | { kind: "unknown" } {
+  const newest = known
+    .filter((v): v is string => !!v)
+    .map((v) => v.replace(/^v/, ""))
+    .reduce<string | null>((best, v) => (newerThan(v, best ?? current) ? v : best), null);
+  if (newest) return { kind: "newer", version: newest };
+  if (checking) return { kind: "checking" };
+  return failed ? { kind: "unknown" } : { kind: "latest" };
+}

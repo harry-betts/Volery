@@ -27,12 +27,7 @@ export function serverOrigin(): string {
 /** This build's version. In a browser it's the server's; the apps carry their own. */
 export const appVersion: string = __APP_VERSION__;
 
-/** Whether release `a` is newer than release `b` ("0.1.10" is newer than "0.1.9"). */
-export function newerThan(a: string, b: string): boolean {
-  const [x, y] = [a, b].map((v) => v.split(".").map((n) => parseInt(n, 10) || 0));
-  for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
-  return false;
-}
+export { newerThan } from "../components/uiLogic";
 
 /** What this client is called in the interface. */
 export const thisClient = isApp ? "this app" : "this browser";
