@@ -91,7 +91,7 @@ export function CommandPalette({ onAddDevice, onToggleTheme }: { onAddDevice?: (
       { id: "devices", label: "Devices", icon: LayoutGrid, run: go("/devices") },
       { id: "workspaces", label: "Workspaces", icon: LayoutGrid, run: go("/workspaces"), keywords: "code branch worktree board" },
       { id: "tasks", label: "Tasks", icon: ListTodo, run: go("/tasks") },
-      { id: "new-task", label: "New task across devices", icon: Sparkles, run: go("/tasks/new"), keywords: "orchestrate" },
+      { id: "new-task", label: "Ask all devices", icon: Sparkles, run: go("/tasks/new"), keywords: "orchestrate task fleet every machine" },
       { id: "settings", label: "Settings", icon: Settings, run: go("/settings"), keywords: "browsers recovery retention" },
       ...(onAddDevice ? [{ id: "add-device", label: "Add a device", icon: Plus, run: onAddDevice, keywords: "enrol join install" }] : []),
       { id: "theme", label: "Toggle light / dark theme", icon: SunMoon, run: onToggleTheme },

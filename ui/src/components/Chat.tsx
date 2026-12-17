@@ -939,6 +939,7 @@ export function Composer({
   allowImages,
   agent,
   fill,
+  onDraft,
 }: {
   onSend: (text: string, images: Attachment[]) => Promise<void> | void;
   disabled?: boolean;
@@ -954,6 +955,8 @@ export function Composer({
   agent?: AgentInfo;
   /** Puts this into the box (to retry or resend a message); a new `n` fills it again. */
   fill?: { text: string; images?: Attachment[]; n: number } | null;
+  /** Told what's in the box as it changes (to carry it elsewhere). */
+  onDraft?: (text: string) => void;
 }) {
   const [text, setText] = useState(fill?.text ?? "");
   const [images, setImages] = useState<Attachment[]>(fill?.images ?? []);
@@ -1102,6 +1105,7 @@ export function Composer({
         autoFocus={autoFocus}
         onChange={(e) => {
           setText(e.target.value);
+          onDraft?.(e.target.value);
           setSlashSel(0);
           setSlashClosed(false);
         }}

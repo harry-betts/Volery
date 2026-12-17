@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Cpu, Plus, Server, Sparkles } from "lucide-react";
+import { Layers, Cpu, Plus, Server, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { AddDevice } from "../components/AddDevice";
@@ -84,7 +84,7 @@ export function Devices() {
                 </Button>
               )}
               <Link to="/tasks/new" className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110">
-                <Sparkles className="size-4" /> New task
+                <Layers className="size-4" /> Ask all devices
               </Link>
             </>
           )

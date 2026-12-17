@@ -76,8 +76,8 @@ function Connection({ mini }: { mini?: boolean }) {
 const TABS = [
   { to: "/", label: "Inbox", icon: Inbox },
   { to: "/devices", label: "Devices", icon: LayoutGrid },
-  { to: "/workspaces", label: "Workspaces", icon: FolderGit2 },
   { to: "/tasks", label: "Tasks", icon: ListTodo },
+  { to: "/workspaces", label: "Workspaces", icon: FolderGit2 },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 
@@ -267,14 +267,14 @@ export function Layout() {
                 <Inbox className="size-[17px]" strokeWidth={1.8} />
                 {(approvals > 0 || unread > 0) && <Dot tone={approvals > 0 ? "warn" : "accent"} />}
               </NavLink>
-              <NavLink to="/workspaces" className={railClass} title="Workspaces" aria-label="Workspaces">
-                <FolderGit2 className="size-[17px]" strokeWidth={1.8} />
-              </NavLink>
               <NavLink to="/devices" className={railClass} title="Devices" aria-label="Devices">
                 <LayoutGrid className="size-[17px]" strokeWidth={1.8} />
               </NavLink>
               <NavLink to="/tasks" className={railClass} title={`Tasks${tasks ? ` · ${tasks}` : ""}`} aria-label="Tasks">
                 <ListTodo className="size-[17px]" strokeWidth={1.8} />
+              </NavLink>
+              <NavLink to="/workspaces" className={railClass} title="Workspaces" aria-label="Workspaces">
+                <FolderGit2 className="size-[17px]" strokeWidth={1.8} />
               </NavLink>
             </div>
             <div className="mx-auto my-3 h-px w-6 bg-border" />
@@ -371,10 +371,6 @@ export function Layout() {
                   </span>
                 )}
               </NavLink>
-              <NavLink to="/workspaces" className={navClass}>
-                <FolderGit2 className="size-[17px] shrink-0" strokeWidth={1.8} />
-                <span className="flex-1">Workspaces</span>
-              </NavLink>
               <NavLink to="/devices" className={navClass}>
                 <LayoutGrid className="size-[17px] shrink-0" strokeWidth={1.8} />
                 <span className="flex-1">Devices</span>
@@ -383,6 +379,10 @@ export function Layout() {
                 <ListTodo className="size-[17px] shrink-0" strokeWidth={1.8} />
                 <span className="flex-1">Tasks</span>
                 {tasks > 0 && <span className="text-[12px] tabular-nums text-muted">{tasks}</span>}
+              </NavLink>
+              <NavLink to="/workspaces" className={navClass}>
+                <FolderGit2 className="size-[17px] shrink-0" strokeWidth={1.8} />
+                <span className="flex-1">Workspaces</span>
               </NavLink>
             </nav>
 

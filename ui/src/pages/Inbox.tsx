@@ -2,12 +2,16 @@
 // Needs approval → waiting for your reply → running → recently finished.
 
 import clsx from "clsx";
-import { CheckCheck, Inbox as InboxIcon, Sparkles, SquarePen } from "lucide-react";
-import { Link } from "react-router";
+import { CheckCheck, Inbox as InboxIcon, Layers, SquarePen } from "lucide-react";
+import { Link, useNavigate } from "react-router";
+import { Suggestions } from "../components/Suggestions";
+import { DEVICE_PROMPTS, FLEET_PROMPTS } from "../lib/prompts";
+import { newChatPath } from "../lib/ios";
+import type { NewTaskSeed } from "./Tasks";
 import { PermissionCard } from "../components/Chat";
 import { useNewChat } from "../components/NewChat";
 import { Button, Empty, PageHeader, StatusDot } from "../components/ui";
-import { type SessionState, type State, endpointName, isChat, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
+import { type SessionState, type State, endpointName, isChat, isUnread, liveDevices, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
 
 const RECENT_DAYS = 7;
 
@@ -61,8 +65,8 @@ function Row({ x }: { x: SessionState }) {
           <span className="shrink-0 text-[12.5px] tabular-nums text-muted">{timeAgo(x.lastActivity)}</span>
         </div>
         <div className="flex items-center gap-1.5 text-[13px] text-muted phone:text-[14px]">
-          {x.task && <Sparkles className="size-3.5 shrink-0 text-accent" />}
-          <span className="shrink-0">{device}</span>
+          {x.task && <Layers className="size-3.5 shrink-0 text-accent" />}
+          <span className="shrink-0">{x.task ? `${x.task.devices.length} device${x.task.devices.length === 1 ? "" : "s"}` : device}</span>
           {preview && (
             <>
               <span>·</span>
@@ -97,6 +101,12 @@ export function Inbox() {
   });
   const [reply, running, finished] = g;
   const hasDevices = useStore((s) => (s.roster?.endpoints ?? []).some((e) => e.role === "device" && !e.revoked));
+  const devices = useStore(liveDevices);
+  const deviceCount = devices.length;
+  const navigate = useNavigate();
+  /** A suggestion: to all devices when there are several, else to the one. */
+  const ask = (text: string) =>
+    deviceCount > 1 ? navigate("/tasks/new", { state: { text } satisfies NewTaskSeed }) : devices[0] && navigate(newChatPath(devices[0].id), { state: { text } });
   const empty = approvals.length + reply.length + running.length + finished.length === 0;
   const [startChat, newChatDialog] = useNewChat();
 
@@ -118,7 +128,7 @@ export function Inbox() {
           action={
             hasDevices ? (
               <Button variant="primary" onClick={startChat}>
-                <SquarePen className="size-4" /> Start a chat
+                <SquarePen className="size-4" /> Ask something
               </Button>
             ) : (
               <Link to="/devices" className="text-[14px] font-medium text-accent hover:underline">
@@ -127,9 +137,15 @@ export function Inbox() {
             )
           }
         >
-          {hasDevices ? "Chats that need you, are running or finished lately show up here." : "Add a computer or server, then chat with the AI agents on it from here."}
+          {hasDevices ? "Chats that need you, are running or finished lately show up here." : "Add a computer or server, then look after it with the AI agents on it from here."}
         </Empty>
-      ) : (
+      ) : null}
+      {empty && hasDevices && (
+        <div className="mt-6">
+          <Suggestions items={deviceCount > 1 ? FLEET_PROMPTS : DEVICE_PROMPTS} onPick={ask} />
+        </div>
+      )}
+      {empty ? null : (
         <div className="flex flex-col gap-8">
           <Section title="Needs your approval" count={approvals.length}>
             <div className="flex flex-col gap-5 px-3">

@@ -29,11 +29,13 @@ import { TerminalView } from "../components/TerminalView";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
-import { type SessionState, forgetSession, isUnread, lastAgentText, markSeen, pendingApprovals, timeAgo, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, isUnread, liveDevices, lastAgentText, markSeen, pendingApprovals, timeAgo, toast, useStore } from "../lib/store";
 import { useCollapsed } from "../lib/collapsed";
 import { type AgentPicks, loadNewChatPrefs, saveNewChatPrefs } from "../lib/newChatPrefs";
 import { DeviceSettings } from "./DeviceSettings";
 import type { NewTaskSeed } from "./Tasks";
+import { Suggestions } from "../components/Suggestions";
+import { DEVICE_PROMPTS } from "../lib/prompts";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
   return info?.agents.find((a) => a.id === id)?.name ?? (id === "mock" ? "Mock agent" : id || "Agent");
@@ -300,6 +302,9 @@ let seedImages: Attachment[] = [];
 /** How long to wait for an agent's models after asking the device to read them. */
 const PROBE_WAIT_MS = 30_000;
 
+/** The "all devices" choice in the device switcher. */
+const ALL = "*all*";
+
 function NewChat({ device }: { device: string }) {
   const info = useStore((s) => s.info[device]);
   const online = useStore((s) => s.online.has(device));
@@ -308,11 +313,22 @@ function NewChat({ device }: { device: string }) {
   // Read once: the history entry keeps it, and Back or a reload would fill the box
   // again with a message that was already sent.
   const [seed] = useState(() => (location.state as NewChatSeed | null) ?? {});
-  const [seedFill] = useState(() => {
+  const [fill, setFill] = useState<{ text: string; images?: Attachment[]; n: number } | null>(() => {
     const images = seedImages;
     seedImages = [];
     return seed.text || images.length ? { text: seed.text ?? "", images, n: 0 } : null;
   });
+  // What's typed, to carry over when switching to another device or to all of them.
+  const draft = useRef(seed.text ?? "");
+  const devices = useStore(liveDevices);
+  const switchTo = (to: string) => {
+    if (to === ALL) navigate("/tasks/new", { state: { text: draft.current } satisfies NewTaskSeed });
+    else navigate(newChatPath(to), { state: { text: draft.current } satisfies NewChatSeed });
+  };
+  const suggest = (text: string) => {
+    draft.current = text;
+    setFill((f) => ({ text, n: (f?.n ?? 0) + 1 }));
+  };
   // Starts as the last chat on this device was started.
   const [last] = useState(() => loadNewChatPrefs(device));
   const [agent, setAgent] = useState(seed.agent ?? last.agent);
@@ -466,7 +482,30 @@ function NewChat({ device }: { device: string }) {
     <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-3xl px-4 pb-6 pt-10 text-center sm:px-6 sm:pt-14 xl:max-w-4xl 2xl:pt-24 phone:pt-1">
-          <h2 className="text-[22px] font-semibold tracking-[-0.01em] phone:hidden">Start a chat with {name}</h2>
+          <h2 className="text-[22px] font-semibold tracking-[-0.01em] phone:hidden">
+            {devices.length > 1 ? (
+              <>
+                Ask{" "}
+                <select
+                  className="cursor-pointer rounded-lg bg-transparent px-1 text-accent underline decoration-accent/40 underline-offset-4 outline-none hover:decoration-accent focus-visible:ring-2 focus-visible:ring-accent/40"
+                  value={device}
+                  onChange={(e) => switchTo(e.target.value)}
+                  aria-label="Device"
+                  // As wide as the name (plus the arrow), so the heading reads as one line.
+                  style={{ width: `calc(${name.length}ch + 2rem)` }}
+                >
+                  {devices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))}
+                  <option value={ALL}>all devices</option>
+                </select>
+              </>
+            ) : (
+              <>Ask {name}</>
+            )}
+          </h2>
           {(!online || !agents.length) && (
             <p className="mx-auto mt-2 max-w-lg text-[15px] leading-relaxed text-muted">
               {!online ? "This device is offline. Your message will wait for it." : "No agents found. Copy an install command from Device settings and run it in the terminal."}
@@ -489,6 +528,18 @@ function NewChat({ device }: { device: string }) {
             <div className="mt-8 flex flex-col gap-4 text-left phone:mt-3">
               <section className={section}>
                 <div className={grid}>
+                  {phone && devices.length > 1 && (
+                    <Row label="Device">
+                      <select className={rowControl} value={device} onChange={(e) => switchTo(e.target.value)}>
+                        {devices.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.name}
+                          </option>
+                        ))}
+                        <option value={ALL}>All devices</option>
+                      </select>
+                    </Row>
+                  )}
                   <F label="Agent">
                     <select className={control} value={chosen} onChange={(e) => setAgent(e.target.value)}>
                       {agents.map((a) => (
@@ -555,6 +606,11 @@ function NewChat({ device }: { device: string }) {
               </section>
             </div>
           )}
+          {agents.length > 0 && (
+            <div className="mt-6">
+              <Suggestions items={DEVICE_PROMPTS} onPick={suggest} />
+            </div>
+          )}
           {picking && (
             <FolderPicker
               device={device}
@@ -573,7 +629,8 @@ function NewChat({ device }: { device: string }) {
           <Composer
             autoFocus={!phone}
             allowImages
-            fill={seedFill}
+            fill={fill}
+            onDraft={(t) => (draft.current = t)}
             disabled={!chosen}
             placeholder={chosen ? `Ask ${agentName(info, chosen)} on ${name}…` : "No agent available"}
             onSend={async (text, images) => {

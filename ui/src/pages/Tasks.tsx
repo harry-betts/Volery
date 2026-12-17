@@ -1,7 +1,7 @@
 import { BackButton, ScreenBar } from "../components/BackButton";
 import { usePhone } from "../lib/ios";
 import clsx from "clsx";
-import { ChevronRight, PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
+import { Layers, ChevronRight, PanelRightClose, PanelRightOpen, Sparkles, Square, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { Composer } from "../components/Chat";
@@ -9,7 +9,9 @@ import { NumberInput } from "../components/NumberInput";
 import { Badge, Button, Empty, Field, Modal, PageHeader, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import type { TaskSpec } from "../generated/TaskSpec";
-import { type SessionState, forgetSession, liveDevices, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, getState, liveDevices, toast, useStore } from "../lib/store";
+import { Suggestions } from "../components/Suggestions";
+import { FLEET_PROMPTS } from "../lib/prompts";
 import { useCollapsed } from "../lib/collapsed";
 import { SessionView } from "./DevicePage";
 
@@ -73,7 +75,7 @@ export function TaskList() {
         title="Tasks"
         actions={
           <Link to="/tasks/new" className="inline-flex h-9 items-center gap-2 rounded-lg bg-accent px-3.5 text-[14px] font-medium text-accent-fg hover:brightness-110">
-            <Sparkles className="size-4" /> New task
+            <Layers className="size-4" /> Ask your devices
           </Link>
         }
       />
@@ -119,9 +121,9 @@ function ChooseHost() {
   };
   return (
     <>
-      {phone && <ScreenBar back="/tasks" title="New task" />}
+      {phone && <ScreenBar back="/tasks" title="Ask your devices" />}
       <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-        <PageHeader title="New task" />
+        <PageHeader title="Ask your devices" />
         {devices.length === 0 ? (
           <Empty
             title="Add a device first"
@@ -167,8 +169,9 @@ export function NewTask() {
   const location = useLocation();
   // Read once, then dropped from the history entry (Back or a reload mustn't refill a sent message).
   const [seed] = useState(() => (location.state as NewTaskSeed | null) ?? {});
-  const [fill] = useState(() => (seed.text ? { text: seed.text, n: 0 } : null));
+  const [fill, setFill] = useState<{ text: string; n: number } | null>(() => (seed.text ? { text: seed.text, n: 0 } : null));
   const devices = useStore(liveDevices);
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   // Devices that may host tasks; default to an online one that's least busy.
   const hosts = useStore((s) =>
     (s.roster?.endpoints ?? [])
@@ -177,7 +180,17 @@ export function NewTask() {
       .sort((a, b) => Number(b.online) - Number(a.online) || a.busy - b.busy),
   );
   const [hostId, setHostId] = useState(seed.host ?? "");
-  const host = hosts.find((h) => h.id === hostId) ?? hosts[0];
+  // No device hosts tasks yet: an admin's first task picks one (online, with agents, a voleryd that can join in).
+  const autoId = useStore((s) =>
+    !admin || hosts.length
+      ? undefined
+      : liveDevices(s)
+          .filter((d) => s.online.has(d.id) && (s.info[d.id]?.agents ?? []).some((a) => a.id !== "volery-orchestrator"))
+          .sort((a, b) => Number(versionAtLeast(s.info[b.id]?.version, [0, 1, 4])) - Number(versionAtLeast(s.info[a.id]?.version, [0, 1, 4])))[0]?.id,
+  );
+  const autoDevice = devices.find((d) => d.id === autoId);
+  const auto = useMemo(() => (autoDevice ? { id: autoDevice.id, name: autoDevice.name, online: true, busy: 0 } : undefined), [autoDevice?.id, autoDevice?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  const host = hosts.find((h) => h.id === hostId) ?? hosts[0] ?? auto;
   const hostInfo = useStore((s) => (host ? s.info[host.id] : undefined));
   const info = useStore((s) => s.info);
   const notes = useStore((s) => s.notes);
@@ -208,7 +221,7 @@ export function NewTask() {
   const picked = pickedSet ?? new Set(candidates.filter((d) => online.has(d.id)).map((d) => d.id));
   const agentLabel = hostAgents.find((a) => a.id === chosenAgent)?.name;
   const summary = [
-    hosts.length > 1 ? `On ${host.name}` : null,
+    hosts.length !== 1 ? `Planned on ${host.name}` : null,
     agentLabel ? `Planned by ${agentLabel}` : null,
     limitSessions ? `Up to ${maxSessions} chats` : null,
     limitTime ? `${maxMinutes} min` : null,
@@ -218,9 +231,9 @@ export function NewTask() {
 
   return (
     <>
-      {phone && <ScreenBar back="/tasks" title="New task" subtitle={host.online ? undefined : `${host.name} is offline`} />}
+      {phone && <ScreenBar back="/tasks" title="Ask your devices" subtitle={host.online ? undefined : `${host.name} is offline`} />}
       <div className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-        <PageHeader title="New task" subtitle={host.online ? undefined : `${host.name} is offline. The task starts when it's back.`} />
+        <PageHeader title="Ask your devices" subtitle={host.online ? undefined : `${host.name} is offline. The task starts when it's back.`} />
         <div>
           <div className="flex items-baseline justify-between gap-3">
             <div className="text-[13.5px] font-medium">Devices it may use</div>
@@ -327,6 +340,7 @@ export function NewTask() {
             </div>
           )}
         </div>
+        <Suggestions items={FLEET_PROMPTS} onPick={(t) => setFill((f) => ({ text: t, n: (f?.n ?? 0) + 1 }))} />
         <Composer
           fill={fill}
           disabled={using.length === 0 || !chosenAgent}
@@ -350,6 +364,12 @@ export function NewTask() {
               max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
               grant: null, // signed by the core when the task is sent
             };
+            // The first task: let the picked device host tasks, and give it a moment to hear so.
+            if (host === auto) {
+              await core.rosterEdit("orchestrator", host.id, "on");
+              for (let i = 0; i < 50 && !getState().roster?.endpoints.find((e) => e.id === host.id)?.orchestratorHost; i++) await new Promise((r) => setTimeout(r, 200));
+              await new Promise((r) => setTimeout(r, 1500));
+            }
             const { session } = await core.openSession({ device: host.id, agent: chosenAgent, cwd: "", title: text.split("\n")[0].slice(0, 80), prompt: text, task });
             navigate(`/tasks/${session}`, { replace: phone });
           }}
