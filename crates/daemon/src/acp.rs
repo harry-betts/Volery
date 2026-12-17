@@ -288,6 +288,11 @@ impl Agent {
     }
 
     /// Is the process still running?
+    /// Ends the agent and everything it started, now.
+    pub fn kill_now(&self) {
+        self.signal_group(Signal::Kill);
+    }
+
     pub fn alive(&self) -> bool {
         !self.killed.load(Ordering::Relaxed) && self.routes.lock().unwrap_or_else(|e| e.into_inner()).exited.is_none()
     }

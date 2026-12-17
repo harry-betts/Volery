@@ -727,6 +727,7 @@ impl Client {
                 host: hex(&dev),
                 devices: t.devices.iter().map(|d| d.id.clone()).collect(),
                 expires_at: volery_core::now_ms() / 1000 + u64::from(t.max_minutes) * 60,
+                read_only: t.read_only.filter(|r| *r),
             };
             t.grant = Some(volery_core::grant::sign(&self.me, &body).map_err(js)?);
         }

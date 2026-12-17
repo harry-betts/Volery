@@ -26,6 +26,7 @@ mod mock;
 mod orchestrate;
 mod procs;
 mod pty;
+mod replay;
 mod rpc;
 mod run;
 mod allowlist;
@@ -579,6 +580,26 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    // Signed isn't enough: an older release is signed too, with whatever was wrong with it.
+    let runnable = if cfg!(windows) { exe.with_extension("new.exe") } else { tmp.clone() };
+    if runnable != tmp {
+        std::fs::copy(&tmp, &runnable).map_err(|e| e.to_string())?;
+    }
+    let offered = update::version_of(&runnable);
+    if runnable != tmp {
+        let _ = std::fs::remove_file(&runnable);
+    }
+    match offered {
+        Ok(v) if update::newer(update::VERSION, &v) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("your server offers voleryd {v}, which is older than the {} on this device, so it wasn't installed. Update your server, then try again.", update::VERSION));
+        }
+        Ok(_) => {}
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("the update doesn't run on this machine, so it wasn't installed: {e}"));
+        }
     }
     // Windows won't replace a running program's file, but lets it be renamed.
     #[cfg(windows)]

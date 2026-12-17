@@ -64,7 +64,7 @@ mod tests {
             }
         })
         .unwrap();
-        let body = TaskGrantBody { task_id: "t".into(), host: crate::id_hex(&host.id), devices: vec![crate::id_hex(&dev.id)], expires_at: 1000 };
+        let body = TaskGrantBody { task_id: "t".into(), host: crate::id_hex(&host.id), devices: vec![crate::id_hex(&dev.id)], expires_at: 1000, read_only: None };
         let g = sign(&a.identity, &body).unwrap();
         assert_eq!(verify(&g, &r, "t", &host.id, &dev.id, 999).unwrap(), body);
         assert!(verify(&g, &r, "t", &host.id, &other.id, 999).is_err(), "device not in grant");

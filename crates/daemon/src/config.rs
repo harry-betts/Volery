@@ -47,6 +47,17 @@ pub fn plain_path(p: PathBuf) -> PathBuf {
     p
 }
 
+/// Creates the state folder, readable only by its owner.
+pub fn private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// Joined-account state (non-secret).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct State {
@@ -65,7 +76,22 @@ pub struct Paths {
 }
 
 /// The state files that belong to the account this machine joined.
-pub const ACCOUNT_FILES: &[&str] = &["identity.cbor", "state.json", "sessions.json", "roster.cbor", "policy.json", "push.json", "join-pending.json"];
+pub const ACCOUNT_FILES: &[&str] = &[
+    "identity.cbor",
+    "state.json",
+    "sessions.json",
+    "roster.cbor",
+    "policy.json",
+    "push.json",
+    "join-pending.json",
+    "schedules.json",
+    "always-allow.json",
+    "activity.jsonl",
+    "orchestrator.json",
+    "workspaces.json",
+    "seen.json",
+    "policy-time",
+];
 
 impl Paths {
     pub fn new(dir: PathBuf) -> Self {
@@ -76,7 +102,7 @@ impl Paths {
     }
 
     pub fn write_secret(&self, f: &str, bytes: &[u8]) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
+        private_dir(&self.dir)?;
         let path = self.p(f);
         let tmp = path.with_extension("tmp");
         {
@@ -123,6 +149,18 @@ impl Paths {
     }
     pub fn save_roster_chain(&self, chain: &[SignedRoster]) -> std::io::Result<()> {
         self.write_secret("roster.cbor", &ciborium_to(&chain))
+    }
+
+    /// Notes when the policy now arriving was made. False: one made later is already in force.
+    pub fn note_policy_time(&self, ts: u64) -> bool {
+        let newest = std::fs::read_to_string(self.p("policy-time")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
+        if ts < newest {
+            return false;
+        }
+        if ts > newest {
+            let _ = self.write_secret("policy-time", ts.to_string().as_bytes());
+        }
+        true
     }
 
     /// Policy last received from the account (already signature-checked).
@@ -809,42 +847,232 @@ pub fn os_name() -> String {
     }
 }
 
-pub fn load() -> Option<Load> {
-    let la: f64 = std::fs::read_to_string("/proc/loadavg").ok()?.split_whitespace().next()?.parse().ok()?;
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
-    let mem = std::fs::read_to_string("/proc/meminfo").ok()?;
-    let field = |k: &str| mem.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f64>().ok());
-    let (total, avail) = (field("MemTotal:")?, field("MemAvailable:")?);
-    let df = std::process::Command::new("df").args(["-P", "/"]).output().ok()?;
-    let disk = String::from_utf8_lossy(&df.stdout).lines().nth(1)?.split_whitespace().nth(4)?.trim_end_matches('%').parse::<u8>().ok()?;
-    Some(Load {
-        cpu: ((la / cores) * 100.0).clamp(0.0, 100.0) as u8,
-        mem: (((total - avail) / total) * 100.0).clamp(0.0, 100.0) as u8,
-        disk,
-    })
+/// What the last probe of the machine found.
+#[derive(Clone, Default)]
+struct Probe {
+    load: Option<Load>,
+    health: volery_protocol::payload::Health,
 }
 
-/// The machine's health: uptime, free disk, failed services, pending updates.
-/// Cheap parts are read each time; the update count is refreshed in the
-/// background every few hours (it asks the package manager).
-pub fn health() -> Option<volery_protocol::payload::Health> {
-    let checks = crate::schedules::problems(&home());
-    if !cfg!(target_os = "linux") {
-        return Some(volery_protocol::payload::Health { checks, ..Default::default() });
+/// The latest probe. Probing runs commands (`df` can hang on a dead network
+/// mount), so it happens on its own thread and callers get the last result.
+fn probed() -> Probe {
+    use std::sync::Mutex;
+    struct Cache {
+        at: Option<std::time::Instant>,
+        probe: Probe,
+        running: bool,
     }
-    let uptime_secs = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| s as u64);
-    let disk_free_bytes = std::process::Command::new("df")
-        .args(["-Pk", "/"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().nth(1)?.split_whitespace().nth(3)?.parse::<u64>().ok())
-        .map(|kb| kb * 1024);
-    let failed_services = std::process::Command::new("systemctl")
-        .args(["--failed", "--no-legend", "--plain", "--no-pager"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.split_whitespace().next().map(str::to_owned)).collect())
-        .unwrap_or_default();
-    Some(volery_protocol::payload::Health { uptime_secs, disk_free_bytes, failed_services, updates: pending_updates(), checks })
+    static CACHE: Mutex<Cache> = Mutex::new(Cache { at: None, probe: Probe { load: None, health: volery_protocol::payload::Health { uptime_secs: None, disk_free_bytes: None, disks: Vec::new(), failed_services: Vec::new(), updates: None, checks: Vec::new() } }, running: false });
+    let (done, wait) = std::sync::mpsc::channel();
+    let first;
+    {
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        first = c.at.is_none();
+        if !c.running && c.at.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(25)) {
+            c.running = true;
+            std::thread::spawn(move || {
+                let probe = probe();
+                let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                *c = Cache { at: Some(std::time::Instant::now()), probe, running: false };
+                drop(c);
+                let _ = done.send(());
+            });
+        }
+    }
+    if first {
+        // Only the very first call waits, briefly, so the first status has numbers in it.
+        let _ = wait.recv_timeout(std::time::Duration::from_millis(700));
+    }
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).probe.clone()
+}
+
+fn output(cmd: &str, args: &[&str]) -> Option<String> {
+    let o = std::process::Command::new(cmd).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).into_owned())
+}
+
+/// Runs a command and collects its output, giving up (and stopping it) after `limit`.
+fn output_within(cmd: &str, args: &[&str], limit: std::time::Duration) -> Option<std::process::Output> {
+    let mut child = std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut pipe = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut out = vec![];
+        let _ = std::io::Read::read_to_end(&mut pipe, &mut out);
+        out
+    });
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) => return Some(std::process::Output { status, stdout: reader.join().unwrap_or_default(), stderr: vec![] }),
+            None if started.elapsed() >= limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+fn percent(used: f64, total: f64) -> u8 {
+    if total <= 0.0 { 0 } else { ((used / total) * 100.0).clamp(0.0, 100.0) as u8 }
+}
+
+fn probe() -> Probe {
+    let mut health = volery_protocol::payload::Health::default();
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+    let (cpu, mem) = if cfg!(target_os = "linux") {
+        health.uptime_secs = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|s| s as u64);
+        health.failed_services = output("systemctl", &["--failed", "--no-legend", "--plain", "--no-pager"]).map(|o| o.lines().filter_map(|l| l.split_whitespace().next().map(str::to_owned)).collect()).unwrap_or_default();
+        health.updates = pending_updates();
+        let cpu = std::fs::read_to_string("/proc/loadavg").ok().and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).map(|la| percent(la, cores));
+        let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| {
+            let field = |k: &str| m.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f64>().ok());
+            let (total, avail) = (field("MemTotal:")?, field("MemAvailable:")?);
+            Some(percent(total - avail, total))
+        });
+        (cpu, mem)
+    } else if cfg!(target_os = "macos") {
+        health.uptime_secs = output("sysctl", &["-n", "kern.boottime"]).and_then(|s| mac_boot_secs(&s)).map(|b| crate::run::now_secs().saturating_sub(b));
+        let cpu = output("sysctl", &["-n", "vm.loadavg"]).and_then(|s| s.split_whitespace().find_map(|w| w.parse::<f64>().ok())).map(|la| percent(la, cores));
+        let total = output("sysctl", &["-n", "hw.memsize"]).and_then(|s| s.trim().parse::<f64>().ok());
+        let mem = output("vm_stat", &[]).zip(total).map(|(s, total)| percent(total - mac_free_bytes(&s), total));
+        (cpu, mem)
+    } else if cfg!(windows) {
+        let script = "$o=Get-CimInstance Win32_OperatingSystem; $c=(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average; \"$([int]$c) $($o.TotalVisibleMemorySize) $($o.FreePhysicalMemory) $([int64]((Get-Date)-$o.LastBootUpTime).TotalSeconds)\"; Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object { \"$($_.DeviceID) $($_.Size) $($_.FreeSpace)\" }";
+        let out = output("powershell", &["-NoProfile", "-NonInteractive", "-Command", script]).unwrap_or_default();
+        let mut lines = out.lines();
+        let first: Vec<f64> = lines.next().unwrap_or_default().split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        for l in lines {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            if let [mount, total, free] = w[..]
+                && let (Ok(total_bytes), Ok(free_bytes)) = (total.parse::<u64>(), free.parse::<u64>())
+            {
+                health.disks.push(volery_protocol::payload::Disk { mount: mount.to_owned(), total_bytes, free_bytes });
+            }
+        }
+        match first[..] {
+            [cpu, total, free, up] => {
+                health.uptime_secs = Some(up as u64);
+                (Some(cpu.clamp(0.0, 100.0) as u8), Some(percent(total - free, total)))
+            }
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    let mut root_used = None;
+    if cfg!(windows) {
+        // The system drive plays the part of the root filesystem.
+        if let Some(i) = health.disks.iter().position(|d| d.mount.eq_ignore_ascii_case("C:")) {
+            let d = health.disks.remove(i);
+            root_used = Some(percent((d.total_bytes - d.free_bytes.min(d.total_bytes)) as f64, d.total_bytes as f64));
+            health.disk_free_bytes = Some(d.free_bytes);
+        }
+    } else {
+        for (d, used, mount) in output("df", &["-Pkl"]).map(|o| parse_df(&o)).unwrap_or_default() {
+            if mount == "/" {
+                root_used = Some(used);
+                health.disk_free_bytes = Some(d.free_bytes);
+            } else if health.disks.len() < 12 {
+                health.disks.push(d);
+            }
+        }
+        // macOS keeps the person's files on the Data volume; `/` is a small sealed one.
+        if cfg!(target_os = "macos")
+            && let Some((d, used, _)) = output("df", &["-Pk", "/System/Volumes/Data"]).map(|o| parse_df_all(&o)).unwrap_or_default().into_iter().next()
+        {
+            root_used = Some(used);
+            health.disk_free_bytes = Some(d.free_bytes);
+        }
+    }
+    let load = match (cpu, mem, root_used) {
+        (Some(cpu), Some(mem), Some(disk)) => Some(Load { cpu, mem, disk }),
+        _ => None,
+    };
+    Probe { load, health }
+}
+
+fn mac_boot_secs(s: &str) -> Option<u64> {
+    s.split("sec =").nth(1)?.split(',').next()?.trim().parse().ok()
+}
+
+fn mac_free_bytes(vm_stat: &str) -> f64 {
+    let page = vm_stat.split("page size of ").nth(1).and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(4096.0);
+    let pages = |k: &str| vm_stat.lines().find(|l| l.starts_with(k)).and_then(|l| l.rsplit(':').next()?.trim().trim_end_matches('.').parse::<f64>().ok()).unwrap_or(0.0);
+    (pages("Pages free") + pages("Pages inactive") + pages("Pages speculative") + pages("Pages purgeable")) * page
+}
+
+fn parse_df_all(out: &str) -> Vec<(volery_protocol::payload::Disk, u8, String)> {
+    out.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            if w.len() < 6 {
+                return None;
+            }
+            let (total, free): (u64, u64) = (w[1].parse().ok()?, w[3].parse().ok()?);
+            let used = w[4].trim_end_matches('%').parse::<u8>().ok()?;
+            let mount = w[5..].join(" ");
+            Some((volery_protocol::payload::Disk { mount: mount.clone(), total_bytes: total * 1024, free_bytes: free * 1024 }, used, mount))
+        })
+        .collect()
+}
+
+/// The real disks in `df -Pkl` output: no memory filesystems, snaps, containers or boot partitions.
+fn parse_df(out: &str) -> Vec<(volery_protocol::payload::Disk, u8, String)> {
+    let mut seen = std::collections::HashSet::new();
+    let devices: Vec<&str> = out.lines().skip(1).map(|l| l.split_whitespace().next().unwrap_or_default()).collect();
+    parse_df_all(out)
+        .into_iter()
+        .zip(devices)
+        .filter(|((d, _, mount), dev)| {
+            if mount == "/" {
+                seen.insert(dev.to_string());
+                return true;
+            }
+            let skip = ["/dev", "/proc", "/sys", "/run", "/snap", "/boot", "/efi", "/var/lib/docker", "/var/lib/containers", "/var/snap", "/System", "/private", "/tmp"];
+            dev.starts_with("/dev/") && !dev.starts_with("/dev/loop") && !skip.iter().any(|p| mount == p || mount.starts_with(&format!("{p}/"))) && d.total_bytes >= 1 << 30 && seen.insert(dev.to_string())
+        })
+        .map(|(x, _)| x)
+        .collect()
+}
+
+pub fn load() -> Option<Load> {
+    probed().load
+}
+
+/// The machine's health: uptime, disks, failed services, pending updates, and
+/// what its scheduled checks last found.
+pub fn health() -> Option<volery_protocol::payload::Health> {
+    let mut h = probed().health;
+    h.checks = crate::schedules::problems(&home());
+    Some(h)
+}
+
+/// What the device can tell a scheduled check up front, so a check of the usual
+/// things doesn't need to run any commands (which a read-only chat can't).
+pub async fn facts() -> String {
+    let p = tokio::task::spawn_blocking(probed).await.unwrap_or_default();
+    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let mut lines = vec![format!("- Machine: {} ({})", hostname(), os_name())];
+    if let Some(l) = &p.load {
+        lines.push(format!("- CPU load: {}%. Memory used: {}%. Root disk used: {}%{}.", l.cpu, l.mem, l.disk, p.health.disk_free_bytes.map(|f| format!(" ({} free)", gb(f))).unwrap_or_default()));
+    }
+    for d in &p.health.disks {
+        lines.push(format!("- Disk {}: {} free of {}", d.mount, gb(d.free_bytes), gb(d.total_bytes)));
+    }
+    if let Some(u) = p.health.uptime_secs {
+        lines.push(format!("- Up for {} days, {} hours", u / 86_400, u % 86_400 / 3600));
+    }
+    if cfg!(target_os = "linux") {
+        lines.push(if p.health.failed_services.is_empty() { "- systemd units in a failed state: none".into() } else { format!("- systemd units in a failed state: {}", p.health.failed_services.join(", ")) });
+    }
+    if let Some(n) = p.health.updates {
+        lines.push(format!("- OS package updates waiting: {n}"));
+    }
+    format!("\n\nThe device collected this just now, so you don't need to run commands for it:\n{}", lines.join("\n"))
 }
 
 /// The last count of pending OS updates, refreshed in the background when stale.
@@ -867,7 +1095,7 @@ fn pending_updates() -> Option<u32> {
 /// Pending package updates from the package manager's local view (no refresh,
 /// nothing installed): apt, pacman (checkupdates if present) or dnf.
 fn count_updates() -> Option<u32> {
-    let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).output().ok();
+    let run = |cmd: &str, args: &[&str]| output_within(cmd, args, std::time::Duration::from_secs(120));
     if let Some(o) = run("apt-get", &["-s", "-o", "Debug::NoLocking=1", "upgrade"]).filter(|o| o.status.success()) {
         return Some(String::from_utf8_lossy(&o.stdout).lines().filter(|l| l.starts_with("Inst ")).count() as u32);
     }
@@ -902,7 +1130,7 @@ pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, Strin
     let roots: Vec<PathBuf> = if allowed.is_empty() {
         vec![home]
     } else {
-        allowed.iter().map(|a| if let Some(r) = a.strip_prefix("~/") { user_home().join(r) } else { PathBuf::from(a) }).collect()
+        allowed.iter().map(|a| if a == "~" { user_home() } else if let Some(r) = a.strip_prefix("~/") { user_home().join(r) } else { PathBuf::from(a) }).collect()
     };
     if roots.iter().filter_map(|r| r.canonicalize().ok()).map(plain_path).any(|r| want.starts_with(&r)) {
         Ok(want)
@@ -913,6 +1141,13 @@ pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn df_lists_real_disks_once() {
+        let out = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda2 100000000 40000000 60000000 40% /\ntmpfs 8000000 0 8000000 0% /dev/shm\n/dev/sda1 500000 100000 400000 20% /boot\n/dev/sdb1 4000000000 3900000000 100000000 98% /mnt/big disk\n/dev/sda2 100000000 40000000 60000000 40% /home\n/dev/loop3 100 100 0 100% /snap/core\n";
+        let got: Vec<_> = super::parse_df(out).into_iter().map(|(_, used, m)| (m, used)).collect();
+        assert_eq!(got, [("/".to_owned(), 40), ("/mnt/big disk".to_owned(), 98)]);
+    }
+
 
     fn models(list: &[(&str, &str)]) -> Vec<volery_protocol::payload::Choice> {
         list.iter().map(|(id, name)| volery_protocol::payload::Choice { id: (*id).into(), name: (*name).into(), description: None }).collect()

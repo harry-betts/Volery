@@ -388,13 +388,14 @@ impl Daemon {
         let ids_empty = ids.is_empty();
         for id in ids {
             let Some(c) = self.children.remove(&id).filter(|c| c.status != Status::Ended) else { continue };
+            // Closed, not just interrupted: an idle chat left open keeps one of its device's slots.
             match c.sess {
                 Some(mut s) => {
-                    if let Ok(env) = s.seal(&self.me, &Payload::Cancel) {
+                    if let Ok(env) = s.seal(&self.me, &Payload::SessionClose) {
                         self.outbox.push_back(env);
                     }
                 }
-                None => self.tell_own_child(id, Payload::Cancel).await,
+                None => self.tell_own_child(id, Payload::SessionClose).await,
             }
         }
         self.waiters.retain(|w| w.orchestrator_session != osid);

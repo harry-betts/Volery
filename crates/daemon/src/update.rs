@@ -76,6 +76,8 @@ struct Pending {
     from: String,
     to: String,
     attempts: u32,
+    #[serde(default)]
+    boot: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
@@ -128,7 +130,7 @@ fn parse(v: &str) -> Option<Version> {
     it.next().is_none().then_some(out)
 }
 
-fn newer(candidate: &str, than: &str) -> bool {
+pub(crate) fn newer(candidate: &str, than: &str) -> bool {
     matches!((parse(candidate), parse(than)), (Some(a), Some(b)) if a > b)
 }
 
@@ -451,7 +453,7 @@ fn install(dir: &Path, exe: &Path, bin: &[u8], accept: impl Fn(&str) -> bool) ->
         let out = version_of(&tmp).map_err(|e| format!("The downloaded voleryd doesn't run on this machine, so it wasn't installed: {e}"))?;
         let Some(version) = out.strip_prefix("voleryd ").filter(|v| parse(v).is_some() && accept(v)) else { return Ok(None) };
         std::fs::copy(exe, previous_path(exe)).map_err(cant)?;
-        let pending = Pending { from: VERSION.into(), to: version.into(), attempts: 0 };
+        let pending = Pending { from: VERSION.into(), to: version.into(), attempts: 0, boot: None };
         std::fs::write(dir.join(PENDING_FILE), serde_json::to_vec(&pending).expect("json")).map_err(cant)?;
         if let Err(e) = replace(&tmp, exe) {
             let _ = std::fs::remove_file(dir.join(PENDING_FILE));
@@ -475,6 +477,12 @@ pub fn guard(dir: &Path, server: Option<String>) {
         // Replaced by hand since, or the swap never happened.
         let _ = std::fs::remove_file(&path);
         return;
+    }
+    // Starts are counted to catch a crash loop. A reboot isn't a crash.
+    let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok().map(|s| s.trim().to_owned());
+    if boot.is_some() && p.boot != boot {
+        p.attempts = 0;
+        p.boot = boot;
     }
     if p.attempts >= MAX_ATTEMPTS {
         roll_back(dir, &exe, "it kept stopping");
@@ -522,7 +530,7 @@ fn roll_back(dir: &Path, exe: &Path, why: &str) {
 }
 
 /// What `<program> version` prints, if it answers within a few seconds.
-fn version_of(program: &Path) -> Result<String, String> {
+pub(crate) fn version_of(program: &Path) -> Result<String, String> {
     let mut cmd = std::process::Command::new(program);
     cmd.arg("version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     #[cfg(windows)]

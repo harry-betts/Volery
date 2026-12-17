@@ -304,7 +304,13 @@ policy: DevicePolicy,
 /**
  * What an admin wants to know about the machine (voleryd 0.1.17+).
  */
-health?: Health, } | { "type": "policy_update", 
+health?: Health, 
+/**
+ * What this voleryd can do that older ones can't (`"read_only"`, …). A
+ * browser must not offer what a device doesn't list: older devices
+ * ignore fields they don't know.
+ */
+capabilities?: Array<string>, } | { "type": "policy_update", 
 /**
  * The policy.
  */

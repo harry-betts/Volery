@@ -45,7 +45,15 @@ fn save(all: &[Workspace]) -> Result<(), String> {
     static WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = file().with_extension(format!("{}-{n}.tmp", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let bytes = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+    o.open(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, &bytes)).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, file()).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()

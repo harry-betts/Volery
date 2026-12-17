@@ -85,7 +85,12 @@ pub fn save_config(params: &Value) -> Result<Value, String> {
     }
     let model = s("model").ok_or("model is required")?;
     let old = load_config();
-    let api_key = s("apiKey").or_else(|| old.as_ref().filter(|o| o.provider == provider).map(|o| o.api_key.clone())).unwrap_or_default();
+    // A saved key is only ever sent where it was saved for.
+    let kept = old.as_ref().filter(|o| o.provider == provider && o.base_url == s("baseUrl")).map(|o| o.api_key.clone());
+    let api_key = s("apiKey").or(kept).unwrap_or_default();
+    if api_key.is_empty() && old.as_ref().is_some_and(|o| !o.api_key.is_empty() && o.base_url != s("baseUrl")) {
+        return Err("Enter the API key for this address. The saved key isn't sent to a different one.".into());
+    }
     if provider == "anthropic" && api_key.is_empty() {
         return Err("an API key is required for Anthropic".into());
     }

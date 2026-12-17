@@ -20,9 +20,8 @@ pub fn list(dir: &Path) -> Vec<Entry> {
 }
 
 fn save(dir: &Path, entries: &[Entry]) -> Result<(), String> {
-    let tmp = dir.join("always-allow.tmp");
     let b = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, b).and_then(|_| std::fs::rename(&tmp, dir.join(FILE))).map_err(|e| format!("The device couldn't save this: {e}"))
+    crate::config::Paths::new(dir.to_owned()).write_secret(FILE, &b).map_err(|e| format!("The device couldn't save this: {e}"))
 }
 
 pub fn contains(dir: &Path, kind: &str, summary: &str) -> bool {

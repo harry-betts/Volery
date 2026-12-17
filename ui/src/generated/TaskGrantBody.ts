@@ -19,4 +19,8 @@ devices: Array<string>,
 /**
  * Unix seconds after which the grant is void.
  */
-expires_at: bigint, };
+expires_at: bigint, 
+/**
+ * The chats the task starts are read-only. Signed, so a host can't drop it.
+ */
+read_only?: boolean, };

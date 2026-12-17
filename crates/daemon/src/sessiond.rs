@@ -242,6 +242,19 @@ pub async fn main() {
         }
     }
 
+    // Stopped from outside: agents have process groups of their own and would
+    // keep running with nobody listening. Their chats resume on the next start.
+    #[cfg(unix)]
+    if let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        let sh = shared.clone();
+        tokio::spawn(async move {
+            term.recv().await;
+            let pool = sh.lock().await.pool.clone();
+            pool.kill_all();
+            std::process::exit(0);
+        });
+    }
+
     loop {
         let Ok(stream) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -402,11 +415,18 @@ pub fn restart_would_interrupt() -> bool {
                 return true;
             }
             shells = true;
-        } else if p.busy || p.no_resume || p.acp_session.is_none() {
+        } else if p.busy || p.acp_session.is_none() || (p.no_resume && active_within(Duration::from_secs(6 * 3600))) {
+            // A chat that can't be resumed (the built-in orchestrator) blocks
+            // while it's in use, but not for ever.
             return true;
         }
     }
     shells && running_pid().is_some_and(crate::procs::has_foreground_job)
+}
+
+/// Whether any chat here has done something in the last `window`.
+fn active_within(window: Duration) -> bool {
+    std::fs::metadata(state_path()).and_then(|m| m.modified()).map_or(true, |t| t.elapsed().map_or(true, |e| e < window))
 }
 
 /// Stops the sessiond recorded in `sessiond.pid` with a signal, but only if

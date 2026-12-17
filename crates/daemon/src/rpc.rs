@@ -34,6 +34,14 @@ impl Daemon {
             }
         };
         let Payload::RpcRequest { id, method, params } = payload else { return };
+        self.seen.note(&env.header);
+        // Newer browsers can read an answer meant only for them.
+        if params.get("_private").and_then(Value::as_bool) == Some(true) {
+            if self.private_replies.len() > 1000 {
+                self.private_replies.clear();
+            }
+            self.private_replies.insert(id.clone());
+        }
         // Learning an agent's models needs the supervisor: answered here.
         // "Check again": finds agents installed since, and re-checks sign-ins.
         if method == "agents.refresh" {
@@ -74,6 +82,11 @@ impl Daemon {
             }
             self.rpc_reply(from, id, result, false).await;
             return;
+        }
+        // What a person does on the device from the app belongs in its log too.
+        if admin && method == "shell.run" {
+            let e = crate::activity::Entry { at: crate::run::now_secs(), session: String::new(), chat: "Run a command".into(), kind: "command".into(), summary: str_param(&params, "command").chars().take(4000).collect(), status: "completed".into(), detail: "run by an admin from the app".into() };
+            crate::activity::append(&self.paths.dir, &e);
         }
         if method == "activity.list" {
             let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200) as usize;
@@ -172,8 +185,9 @@ impl Daemon {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(e)),
         };
+        let targets = if self.private_replies.remove(&id) { session::endpoint_targets(&self.roster, &[to]).unwrap_or_default() } else { self.client_targets() };
         let p = Payload::RpcReply { id, result, error };
-        match session::seal_direct(self.account, &self.me, Recipients { endpoints: vec![to], clients: false }, Kind::RpcReply, &self.client_targets(), &p) {
+        match session::seal_direct(self.account, &self.me, Recipients { endpoints: vec![to], clients: false }, Kind::RpcReply, &targets, &p) {
             Ok(env) => {
                 self.outbox.push_back(env);
                 self.flush().await;
@@ -333,20 +347,40 @@ async fn run_shell(dir: &Path, line: &str, secs: u64) -> Result<(i32, String), S
 
 async fn run_cmd(mut cmd: tokio::process::Command, prog: &str, secs: u64) -> Result<(i32, String), String> {
     crate::procs::own_group(&mut cmd);
-    let out = tokio::time::timeout(Duration::from_secs(secs), cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).kill_on_drop(true).output())
-    .await
-    .map_err(|_| format!("{prog} took longer than {secs}s"))?
-    .map_err(|e| format!("{prog}: {e}"))?;
-    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
-    if s.len() > MAX_OUTPUT {
-        let mut cut = s.len() - MAX_OUTPUT;
-        while !s.is_char_boundary(cut) {
-            cut += 1;
-        }
-        s = format!("[… earlier output cut …]\n{}", &s[cut..]);
+    let mut child = cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true).spawn().map_err(|e| format!("{prog}: {e}"))?;
+    let tree = crate::procs::Tree::of(&child);
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    let run = async { tokio::join!(child.wait(), tail_of(out), tail_of(err)) };
+    let Ok((status, (out, cut_out), (err, cut_err))) = tokio::time::timeout(Duration::from_secs(secs), run).await else {
+        tree.kill();
+        return Err(format!("{prog} took longer than {secs}s"));
+    };
+    let status = status.map_err(|e| format!("{prog}: {e}"))?;
+    let mut bytes = out;
+    bytes.extend(err);
+    let mut cut = cut_out || cut_err;
+    if bytes.len() > MAX_OUTPUT {
+        bytes.drain(..bytes.len() - MAX_OUTPUT);
+        cut = true;
     }
-    Ok((out.status.code().unwrap_or(-1), s))
+    let s = String::from_utf8_lossy(&bytes);
+    let s = if cut { format!("[… earlier output cut …]\n{s}") } else { s.into_owned() };
+    Ok((status.code().unwrap_or(-1), s))
+}
+
+/// The end of a command's output, however much it prints, and whether anything was dropped.
+async fn tail_of(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> (Vec<u8>, bool) {
+    use tokio::io::AsyncReadExt;
+    let Some(mut pipe) = pipe else { return (vec![], false) };
+    let (mut kept, mut cut, mut chunk) = (Vec::new(), false, [0u8; 8192]);
+    while let Ok(n @ 1..) = pipe.read(&mut chunk).await {
+        kept.extend_from_slice(&chunk[..n]);
+        if kept.len() > MAX_OUTPUT * 2 {
+            kept.drain(..kept.len() - MAX_OUTPUT);
+            cut = true;
+        }
+    }
+    (kept, cut)
 }
 
 async fn git_commit(params: &Value, allowed: &[String]) -> Result<Value, String> {

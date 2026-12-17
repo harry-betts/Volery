@@ -266,6 +266,12 @@ pub enum Payload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         health: Option<Health>,
+        /// What this voleryd can do that older ones can't (`"read_only"`, …). A
+        /// browser must not offer what a device doesn't list: older devices
+        /// ignore fields they don't know.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(as = "Option<Vec<String>>", optional)]
+        capabilities: Vec<String>,
     },
     /// New policy for a device (slot `policy`, sent by an admin browser).
     PolicyUpdate {
@@ -416,6 +422,10 @@ pub struct TaskGrantBody {
     pub devices: Vec<String>,
     /// Unix seconds after which the grant is void.
     pub expires_at: u64,
+    /// The chats the task starts are read-only. Signed, so a host can't drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub read_only: Option<bool>,
 }
 
 /// A multi-device task, carried by its orchestrator session.
@@ -595,6 +605,10 @@ pub struct Health {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub disk_free_bytes: Option<u64>,
+    /// The machine's other disks and volumes, besides the root filesystem.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<Disk>>", optional)]
+    pub disks: Vec<Disk>,
     /// systemd units in a failed state.
     #[serde(default)]
     pub failed_services: Vec<String>,
@@ -605,6 +619,20 @@ pub struct Health {
     /// Scheduled checks whose last run found a problem (or didn't finish).
     #[serde(default)]
     pub checks: Vec<CheckProblem>,
+}
+
+/// One mounted disk or volume.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, export_to = "../../../ui/src/generated/")]
+pub struct Disk {
+    /// Where it's mounted, or its drive letter.
+    pub mount: String,
+    /// Size in bytes.
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    /// Free bytes.
+    #[ts(type = "number")]
+    pub free_bytes: u64,
 }
 
 /// A scheduled check that found something.

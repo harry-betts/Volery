@@ -15,6 +15,19 @@ const MAX: usize = 20;
 /// Added to every check's question, so its answer can be read without a person.
 pub const STATUS_ASK: &str = "\n\nThis is a scheduled check: look, but don't change anything. End your reply with one line on its own: `STATUS: OK` if everything looks fine, or `STATUS: PROBLEM: <what needs attention, in one line>`.";
 
+/// One finished run of a check.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Run {
+    pub at: u64,
+    pub result: String,
+    pub summary: String,
+    #[serde(default)]
+    pub session: String,
+}
+
+/// Runs kept per check.
+const HISTORY: usize = 20;
+
 fn yes() -> bool {
     true
 }
@@ -43,6 +56,9 @@ pub struct Schedule {
     pub created: u64,
     #[serde(default)]
     pub last_run: Option<u64>,
+    /// The last runs, newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<Run>,
     /// `ok`, `problem`, `unclear` or `failed`.
     #[serde(default)]
     pub last_result: Option<String>,
@@ -52,13 +68,23 @@ pub struct Schedule {
     pub last_session: Option<String>,
 }
 
+/// The saved checks. An error means the file is there but can't be read, so it mustn't be overwritten.
+pub fn load_checked(dir: &Path) -> Result<Vec<Schedule>, String> {
+    match std::fs::read(dir.join(FILE)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("This device's scheduled checks file ({}) is damaged: {e}. Fix or delete it on the device.", dir.join(FILE).display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("The device couldn't read its scheduled checks: {e}")),
+    }
+}
+
 pub fn load(dir: &Path) -> Vec<Schedule> {
-    std::fs::read(dir.join(FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    load_checked(dir).unwrap_or_default()
 }
 
 pub fn save(dir: &Path, all: &[Schedule]) -> Result<(), String> {
     let b = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join(FILE), b).map_err(|e| format!("The device couldn't save its scheduled checks: {e}"))
+    // Written whole or not at all, and readable only by the device's user.
+    crate::config::Paths::new(dir.to_owned()).write_secret(FILE, &b).map_err(|e| format!("The device couldn't save its scheduled checks: {e}"))
 }
 
 fn hhmm(at: &str) -> Option<(u64, u64)> {
@@ -78,23 +104,49 @@ pub fn local_offset() -> i64 {
             return tm.tm_gmtoff;
         }
     }
+    #[cfg(windows)]
+    {
+        use std::sync::Mutex;
+        static CACHE: Mutex<Option<(std::time::Instant, i64)>> = Mutex::new(None);
+        let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, offset)) = *c
+            && at.elapsed() < std::time::Duration::from_secs(3600)
+        {
+            return offset;
+        }
+        let out = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", "[int][TimeZoneInfo]::Local.GetUtcOffset([DateTime]::Now).TotalSeconds"]).output();
+        if let Some(offset) = out.ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<i64>().ok()) {
+            *c = Some((std::time::Instant::now(), offset));
+            return offset;
+        }
+    }
     0
 }
 
+#[cfg(test)]
 /// Whether `s` should run at `now` (Unix seconds), with the clock `offset` seconds east of UTC.
 pub fn due(s: &Schedule, now: u64, offset: i64) -> bool {
+    due_since(s, now, offset).is_some()
+}
+
+/// If `s` should run now: since when (the time it was meant to run). A daily
+/// check the device slept or was off through is still due when it's back.
+pub fn due_since(s: &Schedule, now: u64, offset: i64) -> Option<u64> {
     if !s.enabled {
-        return false;
+        return None;
     }
     let since = s.last_run.unwrap_or(0).max(s.created);
     if let Some((h, m)) = s.at.as_deref().and_then(hhmm) {
         let local = now as i64 + offset;
-        let slot = local - local.rem_euclid(86_400) + (h * 3600 + m * 60) as i64 - offset;
-        return slot >= 0 && now as i64 >= slot && (since as i64) < slot;
+        let mut slot = local - local.rem_euclid(86_400) + (h * 3600 + m * 60) as i64 - offset;
+        if slot > now as i64 {
+            slot -= 86_400; // today's time hasn't come: the last one was yesterday's
+        }
+        return (slot >= 0 && (since as i64) < slot).then_some(slot as u64);
     }
     match s.every_hours {
-        Some(n) if n > 0 => now >= since + u64::from(n) * 3600,
-        _ => false,
+        Some(n) if n > 0 => Some(since + u64::from(n) * 3600).filter(|at| now >= *at),
+        _ => None,
     }
 }
 
@@ -128,7 +180,7 @@ pub fn upsert(dir: &Path, v: &Value, now: u64) -> Result<Schedule, String> {
         (None, Some(n)) if n > 24 * 7 => return Err("Every few hours means at most once a week (168 hours).".into()),
         _ => {}
     }
-    let mut all = load(dir);
+    let mut all = load_checked(dir)?;
     match all.iter_mut().find(|x| x.id == s.id && !s.id.is_empty()) {
         Some(old) => {
             // Keep what the device knows about its runs.
@@ -137,6 +189,7 @@ pub fn upsert(dir: &Path, v: &Value, now: u64) -> Result<Schedule, String> {
             s.last_result = old.last_result.clone();
             s.last_summary = old.last_summary.clone();
             s.last_session = old.last_session.clone();
+            s.history = old.history.clone();
             *old = s.clone();
         }
         None => {
@@ -149,6 +202,7 @@ pub fn upsert(dir: &Path, v: &Value, now: u64) -> Result<Schedule, String> {
             s.last_result = None;
             s.last_summary = None;
             s.last_session = None;
+            s.history = vec![];
             all.push(s.clone());
         }
     }
@@ -157,7 +211,7 @@ pub fn upsert(dir: &Path, v: &Value, now: u64) -> Result<Schedule, String> {
 }
 
 pub fn remove(dir: &Path, id: &str) -> Result<(), String> {
-    let mut all = load(dir);
+    let mut all = load_checked(dir)?;
     all.retain(|s| s.id != id);
     save(dir, &all)
 }
@@ -170,6 +224,8 @@ pub fn finished(dir: &Path, id: &str, at: u64, result: &str, summary: &str, sess
         s.last_result = Some(result.into());
         s.last_summary = Some(summary.into());
         s.last_session = Some(session.into());
+        s.history.insert(0, Run { at, result: result.into(), summary: summary.into(), session: session.into() });
+        s.history.truncate(HISTORY);
         let _ = save(dir, &all);
     }
 }
@@ -216,6 +272,7 @@ mod tests {
             last_result: None,
             last_summary: None,
             last_session: None,
+            history: vec![],
         }
     }
 
@@ -241,6 +298,28 @@ mod tests {
         assert!(due(&s, 1000 + 6 * 3600, 0));
         let ran = Schedule { last_run: Some(1000 + 6 * 3600), ..s };
         assert!(!due(&ran, 1000 + 7 * 3600, 0));
+    }
+
+    #[test]
+    fn a_missed_time_runs_when_the_device_is_back() {
+        let day = 20_000 * 86_400;
+        let s = Schedule { at: Some("23:30".into()), created: day, last_run: Some(day + 23 * 3600 + 1800), ..check() };
+        // Off from before 23:30 until 01:00 the day after: the missed run is still due.
+        assert_eq!(due_since(&s, day + 2 * 86_400 + 3600, 0), Some(day + 86_400 + 23 * 3600 + 1800));
+        // And not before there has been a 23:30 since the check was added.
+        assert!(!due(&Schedule { last_run: None, ..s }, day + 3600, 0));
+    }
+
+    #[test]
+    fn a_damaged_file_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("volery-sched-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), b"not json").unwrap();
+        let r = upsert(&dir, &serde_json::json!({"id":"","name":"x","prompt":"y","every_hours":1}), 1);
+        let kept = std::fs::read(dir.join(FILE)).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(r.is_err());
+        assert_eq!(kept, b"not json");
     }
 
     #[test]

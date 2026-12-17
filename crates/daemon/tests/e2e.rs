@@ -494,6 +494,36 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     }
     b.rpc(nas, "schedule.remove", json!({ "id": check_id })).await.unwrap();
 
+    // ---- a check whose agent is gone is recorded as not run, not left looking fine ----
+    let saved = b
+        .rpc(nas, "schedule.save", json!({ "schedule": { "id": "", "name": "Orphan", "agent": "not-installed", "prompt": "Check.", "at": "03:00" } }))
+        .await
+        .unwrap();
+    let orphan = saved["schedule"]["id"].as_str().unwrap().to_owned();
+    assert!(b.rpc(nas, "schedule.run", json!({ "id": orphan })).await.is_err());
+    let list = b.rpc(nas, "schedule.list", Value::Null).await.unwrap();
+    let s = list["schedules"].as_array().unwrap().iter().find(|s| s["id"] == orphan.as_str()).cloned().unwrap();
+    assert_eq!(s["last_result"], "failed", "{s}");
+    assert_eq!(s["history"].as_array().map(Vec::len), Some(1), "{s}");
+    b.rpc(nas, "schedule.remove", json!({ "id": orphan })).await.unwrap();
+
+    // ---- read-only wins over a chosen mode, at the start and afterwards ----
+    let start = volery_protocol::payload::StartChoices { mode: Some("default".into()), config: vec![] };
+    let ro = b
+        .open_payload(nas, Payload::SessionOpen { agent: "mock".into(), cwd: "".into(), title: None, prompt: "hello read-only".into(), origin: None, task: None, workspace: None, start: Some(start), read_only: Some(true), schedule: None })
+        .await;
+    b.until(20, is_turn_end(ro)).await;
+    let mode_of = |b: &Browser| b.log.iter().rev().find_map(|(s, _, p)| match p { Payload::SessionControls { modes: Some(m), .. } if *s == Some(ro) => m["currentModeId"].as_str().map(str::to_owned), _ => None });
+    assert_eq!(mode_of(&b).as_deref(), Some("plan"));
+    b.say(ro, Payload::SetMode { mode_id: "default".into() }).await;
+    let before = b.log.len();
+    b.say(ro, Payload::Prompt { text: "and now".into(), images: vec![] }).await;
+    b.until(20, is_turn_end(ro)).await;
+    assert_eq!(mode_of(&b).as_deref(), Some("plan"));
+    assert!(!b.log[before..].iter().any(|(s, _, p)| *s == Some(ro) && matches!(p, Payload::SessionControls { modes: Some(m), .. } if m["currentModeId"] == "default")));
+    b.say(ro, Payload::SessionClose).await;
+    b.until(20, |(s, _, p)| *s == Some(ro) && matches!(p, Payload::SessionEnd { .. })).await;
+
     // ---- restart voleryd: the agent keeps running in sessiond -------------
     b.set_policy(nas, DevicePolicy::default()).await;
     b.until(20, |(s, f, p)| s.is_none() && *f == nas && matches!(p, Payload::DeviceInfo { policy, .. } if policy.default_permission != PermissionDefault::Deny)).await;
@@ -730,7 +760,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
 
     let grant = volery_core::grant::sign(
         &b.acct.identity,
-        &TaskGrantBody { task_id: "t1".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600 },
+        &TaskGrantBody { task_id: "t1".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600, read_only: None },
     )
     .unwrap();
     let task = TaskSpec {
@@ -764,7 +794,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     }
     let grant = volery_core::grant::sign(
         &b.acct.identity,
-        &TaskGrantBody { task_id: "t5".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600 },
+        &TaskGrantBody { task_id: "t5".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600, read_only: None },
     )
     .unwrap();
     let task = TaskSpec {
@@ -798,7 +828,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     b.until(20, |(s, f, p)| s.is_none() && *f == homelab && matches!(p, Payload::DeviceInfo { agents, .. } if agents.iter().any(|a| a.id == "volery-orchestrator"))).await;
     let grant = volery_core::grant::sign(
         &b.acct.identity,
-        &TaskGrantBody { task_id: "t3".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600 },
+        &TaskGrantBody { task_id: "t3".into(), host: volery_core::id_hex(&homelab), devices: vec![volery_core::id_hex(&nas)], expires_at: volery_core::now_ms() / 1000 + 600, read_only: None },
     )
     .unwrap();
     let task = TaskSpec {
@@ -827,7 +857,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     let hl = volery_core::id_hex(&homelab);
     let grant = volery_core::grant::sign(
         &b.acct.identity,
-        &TaskGrantBody { task_id: "t4".into(), host: hl.clone(), devices: vec![hl.clone()], expires_at: volery_core::now_ms() / 1000 + 600 },
+        &TaskGrantBody { task_id: "t4".into(), host: hl.clone(), devices: vec![hl.clone()], expires_at: volery_core::now_ms() / 1000 + 600, read_only: None },
     )
     .unwrap();
     let task = TaskSpec {

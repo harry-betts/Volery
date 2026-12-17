@@ -61,6 +61,9 @@ pub(crate) struct Opening {
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct PendingAsk {
     allow_key: String,
+    /// What "always allow" records (includes the folder). Older saved asks have none.
+    #[serde(default)]
+    always: String,
     summary: String,
     tool: String,
     risk: Risk,
@@ -99,6 +102,12 @@ pub(crate) struct Live {
     /// Started for this scheduled check (its id), and what the agent has said so far.
     schedule: Option<String>,
     schedule_text: String,
+    /// When the check's chat started (Unix seconds), for its time limit.
+    schedule_since: u64,
+    /// An orchestrated chat: when the task's signed approval runs out (Unix seconds).
+    grant_expires: Option<u64>,
+    /// The folder the agent works in: part of what an "always allow" covers.
+    cwd: String,
 }
 
 /// What survives a `voleryd` restart for each session.
@@ -130,6 +139,16 @@ struct PersistedSession {
     read_only: bool,
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    schedule: Option<String>,
+    #[serde(default)]
+    schedule_text: String,
+    #[serde(default)]
+    schedule_since: u64,
+    #[serde(default)]
+    grant_expires: Option<u64>,
+    #[serde(default)]
+    cwd: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -180,6 +199,14 @@ pub(crate) struct Daemon {
     pub(crate) roster: Roster,
     pub(crate) conn: Option<Connection>,
     pub(crate) outbox: VecDeque<Envelope>,
+    /// RPC ids whose answer is encrypted to the asking browser alone.
+    pub(crate) private_replies: std::collections::HashSet<String>,
+    /// Messages already acted on (see `replay`).
+    pub(crate) seen: crate::replay::Seen,
+    /// The server asked us to slow down: nothing is sent before this.
+    flush_after: Option<tokio::time::Instant>,
+    /// A new voleryd is installed and waits for agents to finish replying.
+    restart_for_update: bool,
     pub(crate) sessions: HashMap<Id, Live>,
     pub(crate) agents: Vec<AgentSpec>,
     pub(crate) ev_tx: mpsc::UnboundedSender<Ev>,
@@ -213,6 +240,12 @@ fn hex(id: &Id) -> String {
     volery_core::id_hex(id)
 }
 
+/// A scheduled check that hasn't answered after this long is ended.
+const CHECK_LIMIT_SECS: u64 = 30 * 60;
+
+/// What this voleryd can do that older ones can't, for browsers to check before offering it.
+const CAPABILITIES: &[&str] = &["read_only", "schedules", "activity", "safe_auto_allow"];
+
 pub(crate) fn now_secs() -> u64 {
     now_s()
 }
@@ -229,6 +262,19 @@ fn risk_for(kind: &str, summary: &str) -> Risk {
         _ if scary.iter().any(|k| s.contains(k)) => Risk::High,
         "delete" => Risk::High,
         _ => Risk::Medium,
+    }
+}
+
+/// What an approval "for this chat" or "always" has to match: the command or
+/// path, or, for a tool with neither, its title together with all its arguments.
+fn match_text(raw: &Value, summary: &str) -> String {
+    let has = |p: &str| raw.pointer(p).is_some_and(|v| !v.is_null());
+    if has("/rawInput/command") || has("/rawInput/path") || has("/rawInput/file_path") {
+        return summary.to_owned();
+    }
+    match raw.get("rawInput").filter(|v| !v.is_null()) {
+        Some(input) => format!("{summary} {input}"),
+        None => summary.to_owned(),
     }
 }
 
@@ -254,6 +300,7 @@ impl Daemon {
         let (ev_tx, ev_rx) = mpsc::unbounded_channel();
         let agents = config::detect_agents(&paths);
         let updater = crate::update::Updater::new(&paths.dir, &state.server, state.release_key.clone());
+        let seen = crate::replay::Seen::load(&paths.dir, volery_core::now_ms());
         let mut d = Self {
             paths,
             state,
@@ -262,6 +309,10 @@ impl Daemon {
             chain,
             roster,
             conn: None,
+            private_replies: Default::default(),
+            seen,
+            flush_after: None,
+            restart_for_update: false,
             outbox: VecDeque::new(),
             sessions: HashMap::new(),
             agents,
@@ -447,6 +498,11 @@ impl Daemon {
                 task_expired: l.task.as_ref().is_some_and(|t| t.expired),
                 read_only: l.read_only,
                 title: l.title.clone(),
+                schedule: l.schedule.clone(),
+                schedule_text: l.schedule_text.clone(),
+                schedule_since: l.schedule_since,
+                grant_expires: l.grant_expires,
+                cwd: l.cwd.clone(),
                 children: self
                     .children
                     .iter()
@@ -521,8 +577,11 @@ impl Daemon {
                     read_only: p.read_only,
                     title: p.title,
                     asked: HashMap::new(),
-                    schedule: None,
-                    schedule_text: String::new(),
+                    schedule: p.schedule,
+                    schedule_text: p.schedule_text,
+                    schedule_since: p.schedule_since,
+                    grant_expires: p.grant_expires,
+                    cwd: p.cwd,
                 },
             );
         }
@@ -532,6 +591,10 @@ impl Daemon {
     // ---- sending ----------------------------------------------------------------
 
     pub(crate) async fn flush(&mut self) {
+        if self.flush_after.is_some_and(|t| tokio::time::Instant::now() < t) {
+            return;
+        }
+        self.flush_after = None;
         let Some(conn) = self.conn.clone() else { return };
         while let Some(env) = self.outbox.pop_front() {
             if let Err(e) = conn.request(Request::Send { env: env.clone() }).await {
@@ -542,6 +605,22 @@ impl Daemon {
                     tracing::warn!("send failed, will retry after reconnect: {e}");
                     self.outbox.push_front(env);
                     self.conn = None;
+                    return;
+                }
+                // Busy, full or slow isn't a refusal: losing a message (a new key
+                // above all) would leave the chat unreadable. Keep it and try again.
+                let text = e.to_string();
+                let wait = if text.contains("(quota)") {
+                    Some(60)
+                } else if text.contains("(rate_limited)") || text.contains("(internal)") || matches!(e, volery_net::Error::Timeout) {
+                    Some(5)
+                } else {
+                    None
+                };
+                if let Some(secs) = wait {
+                    tracing::warn!("send failed, will try again in {secs}s: {e}");
+                    self.outbox.push_front(env);
+                    self.flush_after = Some(tokio::time::Instant::now() + Duration::from_secs(secs));
                     return;
                 }
                 tracing::error!("server refused an envelope: {e}");
@@ -570,6 +649,7 @@ impl Daemon {
             && let Payload::AgentMessage { text, parent: None } = &payload
         {
             live.schedule_text.push_str(text);
+            live.schedule_text.push('\n');
         }
         if live.agent != crate::terminal::AGENT_ID
             && let Some((kind, summary, status, detail)) = crate::activity::entry_for(&payload, asked.as_deref())
@@ -640,6 +720,7 @@ impl Daemon {
             load: config::load(),
             policy: self.policy(),
             health: config::health(),
+            capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
         };
         self.slot("status", p).await;
     }
@@ -783,6 +864,7 @@ impl Daemon {
         let mut status_ticks = 0u64;
         let mut ticks = 0u64;
         let mut ready_to_restart = false;
+        let mut refused_since: Option<tokio::time::Instant> = None;
 
         self.connect_sessiond().await;
         tracing::info!(device = %hex(&self.me.id), server = %self.state.server, agents = ?self.agents.iter().map(|a| &a.id).collect::<Vec<_>>(), "voleryd running");
@@ -794,11 +876,23 @@ impl Daemon {
                         // A server that was just updated drops every connection: this is when to look.
                         self.updater.check(false, self.ev_tx.clone());
                         push_rx = Some(rx);
+                        refused_since = None;
                         backoff = Duration::from_secs(1);
                     }
+                    // Only a signed device list removes this device (see `check_revoked`): a server
+                    // with the wrong database, or a hostile one, must not be able to delete its keys.
                     Err(e) if e.contains("revoked") || e.contains("unknown account") => {
-                        tracing::error!("the server says this device is no longer part of the account ({e}). Re-add it from the web app. Stopping.");
-                        self.leave(3).await;
+                        let since = *refused_since.get_or_insert_with(tokio::time::Instant::now);
+                        tracing::error!("the server says this device isn't part of the account ({e}). Its keys are kept and it will keep trying. If you removed it on purpose, run `voleryd leave` here; if not, check that the server is using the right database.");
+                        // Nobody can watch or stop its agents meanwhile, so they don't keep running.
+                        if since.elapsed() >= Duration::from_secs(600) && !self.sessions.is_empty() {
+                            tracing::error!("still refused after 10 minutes; stopping this device's chats");
+                            let ids: Vec<Id> = self.sessions.keys().copied().collect();
+                            for sid in ids {
+                                self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
+                            }
+                        }
+                        reconnect_at = tokio::time::Instant::now() + Duration::from_secs(60);
                     }
                     Err(e) => {
                         tracing::warn!("connect failed: {e}; retrying in {}s", backoff.as_secs());
@@ -823,6 +917,17 @@ impl Daemon {
                 Some(ev) = ev_rx.recv() => self.on_event(ev).await,
                 _ = tick.tick() => {
                     self.updater.note_connection(self.conn.is_some());
+                    if self.flush_after.is_some_and(|t| tokio::time::Instant::now() >= t) {
+                        self.flush().await;
+                    }
+                    if self.restart_for_update && !self.agents_busy() && !self.sessions.values().any(|l| l.preparing) {
+                        self.restart_for_update = false;
+                        self.persist_sessions();
+                        self.flush().await;
+                        tracing::info!("update installed; restarting voleryd");
+                        crate::update::restart(&self.updater.exe);
+                        self.updater.needs_manual_restart();
+                    }
                     self.expire_probes();
                     self.expire_permissions().await;
                     self.enforce_task_limits().await;
@@ -903,6 +1008,10 @@ impl Daemon {
             tracing::warn!("envelope from unknown endpoint {}", hex(&h.from));
             return;
         };
+        if let Some(why) = self.seen.refuse(&h, volery_core::now_ms()) {
+            tracing::warn!("ignored a message from {}: {why}", hex(&h.from));
+            return;
+        }
         match (h.kind, h.session) {
             (Kind::Open, Some(sid)) => {
                 if self.sessions.contains_key(&sid) {
@@ -913,7 +1022,10 @@ impl Daemon {
                 recipients.endpoints.extend(orchestrator);
                 let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
                 match Session::join(&env, &unwrap, &self.roster, recipients) {
-                    Ok((sess, payload)) => self.open_session(sid, sess, orchestrator, h.from, payload).await,
+                    Ok((sess, payload)) => {
+                        self.seen.note(&h);
+                        self.open_session(sid, sess, orchestrator, h.from, payload).await
+                    }
                     Err(e) => tracing::warn!("could not join session {}: {e}", hex(&sid)),
                 }
             }
@@ -940,6 +1052,7 @@ impl Daemon {
                         return;
                     }
                 };
+                self.seen.note(&h);
                 self.on_session_payload(sid, sender.role, h.from, payload).await;
             }
             (Kind::Slot, None) if h.slot.as_deref() == Some(format!("policy:{}", hex(&self.me.id)).as_str()) && h.to.endpoints.contains(&self.me.id) => {
@@ -951,6 +1064,11 @@ impl Daemon {
                 let unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
                 match session::open_direct(&env, &unwrap, &self.roster) {
                     Ok((_, Payload::PolicyUpdate { policy })) => {
+                        // Each admin's browser has its own copy on the server: only the newest counts.
+                        if !self.paths.note_policy_time(h.ts) {
+                            tracing::warn!("ignored a policy older than the one in force");
+                            return;
+                        }
                         tracing::info!("policy updated");
                         let _ = self.paths.save_remote_policy(&policy);
                         self.publish_status().await;
@@ -1000,6 +1118,9 @@ impl Daemon {
                 asked: HashMap::new(),
                 schedule: None,
                 schedule_text: String::new(),
+                schedule_since: 0,
+                grant_expires: None,
+                cwd: String::new(),
             },
         );
 
@@ -1011,6 +1132,15 @@ impl Daemon {
         if let Some(l) = self.sessions.get_mut(&sid) {
             l.read_only = read_only;
             l.title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| prompt.lines().next().unwrap_or("").chars().take(80).collect());
+        }
+        // Read-only and the deadline come from the person's signed approval, not the host's word.
+        let granted = match (orchestrator, &origin) {
+            (Some(host), Some(o)) => o.grant.as_ref().and_then(|g| volery_core::grant::verify(g, &self.roster, &o.task_id, &host, &self.me.id, now_s()).ok()),
+            _ => None,
+        };
+        if let (Some(g), Some(l)) = (&granted, self.sessions.get_mut(&sid)) {
+            l.grant_expires = Some(g.expires_at);
+            l.read_only |= g.read_only == Some(true);
         }
         let policy = self.policy();
         // Chats only: a person's terminal is how they fix a busy machine, so it neither counts nor is limited.
@@ -1066,6 +1196,10 @@ impl Daemon {
         if task.is_some() && !self.roster.entry(&self.me.id).is_some_and(|e| e.orchestrator_host) {
             self.end_with_error(sid, "This device isn't set up to host tasks. Turn that on for it in the web app first.".into()).await;
             return;
+        }
+        if terminal && origin.is_none() {
+            let e = crate::activity::Entry { at: now_s(), session: hex(&sid), chat: "Terminal".into(), kind: "command".into(), summary: "Opened a terminal".into(), status: "completed".into(), detail: "by an admin from the app".into() };
+            crate::activity::append(&self.paths.dir, &e);
         }
         let opening = Opening { spec, prompt, task, start, terminal };
         let cwd = match (&workspace, config::resolve_cwd(&cwd, &policy.allowed_cwds)) {
@@ -1173,9 +1307,13 @@ impl Daemon {
         {
             l.state = "idle"; // no turn to run yet
         }
+        let cwd_text = cwd.to_string_lossy().into_owned();
         sd.send(ToSessiond::Start { sid: hex(&sid), start: StartSpec { spec, cwd, prompt, mcp, resume: None, initial: start, probe: false, read_only: self.sessions.get(&sid).is_some_and(|l| l.read_only) } });
         for m in held {
             sd.send(m);
+        }
+        if let Some(l) = self.sessions.get_mut(&sid) {
+            l.cwd = cwd_text;
         }
         self.persist_sessions();
         self.publish_sessions().await;
@@ -1183,6 +1321,9 @@ impl Daemon {
 
     async fn end_with_error(&mut self, sid: Id, message: String) {
         tracing::warn!(session = %hex(&sid), "{message}");
+        if self.sessions.get(&sid).is_some_and(|l| l.schedule.is_some()) {
+            self.finish_schedule(sid, Some(message.clone())).await;
+        }
         self.record(&sid, Payload::Error { message: message.clone() }).await;
         self.record(&sid, Payload::SessionEnd { summary: Some(message) }).await;
         self.sessions.remove(&sid);
@@ -1216,6 +1357,11 @@ impl Daemon {
         let sh = hex(&sid);
         match payload {
             Payload::Prompt { text, images } => {
+                // A task's host may only drive this chat while the person's approval lasts.
+                if role == Role::Device && self.sessions.get(&sid).is_some_and(|l| l.orchestrator.is_some() && l.grant_expires.is_some_and(|e| now_s() >= e)) {
+                    self.record(&sid, Payload::Error { message: "The task's time limit has passed, so this device didn't take another message from it.".into() }).await;
+                    return;
+                }
                 if let Some(l) = self.sessions.get_mut(&sid) {
                     l.state = "working";
                 }
@@ -1223,13 +1369,14 @@ impl Daemon {
                 self.publish_sessions().await;
             }
             Payload::Cancel => self.send_to_session(&sid, ToSessiond::Cancel { sid: sh }),
-            Payload::TerminalInput { data } if role == Role::Client => {
+            // A terminal is an admin's shell: every browser holds the chat's key, so check who typed.
+            Payload::TerminalInput { data } if role == Role::Client && self.roster.is_admin(&from) => {
                 use base64::Engine;
                 if let Ok(data) = base64::engine::general_purpose::STANDARD.decode(data) {
                     self.send_sessiond(ToSessiond::TerminalInput { sid: sh, data });
                 }
             }
-            Payload::TerminalResize { cols, rows } if role == Role::Client => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
+            Payload::TerminalResize { cols, rows } if role == Role::Client && self.roster.is_admin(&from) => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
             // Agent controls: from a person's browser only.
             // A read-only chat keeps its mode (another could let the agent change things without asking).
             Payload::SetMode { .. } if role == Role::Client && self.sessions.get(&sid).is_some_and(|l| l.read_only) => {}
@@ -1265,7 +1412,7 @@ impl Daemon {
                     // Outlives the chat, like the device's policy: admins only, never for a task's chats.
                     let kind = p.allow_key.split('\u{0}').next().unwrap_or_default();
                     if self.roster.is_admin(&from) && live.orchestrator.is_none() {
-                        match crate::allowlist::add(&self.paths.dir, kind, &p.summary) {
+                        match crate::allowlist::add(&self.paths.dir, kind, &p.always) {
                             Ok(()) => until = ", always",
                             Err(e) => tracing::warn!("always allow: {e}"),
                         }
@@ -1296,6 +1443,9 @@ impl Daemon {
                 let known = std::mem::take(&mut self.known_at_hello);
                 let lost: Vec<Id> = self.sessions.keys().filter(|id| known.contains(*id) && !alive.contains(&hex(id))).copied().collect();
                 for id in lost {
+                    if self.sessions.get(&id).is_some_and(|l| l.schedule.is_some()) {
+                        self.finish_schedule(id, Some("lost when the device restarted".into())).await;
+                    }
                     self.record(&id, Payload::SessionEnd { summary: Some("lost when the device restarted".into()) }).await;
                     self.sessions.remove(&id);
                     self.fleet_tokens.retain(|_, s| *s != id);
@@ -1322,12 +1472,10 @@ impl Daemon {
             }
             Ev::WorkspaceReady { sid, result, opening } => self.on_workspace_ready(sid, result, *opening).await,
             Ev::RpcDone { to, id, result, redetect } => self.rpc_reply(to, id, result, redetect).await,
+            // Restarts from the tick loop, once no agent is in the middle of a reply.
             Ev::Updated => {
-                self.persist_sessions();
-                self.flush().await;
-                tracing::info!("update installed; restarting voleryd");
-                crate::update::restart(&self.updater.exe);
-                self.updater.needs_manual_restart();
+                tracing::info!("update installed; voleryd restarts as soon as no agent is replying");
+                self.restart_for_update = true;
             }
             Ev::SignedIn(m) => {
                 if m != self.signed_in {
@@ -1387,13 +1535,14 @@ impl Daemon {
             SessEvent::TurnEnd { stop, queued } => {
                 // A person's chat finished a turn: let them know (not for
                 // orchestrated children, nor while queued messages keep it going).
-                if stop == "end_turn" && queued == 0 && self.sessions.get(&sid).is_some_and(|l| l.orchestrator.is_none()) {
+                if stop == "end_turn" && queued == 0 && self.sessions.get(&sid).is_some_and(|l| l.orchestrator.is_none() && l.schedule.is_none()) {
                     let (title, url) = (format!("{}: reply ready", self.device_name()), self.session_url(&sid));
                     self.notify(&title, "The agent finished and is waiting for you.", &url, &format!("r{}", &hex(&sid)[..12]), false).await;
                 }
                 // The agent can't be waiting for an answer once its turn is over.
                 let gone: Vec<String> = self.sessions.get_mut(&sid).map(|l| l.pending.drain().map(|(k, _)| k).collect()).unwrap_or_default();
                 self.resolve_gone(sid, gone, "the turn ended").await;
+                let failed = (stop != "end_turn").then(|| format!("the agent stopped: {}", stop.replace('_', " ")));
                 self.record(&sid, Payload::TurnEnd { stop_reason: stop }).await;
                 if let Some(l) = self.sessions.get_mut(&sid) {
                     l.state = if queued > 0 { "working" } else { "idle" };
@@ -1402,7 +1551,8 @@ impl Daemon {
                 self.publish_sessions().await;
                 // A scheduled check: its first turn is its answer.
                 if queued == 0 && self.sessions.get(&sid).is_some_and(|l| l.schedule.is_some()) {
-                    self.finish_schedule(sid, None).await;
+                    self.finish_schedule(sid, failed).await;
+                    self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
                 }
             }
             SessEvent::Ended { reason } => {
@@ -1425,13 +1575,24 @@ impl Daemon {
 
     async fn on_permission(&mut self, sid: Id, ask_id: String, raw: Value) {
         let policy = self.policy();
+        let home = crate::config::user_home();
         let Some(live) = self.sessions.get_mut(&sid) else { return };
-        let kind = raw.get("kind").and_then(Value::as_str).unwrap_or("other").to_owned();
+        let mut kind = raw.get("kind").and_then(Value::as_str).unwrap_or("other").to_owned();
+        // A request that carries a command runs it, whatever the agent calls it.
+        if matches!(kind.as_str(), "read" | "search" | "think" | "fetch") && raw.pointer("/rawInput/command").is_some_and(|c| !c.is_null()) {
+            kind = "execute".into();
+        }
         let summary = summary_of(&raw);
+        let matched = match_text(&raw, &summary);
+        let always = if live.cwd.is_empty() { matched.clone() } else { format!("{matched}  (in {})", live.cwd) };
         let orchestrated = live.orchestrator.is_some();
-        // A read-only chat may look (read, search, think, fetch) and nothing else, whatever the policy says.
-        let looks_only = matches!(kind.as_str(), "read" | "search" | "think" | "fetch");
-        if live.read_only && !looks_only {
+        let fleet_tool = live.task.is_some() && crate::fleet::is_fleet_tool(&raw);
+        // A read-only chat may look and nothing else, whatever the policy says. That
+        // includes the planning chat of a read-only task, apart from its task tools.
+        // A scheduled check runs with nobody watching, so it doesn't fetch either.
+        let read_only = live.read_only || (live.task.as_ref().is_some_and(|t| t.spec.read_only == Some(true)) && !fleet_tool);
+        let looks_only = matches!(kind.as_str(), "read" | "search" | "think") || (kind == "fetch" && live.schedule.is_none());
+        if read_only && !looks_only {
             let tool = raw.get("title").and_then(Value::as_str).unwrap_or("Tool").to_owned();
             let risk = risk_for(&kind, &summary);
             self.send_sessiond(ToSessiond::Permission { sid: hex(&sid), ask_id: ask_id.clone(), allow: false });
@@ -1440,17 +1601,20 @@ impl Daemon {
             return;
         }
         let default = if orchestrated { policy.orchestrated_permission } else { policy.default_permission };
+        let dangerous = crate::danger::is_dangerous(&raw, &home.to_string_lossy());
         // Order matters: explicit policy allows, then "deny without asking"
         // (which overrides earlier session approvals), then session approvals.
         // In a task, only what looks dangerous waits for a person, and the
         // orchestrator's own tools never do: the task's grant covers them.
-        let fine_in_task = (live.task.is_some() && crate::fleet::is_fleet_tool(&raw))
-            || (orchestrated && default == PermissionDefault::Ask && !policy.orchestrated_ask_all && !crate::danger::is_dangerous(&raw, &crate::config::user_home().to_string_lossy()));
-        let auto = if policy.auto_allow_kinds.contains(&kind) || fine_in_task {
+        let fine_in_task = fleet_tool || (orchestrated && default == PermissionDefault::Ask && !policy.orchestrated_ask_all && !dangerous);
+        // An always-allowed kind doesn't cover what looks dangerous (`rm -rf`, `sudo`):
+        // that still asks, unless the policy is "allow without asking".
+        let kind_allowed = policy.auto_allow_kinds.contains(&kind) && (matches!(kind.as_str(), "read" | "search" | "think") || !dangerous);
+        let auto = if kind_allowed || fine_in_task {
             Some((true, String::new()))
         } else if default == PermissionDefault::Deny {
             Some((false, "denied by device policy".to_string()))
-        } else if live.session_allow.contains(&allow_key(&kind, &summary)) || default == PermissionDefault::Allow || (!orchestrated && crate::allowlist::contains(&self.paths.dir, &kind, &summary)) {
+        } else if live.session_allow.contains(&allow_key(&kind, &matched)) || default == PermissionDefault::Allow || (!orchestrated && crate::allowlist::contains(&self.paths.dir, &kind, &always)) {
             Some((true, String::new()))
         } else {
             None
@@ -1462,7 +1626,7 @@ impl Daemon {
             let t = policy.approval_timeout_secs;
             let deadline = (t > 0 && t < u32::MAX).then(|| now_s() + u64::from(t));
             // "Waiting" is shown while anything is pending; the state stays "working".
-            live.pending.insert(ask_id.clone(), PendingAsk { allow_key: allow_key(&kind, &summary), summary: summary.clone(), tool: tool.clone(), risk, orchestrated, deadline });
+            live.pending.insert(ask_id.clone(), PendingAsk { allow_key: allow_key(&kind, &matched), always, summary: summary.clone(), tool: tool.clone(), risk, orchestrated, deadline });
         }
         let sh = hex(&sid);
         match auto {
@@ -1520,40 +1684,77 @@ impl Daemon {
 
 /// Scheduled checks (see `schedules.rs`): started here, on this device, in a read-only chat.
 impl Daemon {
-    /// Starts every check that's due.
+    /// Starts every check that's due, and ends one that has run too long.
     pub(crate) async fn run_due_schedules(&mut self) {
-        let (now, offset) = (now_s(), crate::schedules::local_offset());
-        let due: Vec<String> = crate::schedules::load(&self.paths.dir).into_iter().filter(|s| crate::schedules::due(s, now, offset)).map(|s| s.id).collect();
-        for id in due {
-            if let Err(e) = self.run_schedule(&id).await {
-                tracing::warn!(schedule = %id, "scheduled check didn't start: {e}");
-                crate::schedules::finished(&self.paths.dir, &id, now, "failed", &e, "");
+        let now = now_s();
+        let stuck: Vec<Id> = self.sessions.iter().filter(|(_, l)| l.schedule.is_some() && l.schedule_since > 0 && now >= l.schedule_since + CHECK_LIMIT_SECS).map(|(id, _)| *id).collect();
+        for sid in stuck {
+            self.finish_schedule(sid, Some(format!("it was still running after {} minutes", CHECK_LIMIT_SECS / 60))).await;
+            self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
+        }
+        let offset = crate::schedules::local_offset();
+        for s in crate::schedules::load(&self.paths.dir) {
+            let Some(since) = crate::schedules::due_since(&s, now, offset) else { continue };
+            if self.check_running(&s.id) {
+                continue;
+            }
+            // Every chat slot taken: try again each minute, and say so if it lasts.
+            if self.chats_open() >= self.policy().max_sessions && now < since + 3600 {
+                continue;
+            }
+            if let Err(e) = self.run_schedule(&s.id).await {
+                tracing::warn!(schedule = %s.id, "scheduled check didn't start: {e}");
             }
         }
     }
 
+    fn check_running(&self, id: &str) -> bool {
+        self.sessions.values().any(|l| l.schedule.as_deref() == Some(id))
+    }
+
+    fn chats_open(&self) -> u32 {
+        self.sessions.values().filter(|l| l.agent != crate::terminal::AGENT_ID).count() as u32
+    }
+
+    /// Records a check that never got going, and tells people.
+    async fn check_didnt_run(&mut self, id: &str, name: &str, why: &str, chat: Option<Id>) {
+        crate::schedules::finished(&self.paths.dir, id, now_s(), "failed", why, &chat.map(|c| hex(&c)).unwrap_or_default());
+        let url = chat.map_or_else(|| format!("/device/{}/settings", hex(&self.me.id)), |c| self.session_url(&c));
+        let title = format!("{}: {name} didn't run", self.device_name());
+        self.notify(&title, why, &url, &format!("c{}", id.chars().take(12).collect::<String>()), true).await;
+        self.publish_status().await;
+    }
+
     /// Starts one check now; returns its chat (hex).
     pub(crate) async fn run_schedule(&mut self, id: &str) -> Result<String, String> {
-        let s = crate::schedules::load(&self.paths.dir).into_iter().find(|s| s.id == id).ok_or("That scheduled check doesn't exist any more.")?;
+        let s = crate::schedules::load_checked(&self.paths.dir)?.into_iter().find(|s| s.id == id).ok_or("That scheduled check doesn't exist any more.")?;
+        if self.check_running(id) {
+            return Err("This check is already running.".into());
+        }
+        crate::schedules::started(&self.paths.dir, id, now_s());
         let agents = self.agent_list();
         // The agent the check names, and no other (it may not be one that should run unattended);
         // none named: the device's first agent that's signed in.
         let agent = if s.agent.is_empty() {
-            agents
-                .iter()
-                .find(|a| a.id != "volery-orchestrator" && a.signed_in != Some(false))
-                .map(|a| a.id.clone())
-                .ok_or("No agent on this device is signed in to run the check.")?
+            agents.iter().find(|a| a.id != "volery-orchestrator" && a.signed_in != Some(false)).map(|a| a.id.clone()).ok_or_else(|| "No agent on this device is signed in to run the check.".to_owned())
         } else {
-            agents.iter().find(|a| a.id == s.agent).map(|a| a.id.clone()).ok_or_else(|| format!("The agent {:?} isn't on this device any more.", s.agent))?
+            agents.iter().find(|a| a.id == s.agent).map(|a| a.id.clone()).ok_or_else(|| format!("The agent {:?} isn't on this device any more.", s.agent))
         };
+        let agent = match agent {
+            Ok(a) => a,
+            Err(why) => {
+                self.check_didnt_run(id, &s.name, &why, None).await;
+                return Err(why);
+            }
+        };
+        let facts = crate::config::facts().await;
         let cid = volery_core::new_id().map_err(|e| e.to_string())?;
         let mut sess = Session::create(self.account, cid, Recipients::endpoint_and_clients(self.me.id)).map_err(|e| e.to_string())?;
         let open = Payload::SessionOpen {
             agent,
             cwd: String::new(),
             title: Some(s.name.clone()),
-            prompt: format!("{}{}", s.prompt, crate::schedules::STATUS_ASK),
+            prompt: format!("{}{facts}{}", s.prompt, crate::schedules::STATUS_ASK),
             origin: None,
             task: None,
             workspace: None,
@@ -1565,46 +1766,47 @@ impl Daemon {
         let env = sess.seal_open(&self.me, &open, &targets).map_err(|e| e.to_string())?;
         self.outbox.push_back(env);
         self.flush().await;
-        crate::schedules::started(&self.paths.dir, id, now_s());
         // The server doesn't send a device its own messages: open it here.
         self.open_session(cid, sess, None, self.me.id, open).await;
         match self.sessions.get_mut(&cid) {
-            Some(l) => l.schedule = Some(s.id.clone()),
-            // Refused (too many chats, an agent that isn't allowed): its chat says why.
+            Some(l) => {
+                l.schedule = Some(s.id.clone());
+                l.schedule_since = now_s();
+            }
             None => {
-                let why = "The check couldn't start; its chat says why (often: the device is already running as many chats as it allows).";
-                crate::schedules::finished(&self.paths.dir, id, now_s(), "failed", why, &hex(&cid));
-                self.publish_status().await;
-                return Err(why.into());
+                let why = "The check couldn't start; its chat says why (often: the device is already running as many chats as it allows).".to_owned();
+                self.check_didnt_run(id, &s.name, &why, Some(cid)).await;
+                return Err(why);
             }
         }
+        self.persist_sessions();
         tracing::info!(check = %s.name, session = %hex(&cid), "scheduled check started");
         Ok(hex(&cid))
     }
 
-    /// A check's chat answered (or ended without answering): note the result,
-    /// tell people if it found something, and close the chat.
-    async fn finish_schedule(&mut self, sid: Id, ended: Option<String>) {
+    /// A check's chat answered, or ended without answering (`failed` says why):
+    /// note the result and tell people if there's something to tell.
+    async fn finish_schedule(&mut self, sid: Id, failed: Option<String>) {
         let Some(l) = self.sessions.get_mut(&sid) else { return };
         let Some(id) = l.schedule.take() else { return };
         let text = std::mem::take(&mut l.schedule_text);
-        let (result, summary) = match &ended {
-            Some(reason) => ("failed", format!("The check stopped before it answered ({reason}).")),
-            None => {
-                let (r, s) = crate::schedules::result_of(&text);
-                (r, s)
-            }
+        let name = l.title.clone();
+        let (result, summary) = match &failed {
+            Some(reason) => ("failed", format!("The check didn't finish: {reason}").chars().take(300).collect::<String>()),
+            None => crate::schedules::result_of(&text),
         };
         crate::schedules::finished(&self.paths.dir, &id, now_s(), result, &summary, &hex(&sid));
         let only_problems = crate::schedules::load(&self.paths.dir).iter().find(|s| s.id == id).is_none_or(|s| s.only_problems);
-        let name = self.sessions.get(&sid).map(|l| l.title.clone()).unwrap_or_default();
         if result != "ok" || !only_problems {
-            let title = if result == "ok" { format!("{}: {name} is fine", self.device_name()) } else { format!("{}: {name} found something", self.device_name()) };
+            let device = self.device_name();
+            let title = match result {
+                "ok" => format!("{device}: {name} is fine"),
+                "problem" => format!("{device}: {name} found something"),
+                "failed" => format!("{device}: {name} didn't run"),
+                _ => format!("{device}: {name} couldn't tell if all is well"),
+            };
             let url = self.session_url(&sid);
             self.notify(&title, &summary, &url, &format!("c{}", &hex(&sid)[..12]), result != "ok").await;
-        }
-        if ended.is_none() {
-            self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
         }
         self.publish_status().await;
     }

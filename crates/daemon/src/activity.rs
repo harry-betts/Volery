@@ -87,7 +87,14 @@ fn command_text(v: &Value) -> String {
 pub fn append(dir: &Path, e: &Entry) {
     let p = path(dir);
     let Ok(line) = serde_json::to_string(e) else { return };
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    if let Ok(mut f) = o.open(&p) {
         let _ = writeln!(f, "{line}");
     }
     // Trim now and then, not on every write.
@@ -96,10 +103,7 @@ pub fn append(dir: &Path, e: &Entry) {
         if all.len() > KEEP * 3 / 2 {
             let keep = &all[all.len() - KEEP..];
             let text: String = keep.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-            let tmp = p.with_extension("jsonl.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(tmp, &p);
-            }
+            let _ = crate::config::Paths::new(dir.to_owned()).write_secret(FILE, text.as_bytes());
         }
     }
 }
@@ -113,7 +117,15 @@ fn read(dir: &Path) -> Vec<Entry> {
 pub fn list(dir: &Path, limit: usize, before: Option<u64>) -> Value {
     let mut all = read(dir);
     all.reverse();
-    let entries: Vec<Entry> = all.into_iter().filter(|e| before.is_none_or(|b| e.at < b)).take(limit.clamp(1, 500)).collect();
+    let limit = limit.clamp(1, 500);
+    let mut entries: Vec<Entry> = vec![];
+    for e in all.into_iter().filter(|e| before.is_none_or(|b| e.at < b)) {
+        // A page ends between seconds: the next one asks for "before" the last second shown.
+        if entries.len() >= limit && entries.last().is_some_and(|l| l.at != e.at) {
+            break;
+        }
+        entries.push(e);
+    }
     serde_json::json!({ "entries": entries })
 }
 

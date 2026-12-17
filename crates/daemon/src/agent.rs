@@ -335,6 +335,16 @@ impl Controls {
         offered && m.get("currentModeId").and_then(Value::as_str) != Some(mode)
     }
 
+    fn current_mode(&self) -> Option<&str> {
+        self.modes.as_ref()?.get("currentModeId")?.as_str()
+    }
+
+    /// Whether config option `id` selects the agent's mode (some agents offer it both ways).
+    fn is_mode_option(&self, id: &str) -> bool {
+        id.to_lowercase().contains("mode") && id != MODEL_OPTION
+            || self.config_options.as_ref().and_then(Value::as_array).is_some_and(|a| a.iter().any(|o| o.get("id").and_then(Value::as_str) == Some(id) && o.get("category").and_then(Value::as_str) == Some("mode")))
+    }
+
     /// The agent's mode that can't change anything, if it has one.
     fn read_only_mode(&self) -> Option<String> {
         let modes = self.modes.as_ref()?.get("availableModes")?.as_array()?;
@@ -534,6 +544,10 @@ pub struct StartSpec {
     pub read_only: bool,
 }
 
+fn ask_token() -> String {
+    volery_core::new_id().map(|id| volery_core::id_hex(&id)).unwrap_or_else(|_| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()).to_string())
+}
+
 /// Agent processes shared by sessions that use the same agent command (ACP
 /// lets one process host many sessions). A process is stopped when its last
 /// session ends.
@@ -546,6 +560,13 @@ pub struct Pool {
 type Shared = (Arc<Agent>, usize);
 
 impl Pool {
+    /// Ends every agent process at once: sessiond is being stopped.
+    pub fn kill_all(&self) {
+        for (agent, _) in self.agents.lock().unwrap_or_else(|e| e.into_inner()).values() {
+            agent.kill_now();
+        }
+    }
+
     /// The running process for `argv`, or a new one started in `cwd`.
     pub fn get(&self, argv: &[String], cwd: &std::path::Path) -> std::io::Result<Arc<Agent>> {
         // Sessions only share a process that was started the same way.
@@ -624,6 +645,11 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         // agent's asking mode, where it has one (before the first report, so
         // that's the default people see).
         let read_only_mode = if start.read_only { controls.read_only_mode() } else { None };
+        // Without such a mode nothing stops the agent from changing things it
+        // doesn't ask about, so a chat that promises read-only doesn't start.
+        if start.read_only && !start.probe && read_only_mode.is_none() {
+            return Err("this agent has no read-only or plan mode, so it can't be held to read-only. Start the chat without Read-only, or choose an agent that has one, such as Claude Code or Codex.".to_owned());
+        }
         if start.resume.is_none()
             && let Some(mode) = read_only_mode.as_deref().or_else(|| crate::config::ask_mode(&start.spec.id))
             && controls.should_switch_to(mode)
@@ -658,13 +684,23 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         // The person's choices (from the new-chat form, or the session's
         // settings before a restart), before the first prompt.
         if let Some(init) = &start.initial {
-            let mut wanted: Vec<Change> = init.mode.iter().map(|m| Change::Mode(m.clone())).collect();
-            wanted.extend(init.config.iter().map(|(id, v)| Change::Config(id.clone(), v.clone())));
+            // A read-only chat takes no mode from the form or from before a restart.
+            let mut wanted: Vec<Change> = init.mode.iter().filter(|_| !start.read_only).map(|m| Change::Mode(m.clone())).collect();
+            wanted.extend(init.config.iter().filter(|(id, _)| !(start.read_only && controls.is_mode_option(id))).map(|(id, v)| Change::Config(id.clone(), v.clone())));
             for w in wanted {
                 let done = change(&agent, &st.id, w, controls.uses_session_models()).await;
                 if let Some(e) = controls.apply(done) {
                     records(vec![Payload::Error { message: e }]);
                 }
+            }
+        }
+        // Last, whatever came before (and on a resumed session): the read-only mode, confirmed.
+        if let Some(mode) = &read_only_mode
+            && controls.current_mode() != Some(mode.as_str())
+        {
+            let done = change(&agent, &st.id, Change::Mode(mode.clone()), controls.uses_session_models()).await;
+            if let Some(e) = controls.apply(done) {
+                return Err(format!("the agent didn't switch to its read-only mode, so the chat wasn't started: {e}"));
             }
         }
         if let Some(p) = controls.payload() {
@@ -732,7 +768,6 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     let mut flush = tokio::time::interval(BATCH);
     let mut compactor = Compactor::default();
     let mut asks: HashMap<String, (Box<RequestPermissionRequest>, oneshot::Sender<RequestPermissionOutcome>)> = HashMap::new();
-    let mut next_ask = 1u64;
     let mut stopped = false;
 
     let flush_live = |buf: &mut Vec<Value>, bytes: &mut usize| {
@@ -809,6 +844,9 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 Some(Cmd::TerminalInput(_) | Cmd::TerminalResize(..)) => {}
                 // Asked in the background: a slow agent mustn't freeze the
                 // session (approvals and Stop keep working meanwhile).
+                // A read-only chat keeps its mode, however a change is asked for.
+                Some(Cmd::SetMode(_)) if start.read_only => {}
+                Some(Cmd::SetConfig(id, _)) if start.read_only && controls.is_mode_option(&id) => {}
                 Some(c @ (Cmd::SetMode(_) | Cmd::SetConfig(..))) => {
                     let what = match c {
                         Cmd::SetMode(m) => {
@@ -877,6 +915,17 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                             records(vec![p]);
                         }
                         keep_model!(false);
+                        // The agent left its read-only mode by itself: put it back.
+                        if start.read_only
+                            && let Some(mode) = controls.read_only_mode()
+                            && controls.current_mode().is_some_and(|now| now != mode)
+                        {
+                            changing += 1;
+                            let (agent, sid, tx, session_models) = (agent.clone(), acp_sid.clone(), ctl_tx.clone(), controls.uses_session_models());
+                            tokio::spawn(async move {
+                                let _ = tx.send(change(&agent, &sid, Change::Mode(mode), session_models).await);
+                            });
+                        }
                     }
                     let rs = compactor.on_update(&u);
                     buf_bytes += u.to_string().len();
@@ -894,8 +943,8 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                     }
                     flush_live(&mut buf, &mut buf_bytes);
                     records(compactor.before_question());
-                    let ask_id = format!("a{next_ask}");
-                    next_ask += 1;
+                    // Random, so an old signed answer can never match a later question.
+                    let ask_id = format!("a{}", ask_token());
                     asks.insert(ask_id.clone(), (request, reply));
                     let _ = ev.send(SessEvent::Permission { ask_id, tool_call: raw_tool_call });
                 }
