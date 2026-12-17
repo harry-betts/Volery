@@ -180,6 +180,9 @@ elif [ -n "${VOLERY_SERVER:-}" ]; then
     [ -n "$want" ] || die "$NAME is not listed in the release checksums"
     [ "$want" = "$got" ] || die "checksum mismatch for $NAME: the download is corrupt or was tampered with"
     say "Checksum OK"
+  elif command -v curl >/dev/null 2>&1 && [ "$(curl -sSL -o /dev/null -w '%{http_code}' "$SUMS_URL" 2>/dev/null)" != 404 ]; then
+    # Not "there are none": don't suggest turning the check off because a download failed.
+    die "couldn't download the release checksums from $SUMS_URL, so the download can't be checked; nothing was changed. Try again in a moment."
   elif [ "${VOLERY_ALLOW_UNVERIFIED:-}" = "1" ]; then
     say "warning: no release checksums at $SUMS_URL; installing without an integrity check (VOLERY_ALLOW_UNVERIFIED=1)"
   else

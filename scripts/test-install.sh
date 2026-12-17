@@ -96,6 +96,14 @@ VOLERY_RELEASES="http://127.0.0.1:$PORT/rel" run --upgrade && st=0 || st=$?
 check "no build anywhere says so" '[ "$st" != 0 ] && grep -q "in release v9.9.9 either" "$W/out"'
 release 'echo new'
 
+# No checksums to check against: refused, unless asked for by name.
+old 'echo old'; rm -f "$DL/SHA256SUMS"
+run --upgrade && st=0 || st=$?
+check "a server without checksums is refused" '[ "$st" != 0 ] && [ "$("$H/opt/bin/voleryd")" = old ] && grep -q "no release checksums" "$W/out"'
+(export VOLERY_ALLOW_UNVERIFIED=1; run --upgrade) && st=0 || st=$?
+check "VOLERY_ALLOW_UNVERIFIED=1 installs without them" '[ "$st" = 0 ] && [ "$("$H/opt/bin/voleryd")" = new ]'
+release 'echo new'
+
 # 5. Not joined: --upgrade says where to get the install command.
 rm -f "$H/dev/state.json"
 run --upgrade || true

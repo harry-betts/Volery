@@ -290,7 +290,21 @@ VOLERY_DB=/var/lib/volery/volery.db volery-server accounts
 VOLERY_DB=/var/lib/volery/volery.db volery-server delete-account <id>
 ```
 
-With Docker, put `docker compose -f deploy/docker-compose.yml exec volery` in front.
+Stop the server before deleting an account, or restart it straight after: a running server keeps that account's connections open until then.
+
+With Docker:
+
+```bash
+docker compose -f deploy/docker-compose.yml exec volery volery-server accounts
+```
+
+```bash
+docker compose -f deploy/docker-compose.yml exec volery volery-server delete-account <id>
+```
+
+```bash
+docker compose -f deploy/docker-compose.yml restart volery
+```
 
 ## Monitoring
 

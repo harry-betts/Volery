@@ -29,7 +29,7 @@ The home page, with everything from every device:
 ## Start a chat
 
 1. Choose a device in the sidebar, or **New chat**. The heading (**Ask NAS**) switches to another device, or to **all devices**, keeping what you typed. Example questions under the form fill the box.
-2. Pick the **Agent** and **Model**, and a **Folder** (empty means the home folder). Switch on **Read-only** to let the agent look but not change anything: the device denies every edit, command, delete or move, whatever its permissions, and the chat shows a **Read-only** badge.
+2. Pick the **Agent** and **Model**, and a **Folder** (empty means the home folder). Switch on **Read-only** to let the agent look but not change anything: the device starts it in its read-only or plan mode, denies every edit, command, delete or move it asks to make, whatever its permissions, and the chat shows a **Read-only** badge. An agent without such a mode won't start read-only. It isn't a sandbox: it relies on the agent asking before it acts.
 3. If you like, open **More options** for effort, **Mode**, a new git branch and anything else the agent offers. When it's closed, it lists what you've changed.
 4. Type your message and press Enter.
 
@@ -65,7 +65,7 @@ A request nobody answers is denied after 30 minutes, unless you change that.
 
 ### Choose what needs asking
 
-Open the device, choose **Device settings**, then **Permissions**. Start from **Careful** (asks before anything that changes the machine, in chats and tasks), **Balanced** (the default: chats ask before changes, tasks only about dangerous actions) or **Trusting** (edits and commands run without asking; deleting and moving still ask), then fine-tune:
+Open the device, choose **Device settings**, then **Permissions**. Start from **Careful** (asks before anything that changes the machine, in chats and tasks), **Balanced** (the default: chats ask before changes, tasks only about dangerous actions) or **Trusting** (edits and everyday commands run without asking; deleting files, moving them and commands that look dangerous, like `rm -rf` or `sudo`, still ask), then fine-tune:
 
 - **When you start a chat, risky actions…**: **Ask me**, **Allow without asking** or **Deny without asking**.
 - **When a task starts one…**: the same, plus **Ask me about dangerous actions** (the default). Commands like `docker ps`, `df -h`, running tests and edits to ordinary files in your home folder just run. Deleting things, `sudo`, stopping or restarting services, pushing code, piping a download into a shell, and touching keys, dotfiles or system files still ask. **Ask me about everything** asks for each command and edit.

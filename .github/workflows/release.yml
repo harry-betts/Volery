@@ -161,7 +161,8 @@ jobs:
     # Last, and only if everything else worked, the server image included:
     # devices update themselves as soon as this exists.
     needs: [checks, version, linux, macos, windows, ui, image, image-manifest]
-    if: ${{ !cancelled() && !failure() && needs.image.result == 'success' && (needs.image-manifest.result == 'success' || github.ref_type != 'tag') }}
+    # Spelled out: a job skipped inside `checks` would otherwise skip this one too.
+    if: ${{ !cancelled() && !failure() && needs.checks.result == 'success' && needs.image.result == 'success' && (needs.image-manifest.result == 'success' || github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -265,7 +266,7 @@ jobs:
 
   image-manifest:
     name: Server image (tags)
-    if: github.ref_type == 'tag'
+    if: ${{ !cancelled() && !failure() && github.ref_type == 'tag' && needs.checks.result == 'success' && needs.image.result == 'success' }}
     needs: [checks, version, linux, macos, windows, ui, image]
     runs-on: ubuntu-latest
     permissions:

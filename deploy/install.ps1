@@ -226,7 +226,8 @@ function Invoke-VoleryInstall {
     }
     # Check the download against the release checksums (signed with the
     # offline release key; `volery-release verify` checks that signature).
-    if ((Get-Download $SumsUrl $script:Sums) -eq 200) {
+    $sumsStatus = Get-Download $SumsUrl $script:Sums
+    if ($sumsStatus -eq 200) {
       $want = ""
       foreach ($line in Get-Content -LiteralPath $script:Sums) {
         $parts = $line.Trim() -split '\s+', 2
@@ -240,6 +241,8 @@ function Invoke-VoleryInstall {
       if ($want -ne $got) { Fail "checksum mismatch for ${Name}: the download is corrupt or was tampered with" }
       Say "Checksum OK"
     } else {
+      # Not "there are none": don't suggest turning the check off because a download failed.
+      if ($sumsStatus -ne 404) { Fail "couldn't download the release checksums from $SumsUrl, so the download can't be checked; nothing was changed. Try again in a moment." }
       if ($env:VOLERY_ALLOW_UNVERIFIED -ne "1") {
         Fail "there are no release checksums at $SumsUrl, so the download can't be checked; nothing was changed. Ask the server's admin to add SHA256SUMS to its downloads, or set VOLERY_ALLOW_UNVERIFIED=1 to install anyway."
       }
