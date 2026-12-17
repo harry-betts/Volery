@@ -108,11 +108,14 @@ export function FolderPicker({ device, start, onPick, onClose }: { device: strin
 /** Splits a unified diff into per-file sections. */
 function parseDiff(diff: string): { file: string; lines: string[] }[] {
   const out: { file: string; lines: string[] }[] = [];
+  let inHunk = false;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
+      inHunk = false;
       const m = / b\/(.*)$/.exec(line);
       out.push({ file: m?.[1] ?? line.slice(11), lines: [] });
-    } else if (out.length && !/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(line)) {
+    } else if (out.length && (inHunk || !/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(line))) {
+      if (line.startsWith("@@")) inHunk = true;
       out[out.length - 1].lines.push(line);
     }
   }

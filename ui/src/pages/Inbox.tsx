@@ -1,8 +1,9 @@
+import { core } from "../core";
 // Home: everything that needs you, across all devices, most urgent first.
 // Needs approval → waiting for your reply → running → recently finished.
 
 import clsx from "clsx";
-import { useMemo } from "react";
+import { useMemo, useEffect } from "react";
 import { CheckCheck, ChevronRight, Inbox as InboxIcon, Layers, SquarePen } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { Suggestions } from "../components/Suggestions";
@@ -97,6 +98,14 @@ function Section({ title, count, children }: { title: string; count: number; chi
 
 export function Inbox() {
   const approvals = useStore(pendingApprovals);
+  // A device's approval report has no diff: load the chat's messages, so what's approved is shown in full.
+  const unloaded = approvals
+    .filter((a) => a.item.id === `${a.session.id}:${a.item.requestId}`)
+    .map((a) => a.session.id)
+    .join(" ");
+  useEffect(() => {
+    for (const id of new Set(unloaded.split(" ").filter(Boolean))) void core.loadHistory(id).catch(() => {});
+  }, [unloaded]);
   const names = useStore((s) => Object.fromEntries((s.roster?.endpoints ?? []).map((e) => [e.id, e.name])));
   const g = useStore((s) => {
     const r = groups(s);

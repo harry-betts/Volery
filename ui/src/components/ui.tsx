@@ -34,9 +34,10 @@ export function StatusDot({ online, busy }: { online: boolean; busy?: boolean })
   );
 }
 
-export function Badge({ tone = "neutral", children }: { tone?: "neutral" | "accent" | "warn" | "ok" | "danger"; children: ReactNode }) {
+export function Badge({ tone = "neutral", title, children }: { tone?: "neutral" | "accent" | "warn" | "ok" | "danger"; title?: string; children: ReactNode }) {
   return (
     <span
+      title={title}
       className={clsx(
         "inline-flex items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[12px] font-medium",
         tone === "neutral" && "bg-surface-3 text-fg-soft",

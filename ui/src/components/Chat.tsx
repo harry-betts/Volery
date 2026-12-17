@@ -619,7 +619,7 @@ export function PermissionCard({
     return (
       <div className={clsx("flex items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-2 text-[13.5px]", !compact && "ml-[42px] phone:ml-0")}>
         {allowed ? <Check className="size-4 shrink-0 text-ok" /> : why !== null ? <Minus className="size-4 shrink-0 text-muted" /> : <X className="size-4 shrink-0 text-danger" />}
-        <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{it.summary}</code>
+        <code className="min-w-0 flex-1 truncate text-[12.5px] text-fg-soft">{visibleText(it.summary)}</code>
         <span className="shrink-0 text-muted">
           {why !== null
             ? `Not needed any more${why ? ` (${why})` : ""}`
@@ -655,7 +655,9 @@ export function PermissionCard({
       </div>
       {/* The tool's own name, unless it only repeats the title or the command ("Run command", "Edit /etc/motd"). */}
       {it.tool && !it.tool.includes(it.summary) && !/^[A-Za-z]+( [A-Za-z]+)?$/.test(it.tool.trim()) && <p className="mt-1 text-[13px] text-muted">{it.tool}</p>}
-      <pre className="mt-2.5 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13.5px] text-fg">{it.summary}</pre>
+      <pre className="mt-2.5 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13.5px] text-fg">
+        {visibleText(it.summary)}
+      </pre>
       {diffs.length > 0 && (
         <div className="mt-2.5 overflow-hidden rounded-lg border border-border bg-bg">
           {diffs.map((d) => (
@@ -893,16 +895,15 @@ function choices(o: ConfigOption): SelectChoice[] {
 /** Photos from a phone are usually over the size limit: scale them down to a JPEG that fits. */
 async function shrinkPhoto(f: File): Promise<File> {
   if (f.size <= MAX_IMAGE_BYTES || f.type === "image/gif") return f;
-  const url = URL.createObjectURL(f);
+  // Decoded without a blob: URL, which the app's content security policy blocks for images.
+  let img: ImageBitmap | null = null;
   try {
-    const img = new Image();
-    img.src = url;
-    await img.decode();
+    img = await createImageBitmap(f);
     for (const side of [2048, 1600, 1200]) {
-      const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+      const scale = Math.min(1, side / Math.max(img.width, img.height));
       const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.naturalWidth * scale);
-      canvas.height = Math.round(img.naturalHeight * scale);
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
       const ctx = canvas.getContext("2d");
       if (!ctx) return f;
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
@@ -913,9 +914,12 @@ async function shrinkPhoto(f: File): Promise<File> {
   } catch {
     return f;
   } finally {
-    URL.revokeObjectURL(url);
+    img?.close();
   }
 }
+
+/** What was typed but not sent, per chat, so opening another page doesn't lose it. */
+const drafts = new Map<string, string>();
 
 async function toAttachment(f: File): Promise<Attachment> {
   const buf = new Uint8Array(await f.arrayBuffer());
@@ -930,6 +934,7 @@ export class KeepDraft extends Error {}
 
 export function Composer({
   onSend,
+  draftKey,
   disabled,
   placeholder,
   working,
@@ -959,8 +964,15 @@ export function Composer({
   fill?: { text: string; images?: Attachment[]; n: number } | null;
   /** Told what's in the box as it changes (to carry it elsewhere). */
   onDraft?: (text: string) => void;
+  /** Keeps unsent text under this key until the page is closed. */
+  draftKey?: string;
 }) {
-  const [text, setText] = useState(fill?.text ?? "");
+  const [text, setText] = useState(fill?.text || (draftKey ? drafts.get(draftKey) : "") || "");
+  useEffect(() => {
+    if (!draftKey) return;
+    if (text) drafts.set(draftKey, text);
+    else drafts.delete(draftKey);
+  }, [draftKey, text]);
   const [images, setImages] = useState<Attachment[]>(fill?.images ?? []);
   const [slashSel, setSlashSel] = useState(0);
   const [slashClosed, setSlashClosed] = useState(false);
@@ -1261,6 +1273,7 @@ export function ChatChanges({ session }: { session: SessionState }) {
   if (!files.size && !commands.length) return null;
   const count = (verb: string) => [...files.values()].filter((v) => v === verb).length;
   const parts = [
+    (session.oldest ?? 0) > 0 && "in the messages loaded so far",
     count("edited") && `${count("edited")} file${count("edited") === 1 ? "" : "s"} edited`,
     count("deleted") && `${count("deleted")} deleted`,
     count("moved") && `${count("moved")} moved`,
@@ -1299,5 +1312,13 @@ export function ChatChanges({ session }: { session: SessionState }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** Text a person approves, with characters that can reorder or hide it spelled out. */
+function visibleText(text: string): string {
+  return text.replace(
+    /[\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g,
+    (c) => `\u27e8U+${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}\u27e9`,
   );
 }

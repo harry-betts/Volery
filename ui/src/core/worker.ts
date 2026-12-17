@@ -1126,7 +1126,9 @@ const methods: RpcMethods = {
     if (presence && !presence.has(device)) throw new Error("The device is offline.");
     const s = await memberSocket();
     const reqId = crypto.randomUUID();
-    const env = client!.sealRpc(device, reqId, method, params ?? null);
+    // Asks for an answer only this browser can read (older devices ignore it).
+    const sent = params == null || (typeof params === "object" && !Array.isArray(params)) ? { ...(params as object | null), _private: true } : params;
+    const env = client!.sealRpc(device, reqId, method, sent);
     const result = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         rpcWaiting.delete(reqId);
@@ -1235,24 +1237,38 @@ const methods: RpcMethods = {
     // Best effort: tell the devices to stop sending notifications here.
     const sub = await kvGet<PushSub>("push").catch(() => undefined);
     if (sub && ws && authed) await Promise.race([publishPush(null, sub.endpoint).catch(() => {}), sleep(3000)]);
-    wantConnection = false;
-    generation++;
-    if (reconnectTimer) clearTimeout(reconnectTimer);
-    reconnectTimer = null;
-    connecting = false;
-    if (ws) abandon(ws, "this browser was reset", false);
-    link = null;
-    client?.free();
-    client = null;
-    loaded.clear();
-    wanted.clear();
-    held = [];
+    dropKeys();
+    // Other tabs hold the keys in memory too, and would save them again.
+    tabs?.postMessage("signed-out");
     // Everything this browser kept: keys (and set-aside old ones), push, history cache.
     await tx("kv", "readwrite", (t) => void t.objectStore("kv").clear());
     await cacheDel();
     return { ok: true };
   },
 };
+
+function dropKeys() {
+  wantConnection = false;
+  generation++;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  connecting = false;
+  if (ws) abandon(ws, "this browser was reset", false);
+  link = null;
+  client?.free();
+  client = null;
+  loaded.clear();
+  wanted.clear();
+  held = [];
+}
+
+const tabs = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("volery-tabs");
+if (tabs)
+  tabs.onmessage = (e: MessageEvent) => {
+    if (e.data !== "signed-out") return;
+    dropKeys();
+    emit({ type: "signed-out" });
+  };
 
 // Our own envelopes don't come back to this connection, so show them locally.
 // (After a reload they arrive through history and are verified like any other.)

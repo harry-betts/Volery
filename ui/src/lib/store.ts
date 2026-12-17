@@ -29,6 +29,8 @@ export interface DeviceInfo {
   policy: DevicePolicy;
   /** Uptime, free disk, failed services, updates waiting (voleryd 0.1.17+). */
   health?: Health;
+  /** What this device's voleryd can do that older ones can't, e.g. "read_only". */
+  capabilities?: string[];
   at: number;
 }
 
@@ -311,6 +313,13 @@ const outbox = new Map<string, { session: string; payload: Payload; prevStatus: 
 export async function retrySend(session: string, localId: string): Promise<void> {
   const o = outbox.get(localId);
   if (!o) return;
+  // No answer isn't the same as not delivered.
+  const item = state.sessions[session]?.items.find((i) => i.kind === "user" && i.localId === localId) as { error?: string } | undefined;
+  if (
+    /timed out|didn.t answer/i.test(item?.error ?? "") &&
+    !window.confirm("This message may have arrived already, and sending it again would give it to the agent twice. Send it again?")
+  )
+    return;
   discardFailed(session, localId);
   await core.sendInSession(o.session, o.payload).catch(() => {});
 }
@@ -373,6 +382,8 @@ export type Approval = { session: Pick<SessionState, "id" | "device" | "title">;
 export function pendingApprovals(s: State): Approval[] {
   const out: Approval[] = [];
   for (const [device, list] of Object.entries(s.approvals)) {
+    // A removed device's last report: nothing there can be answered any more.
+    if (s.roster && !s.roster.endpoints.some((e) => e.id === device && !e.revoked)) continue;
     for (const a of list) {
       const sess = s.sessions[a.session];
       // Prefer the session's own item: it updates the moment we answer.
@@ -605,7 +616,10 @@ function onSlot(ev: CoreEvent) {
   const dev = ev.from;
   if (p.type === "device_info") {
     setState((s) => ({
-      info: { ...s.info, [dev]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load, policy: p.policy, health: p.health, at: ev.ts } },
+      info: {
+        ...s.info,
+        [dev]: { hostname: p.hostname, os: p.os, agents: p.agents, version: p.version, load: p.load, policy: p.policy, health: p.health, capabilities: p.capabilities, at: ev.ts },
+      },
     }));
   } else if (p.type === "live_sessions") {
     setState((s) => {
@@ -737,6 +751,10 @@ function onSessionEnvelope(ev: CoreEvent) {
         const allowed = p.decision === "allow";
         const reason = p.type === "permission_resolved" ? p.reason : undefined;
         const i = findPermission(sess, p.request_id);
+        // The device's word is final: a browser's answer that came too late changes nothing.
+        const tooLate =
+          p.type === "permission_response" && (i >= 0 ? (sess.placed[i].item as Extract<Item, { kind: "permission" }>).state !== "pending" : !!sess.resolutions[p.request_id]);
+        if (tooLate) break;
         if (i >= 0) {
           const it = sess.placed[i].item as Extract<Item, { kind: "permission" }>;
           sess.placed[i] = { idx: sess.placed[i].idx, item: { ...it, state: allowed ? "allowed" : "denied", reason: reason ?? it.reason } };

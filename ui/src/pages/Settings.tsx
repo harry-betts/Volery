@@ -725,7 +725,15 @@ export function Settings() {
           </p>
           <div className="mt-6 flex justify-end gap-2">
             <Button onClick={() => setForget(false)}>Cancel</Button>
-            <Button variant="danger" onClick={() => void core.forgetBrowser().then(() => location.reload())}>
+            <Button
+              variant="danger"
+              onClick={() =>
+                void core.forgetBrowser().then(
+                  () => location.reload(),
+                  (e) => toast(`Couldn't sign out: ${e instanceof Error ? e.message : String(e)}`, "error"),
+                )
+              }
+            >
               Sign out and delete keys
             </Button>
           </div>

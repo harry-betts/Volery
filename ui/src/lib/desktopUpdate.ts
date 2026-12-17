@@ -18,6 +18,11 @@ function invoke<T>(cmd: string): Promise<T> {
   return (window as unknown as { __TAURI_INTERNALS__: { invoke<R>(cmd: string): Promise<R> } }).__TAURI_INTERNALS__.invoke<T>(cmd);
 }
 
+/** Whether this app can tell by itself that an update exists (AppImage, macOS, Windows). */
+export function desktopUpdaterEnabled() {
+  return state.enabled;
+}
+
 /** Asks the app's updater for a newer release. Fails when offline or while a release is still uploading. */
 export function checkDesktopUpdate(): Promise<void> {
   if (!isDesktop || state.installing) return Promise.resolve();

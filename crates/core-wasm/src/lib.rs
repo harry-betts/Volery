@@ -890,6 +890,19 @@ impl Client {
                     _ => return Ok(JsValue::NULL),
                 }
             }
+            // A device's answer to this browser alone (newer devices), or to the account.
+            None if h.kind == Kind::RpcReply => {
+                let mine_unwrap = Unwrapper::Endpoint(self.me.id, &self.me.kem);
+                match session::open_direct(&env, &mine_unwrap, roster) {
+                    Ok((_, p)) => (p, false),
+                    Err(_) => match session::open_direct(&env, &unwrap, roster) {
+                        Ok((_, p)) => (p, false),
+                        // An answer meant for another browser.
+                        Err(_) if !h.to.endpoints.contains(&self.me.id) => return Ok(JsValue::NULL),
+                        Err(e) => return Err(js(e)),
+                    },
+                }
+            }
             None => (session::open_direct(&env, &unwrap, roster).map_err(js)?.1, false),
             Some(sid) => {
                 if let Some(s) = self.sessions.get_mut(&sid) {

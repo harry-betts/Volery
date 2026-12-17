@@ -44,7 +44,7 @@ const PRESETS = [
   {
     id: "trusting",
     label: "Trusting",
-    hint: "Edits and commands run without asking. Deleting and moving files still ask.",
+    hint: "Edits and everyday commands run without asking. Deleting files, moving them and commands that look dangerous (like rm -rf or sudo) still ask.",
     policy: { default_permission: "ask", orchestrated_permission: "ask", orchestrated_ask_all: false, auto_allow_kinds: ["read", "search", "think", "fetch", "edit", "execute"] },
   },
 ] as const satisfies {

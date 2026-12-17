@@ -18,6 +18,7 @@ let alive = false;
 let dead: string | null = null;
 
 function dispatch(e: WorkerEvent) {
+  if (e.type === "signed-out") return location.reload();
   for (const l of listeners) l(e);
 }
 

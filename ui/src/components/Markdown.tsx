@@ -9,6 +9,10 @@ const marked = new Marked({
   gfm: true,
   breaks: false,
   renderer: {
+    // Raw HTML in agent text is shown as text, so it can't imitate the app's own controls.
+    html({ text }) {
+      return esc(text);
+    },
     // Code blocks: highlighted, with the language shown in the corner.
     code({ text, lang }) {
       const l = (lang ?? "").trim().split(/\s+/)[0];

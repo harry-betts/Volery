@@ -36,9 +36,26 @@ export function uptime(secs: number) {
 /** Problems on one device, worst first. Offline devices report nothing new. */
 export function problemsFor(infos: Infos, online: Set<string>, device: string): Problem[] {
   const info = infos[device];
-  if (!info || !online.has(device)) return [];
+  if (!info) return [];
+  if (!online.has(device)) {
+    // A short absence is a reboot or a closed laptop. `online` is empty until presence is known.
+    const hours = (Date.now() - info.at) / 3_600_000;
+    if (!online.size || hours < 1) return [];
+    return [{ id: `${device}:offline`, device, severity: hours < 24 * 14 ? "warn" : "info", text: `Offline for ${uptime(hours * 3600)}`, prompt: "" }];
+  }
   const out: Problem[] = [];
   const h = info.health;
+  for (const d of h?.disks ?? []) {
+    const used = d.total_bytes ? Math.floor((1 - d.free_bytes / d.total_bytes) * 100) : 0;
+    if (used < 90) continue;
+    out.push({
+      id: `${device}:disk:${d.mount}`,
+      device,
+      severity: used >= 95 ? "danger" : "info",
+      text: `${d.mount} is ${used}% full (${bytes(d.free_bytes)} free)`,
+      prompt: `The disk at ${d.mount} is ${used}% full. Find what's using the most space and tell me what would be safe to clean up. Don't delete anything yet.`,
+    });
+  }
   const disk = info.load?.disk;
   if (disk !== undefined && disk >= 90) {
     out.push({

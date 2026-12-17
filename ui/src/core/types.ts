@@ -86,6 +86,8 @@ export type WorkerEvent =
   | ({ type: "enrol-pending" } & EnrolPending)
   | { type: "linked"; accountId: string; endpointId: string; safetyCode: string }
   | { type: "removed" }
+  /** This browser was signed out in another tab. */
+  | { type: "signed-out" }
   /** An own message shown with `pending` reached the server at `index`. */
   | { type: "sent"; session: string; envelopeId: string; index: number }
   /** An own message shown with `pending` didn't reach the server. `open`: it

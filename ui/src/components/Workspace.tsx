@@ -4,11 +4,11 @@
 
 import clsx from "clsx";
 import { Archive, CircleCheck, CircleDot, CircleX, ExternalLink, GitBranch, GitCommitHorizontal, MessageSquareText, Play, RefreshCw, Send, Upload, X } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { core } from "../core";
 import { sendPrompt } from "./Chat";
 import { TerminalView } from "./TerminalView";
-import { toast } from "../lib/store";
+import { toast, useStore } from "../lib/store";
 import { Button, Spinner, inputClass } from "./ui";
 
 export type Workspace = { id: string; repo: string; branch: string; base: string; path: string; created: number; sessions: string[] };
@@ -31,14 +31,21 @@ export async function listWorkspaces(device: string): Promise<WorkspaceRow[]> {
 export function useSessionWorkspace(device: string, session: string, online: boolean, activity: number) {
   const [row, setRow] = useState<WorkspaceRow | null | undefined>(undefined);
   const [attempt, setAttempt] = useState(0);
+  const asked = useRef(0);
   const refresh = useCallback(() => {
     if (!online) return;
+    asked.current = Date.now();
     listWorkspaces(device).then(
       (rows) => setRow(rows.find((r) => r.workspace.sessions.includes(session)) ?? null),
       () => setRow((r) => r ?? null),
     );
   }, [device, session, online]);
-  useEffect(refresh, [refresh, activity, attempt]);
+  useEffect(refresh, [refresh, attempt]);
+  // Chat activity changes many times a minute, and each look runs git on the device.
+  useEffect(() => {
+    const t = setTimeout(refresh, Math.max(400, 15_000 - (Date.now() - asked.current)));
+    return () => clearTimeout(t);
+  }, [refresh, activity]);
   useEffect(() => {
     if (row || !online || attempt >= 4) return;
     const t = setTimeout(() => setAttempt((a) => a + 1), 1500 * 2 ** attempt);
@@ -56,15 +63,19 @@ type FileDiff = { file: string; lines: DiffLine[] };
 function parse(diff: string): FileDiff[] {
   const out: FileDiff[] = [];
   let n = 0;
+  // Header lines only come before a file's first hunk: inside one, "--- x" is a deleted "-- x".
+  let inHunk = false;
   for (const raw of diff.split("\n")) {
     if (raw.startsWith("diff --git ")) {
+      inHunk = false;
       const m = / b\/(.*)$/.exec(raw);
       out.push({ file: m?.[1] ?? raw.slice(11), lines: [] });
       continue;
     }
     const f = out[out.length - 1];
-    if (!f || /^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) |\\ No newline)/.test(raw)) continue;
+    if (!f || raw.startsWith("\\ No newline") || (!inHunk && /^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename (from|to) )/.test(raw))) continue;
     if (raw.startsWith("@@")) {
+      inHunk = true;
       n = Number(/\+(\d+)/.exec(raw)?.[1] ?? 1);
       f.lines.push({ kind: "hunk", text: raw });
     } else if (raw.startsWith("+")) f.lines.push({ kind: "add", text: raw.slice(1), line: n++ });
@@ -283,7 +294,13 @@ function Run({ device, cwd }: { device: string; cwd: string }) {
 
 type Pr = { url: string; state: string; title: string; checks: { name: string; status: string; conclusion: string }[] };
 
-function Git({ device, row, title, active, onArchived }: { device: string; row: WorkspaceRow; title: string; active: boolean; onArchived: () => void }) {
+function Git(props: { device: string; row: WorkspaceRow; title: string; active: boolean; onArchived: () => void }) {
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
+  if (!admin) return <p className="p-4 text-[14px] leading-relaxed text-muted">Committing, pushing and archiving a workspace need an admin of this account.</p>;
+  return <GitActions {...props} />;
+}
+
+function GitActions({ device, row, title, active, onArchived }: { device: string; row: WorkspaceRow; title: string; active: boolean; onArchived: () => void }) {
   const cwd = row.workspace.path;
   const [msg, setMsg] = useState("");
   const [prTitle, setPrTitle] = useState(title);
@@ -468,6 +485,7 @@ export function WorkspacePanel({
   onArchived: () => void;
 }) {
   const [tab, setTab] = useState<Tab>("review");
+  const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   // Tabs stay mounted once opened, so unsent review comments, run history and
   // the terminal survive switching between them.
   const [opened, setOpened] = useState<Set<Tab>>(() => new Set(["review"]));
@@ -485,7 +503,7 @@ export function WorkspacePanel({
     // Beside the chat on wide screens; a drawer over it on narrower ones.
     <aside className="fixed inset-y-0 right-0 z-30 flex w-[min(560px,94vw)] shrink-0 flex-col border-l border-border bg-surface shadow-card xl:static xl:z-auto xl:w-[min(560px,40vw)] xl:shadow-none ios:bottom-auto ios:h-[var(--app-h)] ios:pt-[env(safe-area-inset-top)] ios:pb-[env(safe-area-inset-bottom)] phone:w-full phone:border-l-0 [html[data-keyboard]_&]:pb-0">
       <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
-        {(["review", "terminal", "run", "git"] as const).map((t) => (
+        {(admin ? (["review", "terminal", "run", "git"] as const) : (["review"] as const)).map((t) => (
           <button
             key={t}
             type="button"

@@ -37,6 +37,7 @@ function day(at: number) {
 export function DeviceActivity({ id, online }: { id: string; online: boolean }) {
   const [entries, setEntries] = useState<Entry[] | null>(null);
   const [tooOld, setTooOld] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const [more, setMore] = useState(true);
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
@@ -44,14 +45,18 @@ export function DeviceActivity({ id, online }: { id: string; online: boolean }) 
   const load = useCallback(
     async (before?: number) => {
       setBusy(true);
+      setFailed(null);
       try {
         const r = (await core.rpc(id, "activity.list", { limit: 200, ...(before ? { before } : {}) })) as { entries: Entry[] };
         setEntries((e) => (before && e ? [...e, ...r.entries] : r.entries));
-        setMore(r.entries.length === 200);
+        setMore(r.entries.length >= 200);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         if (msg.includes("doesn't support")) setTooOld(true);
-        else toast(msg, "error");
+        else {
+          setFailed(msg);
+          toast(msg, "error");
+        }
       } finally {
         setBusy(false);
       }
@@ -64,6 +69,15 @@ export function DeviceActivity({ id, online }: { id: string; online: boolean }) 
 
   if (!online && !entries) return <p className="p-8 text-center text-[15px] text-muted">The device is offline. Its activity shows when it's back.</p>;
   if (tooOld) return <p className="p-8 text-center text-[15px] text-muted">This device's voleryd is too old to keep an activity log. It updates itself; check again later.</p>;
+  if (!entries && failed)
+    return (
+      <div className="flex flex-wrap items-center gap-3 text-[14px] text-muted">
+        <span>Couldn’t load the activity: {failed}</span>
+        <Button size="sm" onClick={() => void load()}>
+          Try again
+        </Button>
+      </div>
+    );
   if (!entries)
     return (
       <div className="flex items-center justify-center gap-2 p-8 text-[14px] text-muted">

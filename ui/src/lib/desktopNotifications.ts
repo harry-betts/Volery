@@ -3,8 +3,9 @@
 // raises a system notification when the window isn't the one in front.
 
 import { isDesktop, nativeNotify } from "./desktop";
+import { attention } from "./health";
 import { openInApp } from "./notifications";
-import { type State, endpointName, getState, pendingApprovals, subscribe } from "./store";
+import { type State, endpointName, getState, liveDevices, pendingApprovals, subscribe } from "./store";
 
 const KEY = "volery-desktop-notifications";
 
@@ -25,6 +26,8 @@ if (isDesktop) {
   let onlineSince: number | null = null;
   const asked = new Set<string>();
   let live: State["deviceLive"] = {};
+  const checks = new Set<string>();
+  const offline = new Set<string>();
 
   subscribe(() => {
     const s = getState();
@@ -41,6 +44,28 @@ if (isDesktop) {
       if (asked.has(id)) continue;
       asked.add(id);
       if (tell) void nativeNotify(`${endpointName(s, session.device)} needs your approval`, session.title || item.tool, path(session.device, session.id));
+    }
+
+    // A device that has been gone for an hour (once per absence).
+    for (const p of attention(
+      s.info,
+      s.online,
+      liveDevices(s).map((d) => d.id),
+    )) {
+      if (!p.id.endsWith(":offline") || offline.has(p.device)) continue;
+      offline.add(p.device);
+      if (tell) void nativeNotify(`${endpointName(s, p.device)} is offline`, p.text, "/devices");
+    }
+    for (const d of s.online) offline.delete(d);
+
+    // Scheduled checks that found something or didn't run.
+    for (const [device, info] of Object.entries(s.info)) {
+      for (const c of info.health?.checks ?? []) {
+        const id = `${device}:${c.name}:${c.at}`;
+        if (checks.has(id)) continue;
+        checks.add(id);
+        if (tell) void nativeNotify(`${endpointName(s, device)}: ${c.name}`, c.summary, c.session ? `/device/${device}/s/${c.session}` : `/device/${device}/settings`);
+      }
     }
 
     for (const [device, sessions] of Object.entries(s.deviceLive)) {

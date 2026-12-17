@@ -71,6 +71,7 @@ export function TaskList() {
       .filter((x) => x.task)
       .sort((a, b) => b.created - a.created),
   );
+  const more = useStore((s) => s.moreSessions);
   return (
     <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
       <PageHeader
@@ -95,6 +96,13 @@ export function TaskList() {
               </span>
             </Link>
           ))}
+        </div>
+      )}
+      {more && (
+        <div className="mt-3 flex justify-center">
+          <Button size="sm" variant="ghost" onClick={() => void core.moreSessions().catch((e) => toast(String(e), "error"))}>
+            Load older tasks
+          </Button>
         </div>
       )}
     </div>
@@ -214,6 +222,10 @@ export function NewTask() {
   const [plannerPicks, setPlannerPicks] = useState<Record<string, Record<string, string>>>({});
   const [limitSessions, setLimitSessions] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
+  // Devices whose voleryd would take "read-only" for an ordinary chat.
+  const tooOld = devices
+    .filter((d) => (d.id === host?.id || (pickedSet ? pickedSet.has(d.id) : online.has(d.id))) && info[d.id] && !info[d.id].capabilities?.includes("read_only"))
+    .map((d) => d.name);
   const [limitTime, setLimitTime] = useState(false);
   const [maxSessions, setMaxSessions] = useState(6);
   const [maxMinutes, setMaxMinutes] = useState(60);
@@ -314,7 +326,11 @@ export function NewTask() {
           </div>
         </div>
         <div className="-mt-2 rounded-xl border border-border bg-surface px-4 pb-3 pt-0">
-          <ReadOnlyToggle on={readOnly} onChange={setReadOnly} />
+          <ReadOnlyToggle
+            on={readOnly && !tooOld.length}
+            onChange={setReadOnly}
+            unavailable={tooOld.length ? `Update Volery on ${tooOld.join(" and ")} to run a read-only task.` : undefined}
+          />
         </div>
         <div>
           <button type="button" aria-expanded={more} className="flex max-w-full items-center gap-1 text-[13.5px] text-muted hover:text-fg" onClick={() => setMore(!more)}>
@@ -398,7 +414,7 @@ export function NewTask() {
               })),
               max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
               max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
-              read_only: readOnly || undefined,
+              read_only: (readOnly && !tooOld.length) || undefined,
               grant: null, // signed by the core when the task is sent
             };
             // The first task: let the picked device host tasks, and give it a moment to hear so.

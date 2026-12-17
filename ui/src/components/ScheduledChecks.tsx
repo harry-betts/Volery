@@ -22,13 +22,26 @@ type Schedule = {
   last_result: "ok" | "problem" | "unclear" | "failed" | null;
   last_summary: string | null;
   last_session: string | null;
+  /** Past runs, newest first (voleryd 0.1.17+). */
+  history?: { at: number; result: string; summary: string; session: string }[];
 };
+
+/** "08:00" on a clock `offset` seconds east of UTC, as the time on this computer. */
+function hereTime(at: string, offset: number) {
+  const [h, m] = at.split(":").map(Number);
+  const d = new Date();
+  d.setUTCHours(0, h * 60 + m - Math.round(offset / 60), 0, 0);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
 
 const HEALTH_CHECK =
   "Check this machine's health: disk space, memory, failed services, recent errors in the system logs, and whether system updates are waiting. Say briefly what you found.";
 
-function when(s: Pick<Schedule, "at" | "every_hours">) {
-  if (s.at) return `Every day at ${s.at}`;
+function when(s: Pick<Schedule, "at" | "every_hours">, offset: number | null) {
+  if (s.at) {
+    const here = offset === null ? s.at : hereTime(s.at, offset);
+    return here === s.at ? `Every day at ${s.at}` : `Every day at ${here} your time (${s.at} on the device)`;
+  }
   return s.every_hours === 1 ? "Every hour" : `Every ${s.every_hours} hours`;
 }
 
@@ -38,17 +51,22 @@ function errText(e: unknown) {
 
 export function ScheduledChecks({ id, online, admin }: { id: string; online: boolean; admin: boolean }) {
   const [list, setList] = useState<Schedule[] | null>(null);
+  const [offset, setOffset] = useState<number | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<Schedule | null>(null);
   const [tooOld, setTooOld] = useState(false);
   const [editing, setEditing] = useState<Partial<Schedule> | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const r = (await core.rpc(id, "schedule.list")) as { schedules: Schedule[] };
+      const r = (await core.rpc(id, "schedule.list")) as { schedules: Schedule[]; utcOffset?: number };
       setList(r.schedules);
+      setOffset(r.utcOffset ?? null);
+      setFailed(null);
     } catch (e) {
       if (errText(e).includes("doesn't support")) setTooOld(true);
-      else toast(errText(e), "error");
+      else setFailed(errText(e));
     }
   }, [id]);
   useEffect(() => {
@@ -63,6 +81,15 @@ export function ScheduledChecks({ id, online, admin }: { id: string; online: boo
 
   if (!online && !list) return <p className="text-[14px] text-muted">The device is offline.</p>;
   if (tooOld) return <p className="text-[14px] text-muted">This device's voleryd is too old for scheduled checks. It updates itself; check again later.</p>;
+  if (!list && failed)
+    return (
+      <div className="flex flex-wrap items-center gap-3 text-[14px] text-muted">
+        <span>Couldn't load the checks: {failed}</span>
+        <Button size="sm" onClick={() => void load()}>
+          Try again
+        </Button>
+      </div>
+    );
   if (!list)
     return (
       <div className="flex items-center gap-2 text-[14px] text-muted">
@@ -107,7 +134,7 @@ export function ScheduledChecks({ id, online, admin }: { id: string; online: boo
               <div className="min-w-0 flex-1">
                 <div className="text-[14.5px] font-medium">{s.name}</div>
                 <div className="text-[12.5px] text-muted">
-                  {s.enabled ? when(s) : "Paused"}
+                  {s.enabled ? when(s, offset) : "Paused"}
                   {s.only_problems ? " · tells you only about problems" : " · tells you every time"}
                 </div>
                 {s.last_result && (
@@ -122,16 +149,35 @@ export function ScheduledChecks({ id, online, admin }: { id: string; online: boo
                     )}
                   </div>
                 )}
+                {(s.history?.length ?? 0) > 1 && (
+                  <details className="mt-1 text-[12.5px] text-muted">
+                    <summary className="cursor-pointer hover:text-fg">Earlier runs</summary>
+                    <ul className="mt-1 flex flex-col gap-1">
+                      {s.history!.slice(1).map((r) => (
+                        <li key={`${r.at}:${r.session}`} className="flex items-center gap-1.5">
+                          {r.result === "ok" ? <CheckCircle2 className="size-3 shrink-0 text-ok" /> : <CircleAlert className="size-3 shrink-0 text-danger" />}
+                          <span className="min-w-0 truncate">{r.summary}</span>
+                          <span className="shrink-0">· {timeAgo(r.at * 1000)}</span>
+                          {r.session && (
+                            <Link to={`/device/${id}/s/${r.session}`} className="shrink-0 text-accent hover:underline">
+                              Open
+                            </Link>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </div>
               {admin && (
                 <div className="flex shrink-0 gap-1">
-                  <Button size="sm" variant="ghost" disabled={!online || busy !== null} onClick={() => void run(s)} title="Run it now">
+                  <Button size="sm" variant="ghost" disabled={!online || busy === `run:${s.id}`} onClick={() => void run(s)} title="Run it now">
                     {busy === `run:${s.id}` ? <Spinner /> : <Play className="size-4" />} <span className="phone:hidden">Run now</span>
                   </Button>
-                  <Button size="icon" variant="ghost" disabled={busy !== null} onClick={() => setEditing(s)} aria-label={`Change ${s.name}`} title="Change">
+                  <Button size="icon" variant="ghost" disabled={busy === `del:${s.id}`} onClick={() => setEditing(s)} aria-label={`Change ${s.name}`} title="Change">
                     <Pencil className="size-4" />
                   </Button>
-                  <Button size="icon" variant="ghost" disabled={busy !== null} onClick={() => void remove(s)} aria-label={`Delete ${s.name}`} title="Delete">
+                  <Button size="icon" variant="ghost" disabled={busy === `del:${s.id}`} onClick={() => setDeleting(s)} aria-label={`Delete ${s.name}`} title="Delete">
                     <Trash2 className="size-4" />
                   </Button>
                 </div>
@@ -149,6 +195,24 @@ export function ScheduledChecks({ id, online, admin }: { id: string; online: boo
             <Plus className="size-4" /> Add a check
           </Button>
         </div>
+      )}
+      {deleting && (
+        <Modal title={`Delete ${deleting.name}?`} onClose={() => setDeleting(null)}>
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">The check stops running on this device. The chats from its past runs are kept.</p>
+          <div className="mt-6 flex justify-end gap-2">
+            <Button onClick={() => setDeleting(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const s = deleting;
+                setDeleting(null);
+                void remove(s);
+              }}
+            >
+              Delete check
+            </Button>
+          </div>
+        </Modal>
       )}
       {editing && (
         <CheckEditor

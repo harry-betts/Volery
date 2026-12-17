@@ -3,7 +3,7 @@
 // install it). Nothing is sent but the request itself.
 
 import { useSyncExternalStore } from "react";
-import { checkDesktopUpdate } from "./desktopUpdate";
+import { checkDesktopUpdate, desktopUpdaterEnabled } from "./desktopUpdate";
 import { isApp } from "./desktop";
 import { LATEST_RELEASE_API } from "./project";
 
@@ -32,8 +32,8 @@ export async function checkForUpdates() {
   set({
     checking: false,
     latest: release.status === "fulfilled" ? release.value : state.latest,
-    // Either answer is enough to know.
-    failed: release.status === "rejected" && desktop.status === "rejected",
+    // GitHub's answer is enough to know, and so is the app's own updater where it has one.
+    failed: release.status === "rejected" && !(desktop.status === "fulfilled" && desktopUpdaterEnabled()),
     checkedAt: Date.now(),
   });
 }

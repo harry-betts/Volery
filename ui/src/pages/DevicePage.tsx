@@ -335,9 +335,12 @@ function NewChat({ device }: { device: string }) {
   const devices = useStore(liveDevices);
   const switchTo = (to: string) => {
     if (to === ALL) navigate("/tasks/new", { state: { text: draft.current } satisfies NewTaskSeed });
-    else navigate(newChatPath(to), { state: { text: draft.current } satisfies NewChatSeed });
+    else navigate(newChatPath(to), { state: { text: draft.current, readOnly } satisfies NewChatSeed });
   };
-  const suggest = (text: string) => {
+  const suggest = (suggestion: string) => {
+    // What's already typed stays.
+    const typed = draft.current.trim();
+    const text = typed && !DEVICE_PROMPTS.some((p) => JSON.stringify(p).includes(JSON.stringify(typed).slice(1, -1))) ? `${typed}\n\n${suggestion}` : suggestion;
     draft.current = text;
     setFill((f) => ({ text, n: (f?.n ?? 0) + 1 }));
   };
@@ -346,7 +349,10 @@ function NewChat({ device }: { device: string }) {
   const [agent, setAgent] = useState(seed.agent ?? last.agent);
   const [cwd, setCwd] = useState(seed.cwd ?? "");
   const [branch, setBranch] = useState("");
-  const [readOnly, setReadOnly] = useState(seed.readOnly ?? false);
+  const [readOnlyChosen, setReadOnly] = useState(seed.readOnly ?? false);
+  // An older voleryd ignores the flag, so it isn't offered there.
+  const canReadOnly = !info || !!info.capabilities?.includes("read_only");
+  const readOnly = readOnlyChosen && canReadOnly;
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const phone = usePhone();
@@ -592,7 +598,7 @@ function NewChat({ device }: { device: string }) {
                   {modelOptions.map(optionField)}
                   {folderField}
                   {more && extra.filter((o) => rank(o) === 1).map(optionField)}
-                  {more && hasMode && current && (
+                  {more && hasMode && current && !readOnly && (
                     <F label="Mode">
                       <select className={control} value={mode || current.default_mode || ""} onChange={(e) => pick((p) => ({ ...p, mode: e.target.value }))}>
                         {!current.default_mode && <option value="">Agent decides</option>}
@@ -607,7 +613,7 @@ function NewChat({ device }: { device: string }) {
                   {more && extra.filter((o) => rank(o) > 1).map(optionField)}
                   {more && branchField}
                 </div>
-                <ReadOnlyToggle on={readOnly} onChange={setReadOnly} row={phone} />
+                <ReadOnlyToggle on={readOnly} onChange={setReadOnly} row={phone} unavailable={canReadOnly ? undefined : `Update Volery on ${name} to use read-only chats.`} />
                 <button
                   type="button"
                   aria-expanded={more}
@@ -643,6 +649,7 @@ function NewChat({ device }: { device: string }) {
           <Composer
             autoFocus={!phone}
             allowImages
+            draftKey={`new:${device}`}
             fill={fill}
             onDraft={(t) => (draft.current = t)}
             disabled={!chosen}
@@ -669,7 +676,7 @@ function NewChat({ device }: { device: string }) {
                     const v = pickedFor(o);
                     return v && v !== o.default ? [[o.id, v]] : [];
                   });
-                  const m = mode && mode !== current?.default_mode && current?.modes.some((x) => x.id === mode) ? mode : null;
+                  const m = !readOnly && mode && mode !== current?.default_mode && current?.modes.some((x) => x.id === mode) ? mode : null;
                   return m || config.length ? { mode: m, config } : null;
                 })(),
               });
@@ -761,6 +768,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
     if (ended) newChatHere(text, images);
     else setFill((f) => ({ text, images, n: (f?.n ?? 0) + 1 }));
   };
+  const readOnlyUnknown = useStore((s) => !!s.info[session.device] && !s.info[session.device].capabilities?.includes("read_only"));
   return (
     <div className="flex h-full min-w-0 flex-1">
       <div className="flex h-full min-w-0 flex-1 flex-col">
@@ -771,9 +779,14 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             <div className="min-w-0 flex-1 phone:pl-1.5">
               <h1 className="flex items-center gap-2 text-[15px] font-semibold">
                 <span className="truncate">{session.title || "Chat"}</span>
-                {session.readOnly && (
+                {session.readOnly && !readOnlyUnknown && (
                   <Badge>
                     <Eye className="size-3" /> Read-only
+                  </Badge>
+                )}
+                {session.readOnly && readOnlyUnknown && (
+                  <Badge tone="warn" title={`Volery on ${deviceName} is too old to hold a chat to read-only. Update it.`}>
+                    <Eye className="size-3" /> Read-only isn’t enforced
                   </Badge>
                 )}
               </h1>
@@ -873,6 +886,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
           <div className="shrink-0 px-4 pb-4 sm:px-6 sm:pb-6 phone:px-2.5 phone:pb-[calc(env(safe-area-inset-bottom)+0.5rem)] [html[data-keyboard]_&]:pb-2">
             <div className="mx-auto max-w-4xl xl:max-w-5xl 2xl:max-w-6xl">
               <Composer
+                draftKey={session.id}
                 fill={fill}
                 working={session.status === "working"}
                 onStop={() => void core.sendInSession(session.id, { type: "cancel" }).catch((e) => toast(String(e), "error"))}
