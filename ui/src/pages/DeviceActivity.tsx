@@ -13,7 +13,7 @@ type Entry = { at: number; session: string; chat: string; kind: "command" | "edi
 
 const FILTERS = [
   ["all", "Everything"],
-  ["changes", "File changes"],
+  ["changes", "Changes"],
   ["command", "Commands"],
   ["approval", "Approvals"],
 ] as const;

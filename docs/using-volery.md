@@ -90,7 +90,7 @@ A chat that changed something ends with **What this chat changed**: the files ed
 
 ### See what agents did on a device
 
-Open the device and choose **Activity**: every command an agent ran there, every file it changed, and every approval decision, by day, with a link to the chat. Filter by **File changes**, **Commands** or **Approvals**. The device keeps the newest 2,000 entries itself, so this covers chats and tasks nobody opened.
+Open the device and choose **Activity**: every command an agent ran there, every file it changed, and every approval decision, by day, with a link to the chat. Filter by **Changes** (files), **Commands** or **Approvals**. The device keeps the newest 2,000 entries itself, so this covers chats and tasks nobody opened.
 
 ## Check on your devices
 
