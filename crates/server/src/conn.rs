@@ -184,6 +184,42 @@ pub async fn handle(socket: WebSocket, st: Shared) {
     handle_from(socket, st, None).await
 }
 
+/// The largest status one browser or device may keep on the server, per name.
+const MAX_SLOT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Connections that haven't signed in yet, per client address: each may make
+/// the server buffer a large message, so one address only gets so many.
+const MAX_ANON_PER_SOURCE: usize = 32;
+static ANON: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(Default::default);
+
+/// Counts one unsigned-in connection; dropped when it signs in or closes.
+struct AnonSlot(String);
+
+impl AnonSlot {
+    /// `None`: this address already has as many as it may.
+    fn take(source: &str) -> Option<Self> {
+        let mut m = ANON.lock().unwrap_or_else(|e| e.into_inner());
+        let n = m.entry(source.to_owned()).or_insert(0);
+        if *n >= MAX_ANON_PER_SOURCE {
+            return None;
+        }
+        *n += 1;
+        Some(Self(source.to_owned()))
+    }
+}
+
+impl Drop for AnonSlot {
+    fn drop(&mut self) {
+        let mut m = ANON.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// [`handle`] for a connection from `source` (the client's address, used to
 /// limit anonymous requests that are kept server-wide).
 pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) {
@@ -262,6 +298,17 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
         let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
     });
 
+    // Not for this machine itself: a reverse proxy that names no client would share one limit.
+    let mut anon = match source.as_deref().filter(|s| !s.starts_with("127.") && *s != "::1") {
+        Some(s) => match AnonSlot::take(s) {
+            Some(slot) => Some(slot),
+            None => {
+                tracing::debug!("too many connections from one address waiting to sign in");
+                return;
+            }
+        },
+        None => None,
+    };
     let mut c = Conn { st, tx: tx.clone(), kill: kill.clone(), hold, source, auth: Auth::None, queued: Vec::new(), replay: None };
     let mut bucket = Bucket { tokens: RATE_ANON.1, at: Instant::now() };
     let mut rejected = 0u32;
@@ -313,6 +360,9 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
                     Err(err("rate_limited", "Too many requests in a short time. Wait a moment, then try again."))
                 };
                 drop(bytes);
+                if anon.is_some() && matches!(c.auth, Auth::Done { .. }) {
+                    anon = None;
+                }
                 // Waiting here (not dropping) applies backpressure to this client
                 // only; a kick (revocation, too slow, shutdown) still ends it.
                 let delivered = tokio::select! {
@@ -771,6 +821,9 @@ impl Conn {
                     }
                 }
             }
+        }
+        if h.kind == Kind::Slot && bytes.len() > MAX_SLOT_BYTES {
+            return Err(err("too_large", "That status is too large for the server to keep."));
         }
         // Quota: replacing a slot only costs the difference from its old copy.
         let slot_name = h.slot.as_deref().unwrap_or_default();

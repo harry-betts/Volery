@@ -243,7 +243,10 @@ impl Updater {
             return;
         }
         let since = *s.connected_since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= HEALTHY_AFTER && self.on_probation() && std::fs::remove_file(self.dir.join(PENDING_FILE)).is_ok() {
+        // Only the new version can prove itself: the old one keeps running (and stays
+        // connected) between the install and the restart, and must not confirm it.
+        let is_it = read_json::<Pending>(&self.dir.join(PENDING_FILE)).is_none_or(|p| p.to == VERSION);
+        if since.elapsed() >= HEALTHY_AFTER && self.on_probation() && is_it && std::fs::remove_file(self.dir.join(PENDING_FILE)).is_ok() {
             let _ = std::fs::remove_file(previous_path(&self.exe));
             tracing::info!(version = VERSION, "update confirmed working");
         }

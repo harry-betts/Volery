@@ -381,10 +381,11 @@ impl Db {
         let rows = s.query_map(params![session.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
         let (mut page, _) = take_budget(rows, budget, |(_, b)| b.len())?;
         page.reverse();
-        // Only the keys this page needs: the opening, the last change before it and those within it.
+        // Only the keys this page needs: the opening, those within it, and the last two changes before it
+        // (a message sealed with the previous key can be stored just after a change).
         let (first, last) = (page.first().map_or(0, |(i, _)| *i as i64), page.last().map_or(i64::MAX, |(i, _)| *i as i64));
         let mut k = c.prepare(
-            "SELECT env FROM envs WHERE session = ?1 AND (kind = 'open' OR (kind = 'rekey' AND idx <= ?3 AND idx >= COALESCE((SELECT MAX(idx) FROM envs WHERE session = ?1 AND kind = 'rekey' AND idx <= ?2), 0))) ORDER BY idx",
+            "SELECT env FROM envs WHERE session = ?1 AND (kind = 'open' OR (kind = 'rekey' AND idx <= ?3 AND idx >= COALESCE((SELECT MIN(idx) FROM (SELECT idx FROM envs WHERE session = ?1 AND kind = 'rekey' AND idx <= ?2 ORDER BY idx DESC LIMIT 2)), 0))) ORDER BY idx",
         )?;
         let keys = k.query_map(params![session.to_vec(), first, last], |r| r.get(0))?.collect::<DbResult<_>>()?;
         Ok((page, keys))

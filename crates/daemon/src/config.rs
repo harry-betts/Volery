@@ -157,6 +157,8 @@ impl Paths {
         if ts < newest {
             return false;
         }
+        // An admin's clock running fast mustn't lock out the policies that come after.
+        let ts = ts.min(volery_core::now_ms());
         if ts > newest {
             let _ = self.write_secret("policy-time", ts.to_string().as_bytes());
         }
@@ -888,7 +890,8 @@ fn probed() -> Probe {
 }
 
 fn output(cmd: &str, args: &[&str]) -> Option<String> {
-    let o = std::process::Command::new(cmd).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().ok()?;
+    // With a limit: a `df` stuck on a dead network mount would freeze health for good.
+    let o = output_within(cmd, args, std::time::Duration::from_secs(20))?;
     Some(String::from_utf8_lossy(&o.stdout).into_owned())
 }
 

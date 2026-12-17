@@ -88,7 +88,9 @@ pub fn save_config(params: &Value) -> Result<Value, String> {
     // A saved key is only ever sent where it was saved for.
     let kept = old.as_ref().filter(|o| o.provider == provider && o.base_url == s("baseUrl")).map(|o| o.api_key.clone());
     let api_key = s("apiKey").or(kept).unwrap_or_default();
-    if api_key.is_empty() && old.as_ref().is_some_and(|o| !o.api_key.is_empty() && o.base_url != s("baseUrl")) {
+    // (A model on this machine needs no key: plain http is only allowed to loopback.)
+    let local = s("baseUrl").is_some_and(|u| u.to_ascii_lowercase().starts_with("http://") && endpoint_ok(&u));
+    if api_key.is_empty() && !local && old.as_ref().is_some_and(|o| !o.api_key.is_empty() && o.base_url != s("baseUrl")) {
         return Err("Enter the API key for this address. The saved key isn't sent to a different one.".into());
     }
     if provider == "anthropic" && api_key.is_empty() {

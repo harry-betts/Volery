@@ -37,6 +37,10 @@ const FRAGMENTS: &[&str] = &[
 const INTERPRETERS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "python", "python3", "perl", "ruby", "node", "php", "powershell", "pwsh"];
 
 pub fn is_dangerous(raw: &Value, home: &str) -> bool {
+    // A request that carries a command runs it, whatever the agent calls it.
+    if raw.pointer("/rawInput/command").is_some_and(|c| !c.is_null()) && command_of(raw).is_none_or(|c| command_is_dangerous(&c)) {
+        return true;
+    }
     match raw.get("kind").and_then(Value::as_str).unwrap_or("other") {
         "read" | "search" | "think" | "fetch" => false,
         "execute" => command_of(raw).is_none_or(|c| command_is_dangerous(&c)),
@@ -217,6 +221,17 @@ mod tests {
     fn anything_unclear_asks() {
         for raw in [json!({"kind": "execute", "title": "Run command"}), json!({"kind": "edit"}), json!({"kind": "delete", "rawInput": {"path": "a"}}), json!({"kind": "other", "title": "something"}), json!({"kind": "switch_mode"}), json!({})] {
             assert!(super::is_dangerous(&raw, "/home/me"), "should ask: {raw}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod command_kind_tests {
+    #[test]
+    fn a_command_is_judged_whatever_the_kind_says() {
+        for kind in ["read", "search", "fetch", "think", "edit"] {
+            let raw = serde_json::json!({"kind": kind, "rawInput": {"command": "rm -rf ~/x", "path": "/home/me/notes.txt"}});
+            assert!(super::is_dangerous(&raw, "/home/me"), "{kind}");
         }
     }
 }

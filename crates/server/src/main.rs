@@ -115,6 +115,9 @@ async fn main() -> state::anyhow_like::Result<()> {
                 return Err("there's no account with that id".into());
             }
             println!("Deleted the account and everything stored for it. Restart the server if it was running.");
+            if existing()?.accounts()?.is_empty() && std::env::var("VOLERY_SIGNUP").map_or(true, |v| v == "first") {
+                println!("warning: that was the last account, and VOLERY_SIGNUP is \"first\": the next person to open this server can create an account on it.");
+            }
             return Ok(());
         }
         // For container health checks: asks the running server whether it's well.

@@ -37,10 +37,10 @@ impl Daemon {
         self.seen.note(&env.header);
         // Newer browsers can read an answer meant only for them.
         if params.get("_private").and_then(Value::as_bool) == Some(true) {
-            if self.private_replies.len() > 1000 {
+            if self.private_replies.len() > 100_000 {
                 self.private_replies.clear();
             }
-            self.private_replies.insert(id.clone());
+            self.private_replies.insert((env.header.from, id.clone()));
         }
         // Learning an agent's models needs the supervisor: answered here.
         // "Check again": finds agents installed since, and re-checks sign-ins.
@@ -185,7 +185,7 @@ impl Daemon {
             Ok(v) => (Some(v), None),
             Err(e) => (None, Some(e)),
         };
-        let targets = if self.private_replies.remove(&id) { session::endpoint_targets(&self.roster, &[to]).unwrap_or_default() } else { self.client_targets() };
+        let targets = if self.private_replies.remove(&(to, id.clone())) { session::endpoint_targets(&self.roster, &[to]).unwrap_or_default() } else { self.client_targets() };
         let p = Payload::RpcReply { id, result, error };
         match session::seal_direct(self.account, &self.me, Recipients { endpoints: vec![to], clients: false }, Kind::RpcReply, &targets, &p) {
             Ok(env) => {

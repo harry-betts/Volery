@@ -590,7 +590,8 @@ async fn update_cmd(paths: &config::Paths, check_only: bool) -> Result<(), Strin
     if runnable != tmp {
         let _ = std::fs::remove_file(&runnable);
     }
-    match offered {
+    // `voleryd help` says "voleryd 1.2.3".
+    match offered.map(|v| v.strip_prefix("voleryd ").map(str::to_owned).unwrap_or(v)) {
         Ok(v) if update::newer(update::VERSION, &v) => {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("your server offers voleryd {v}, which is older than the {} on this device, so it wasn't installed. Update your server, then try again.", update::VERSION));

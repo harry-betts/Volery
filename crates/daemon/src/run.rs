@@ -200,7 +200,11 @@ pub(crate) struct Daemon {
     pub(crate) conn: Option<Connection>,
     pub(crate) outbox: VecDeque<Envelope>,
     /// RPC ids whose answer is encrypted to the asking browser alone.
-    pub(crate) private_replies: std::collections::HashSet<String>,
+    /// How many times in a row the server failed to take the next envelope.
+    head_failures: u32,
+    /// Scheduled checks that are due and waiting for a free chat, by id: since when.
+    checks_due: HashMap<String, u64>,
+    pub(crate) private_replies: std::collections::HashSet<(Id, String)>,
     /// Messages already acted on (see `replay`).
     pub(crate) seen: crate::replay::Seen,
     /// The server asked us to slow down: nothing is sent before this.
@@ -309,6 +313,8 @@ impl Daemon {
             chain,
             roster,
             conn: None,
+            head_failures: 0,
+            checks_due: HashMap::new(),
             private_replies: Default::default(),
             seen,
             flush_after: None,
@@ -617,8 +623,22 @@ impl Daemon {
                 } else {
                     None
                 };
+                if text.contains("(internal)") {
+                    self.head_failures += 1;
+                    if self.head_failures > 60 {
+                        tracing::error!("the server keeps failing to take an envelope; dropping it: {e}");
+                        self.head_failures = 0;
+                        continue;
+                    }
+                }
                 if let Some(secs) = wait {
                     tracing::warn!("send failed, will try again in {secs}s: {e}");
+                    // Answers to requests aren't stored, so they don't wait behind it.
+                    let (now_ok, rest): (Vec<_>, Vec<_>) = self.outbox.drain(..).partition(|x| matches!(x.header.kind, Kind::RpcReply | Kind::Live));
+                    self.outbox = rest.into();
+                    for x in now_ok {
+                        let _ = conn.request(Request::Send { env: x }).await;
+                    }
                     self.outbox.push_front(env);
                     self.flush_after = Some(tokio::time::Instant::now() + Duration::from_secs(secs));
                     return;
@@ -626,6 +646,7 @@ impl Daemon {
                 tracing::error!("server refused an envelope: {e}");
                 continue;
             }
+            self.head_failures = 0;
         }
         // Everything sessiond handed us is now on the server: let it forget.
         if let (Some(seq), Some(sd)) = (self.unacked.take(), &self.sessiond) {
@@ -640,7 +661,7 @@ impl Daemon {
         if !self.outbox.is_empty() {
             return; // a chat opened here may not have reached the server yet
         }
-        let ids: Vec<Id> = self.sessions.iter().filter(|(_, l)| !l.preparing && l.state != "working").map(|(id, _)| *id).collect();
+        let ids: Vec<Id> = self.sessions.iter().filter(|(_, l)| !l.preparing).map(|(id, _)| *id).collect();
         for sid in ids {
             if let Err(e) = conn.request(Request::GetRecords { session: sid, before: None, limit: 1 }).await
                 && e.to_string().contains("(not_found)")
@@ -738,7 +759,8 @@ impl Daemon {
             load: config::load(),
             policy: self.policy(),
             health: config::health(),
-            capabilities: CAPABILITIES.iter().map(|c| c.to_string()).collect(),
+            // Not while the previous version's sessiond still runs the agents: it would ignore read-only.
+            capabilities: CAPABILITIES.iter().filter(|c| **c != "read_only" || !sessiond::outdated()).map(|c| c.to_string()).collect(),
         };
         self.slot("status", p).await;
     }
@@ -1030,6 +1052,12 @@ impl Daemon {
             tracing::warn!("envelope from unknown endpoint {}", hex(&h.from));
             return;
         };
+        // The server never sends a device its own messages (a task's chats on this
+        // host are opened locally), so one coming back has been replayed.
+        if h.from == self.me.id && !matches!(h.kind, Kind::Slot | Kind::Rekey) {
+            tracing::warn!("ignored one of this device's own messages sent back by the server");
+            return;
+        }
         if let Some(why) = self.seen.refuse(&h, volery_core::now_ms()) {
             tracing::warn!("ignored a message from {}: {why}", hex(&h.from));
             return;
@@ -1317,6 +1345,20 @@ impl Daemon {
         let Some(sd) = &self.sessiond else {
             self.end_with_error(sid, "The device can't start chats right now (its background process isn't running). Restart voleryd on the device.".into()).await;
             return;
+        };
+        if self.sessions.get(&sid).is_some_and(|l| l.read_only) && sessiond::outdated() {
+            self.end_with_error(sid, "This device is still finishing an update and can't hold a chat to read-only yet. Try again once its open chats have finished replying.".into()).await;
+            return;
+        }
+        // A read-only task's planning chat starts in the agent's own default mode, not one picked in the form.
+        let start = if self.sessions.get(&sid).is_some_and(|l| l.task.as_ref().is_some_and(|t| t.spec.read_only == Some(true))) {
+            start.map(|mut s| {
+                s.mode = None;
+                s.config.retain(|(k, _)| k != "mode");
+                s
+            })
+        } else {
+            start
         };
         tracing::info!(session = %hex(&sid), agent = %spec.id, cwd = %cwd.display(), "session opened");
         // An empty first prompt (the browser sends a first message with images
@@ -1720,10 +1762,13 @@ impl Daemon {
             if self.check_running(&s.id) {
                 continue;
             }
-            // Every chat slot taken: try again each minute, and say so if it lasts.
-            if self.chats_open() >= self.policy().max_sessions && now < since + 3600 {
+            // Every chat slot taken: try again each minute, and say so if it lasts an
+            // hour from when this device first could have run it.
+            let waiting_since = *self.checks_due.entry(s.id.clone()).or_insert(now.max(since));
+            if self.chats_open() >= self.policy().max_sessions && now < waiting_since + 3600 {
                 continue;
             }
+            self.checks_due.remove(&s.id);
             if let Err(e) = self.run_schedule(&s.id).await {
                 tracing::warn!(schedule = %s.id, "scheduled check didn't start: {e}");
             }
