@@ -10,7 +10,7 @@ import { NumberInput } from "../components/NumberInput";
 import { Badge, Button, Empty, Field, Modal, PageHeader, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
 import type { TaskSpec } from "../generated/TaskSpec";
-import { type SessionState, forgetSession, getState, liveDevices, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, getState, liveDevices, pendingApprovals, toast, useStore } from "../lib/store";
 import { Suggestions } from "../components/Suggestions";
 import { ReadOnlyToggle } from "../components/ReadOnlyToggle";
 import { FLEET_PROMPTS } from "../lib/prompts";
@@ -436,7 +436,9 @@ function versionAtLeast(v: string | undefined, min: [number, number, number]) {
 
 function Lane({ s }: { s: SessionState }) {
   const name = useStore((st) => st.roster?.endpoints.find((e) => e.id === s.device)?.name ?? "Device");
-  const waiting = s.items.some((i) => i.kind === "permission" && i.state === "pending");
+  // From the chat's history if it's loaded, and from the pending list otherwise (after a reload).
+  const pending = useStore((st) => pendingApprovals(st).some((a) => a.session.id === s.id));
+  const waiting = pending || s.items.some((i) => i.kind === "permission" && i.state === "pending");
   const [manual, setManual] = useState<boolean | null>(null);
   // Once a lane has needed you, keep it open so you see what happened next.
   useEffect(() => {
@@ -477,6 +479,10 @@ export function TaskView() {
   const [confirm, setConfirm] = useState<"end" | "delete" | null>(null);
   const navigate = useNavigate();
   const phone = usePhone();
+  // Before the early return: a reloaded page renders once without the task, then with it.
+  const [lanesHidden, toggleLanes] = useCollapsed("task-devices");
+  // On a phone the chat and the devices take turns.
+  const [view, setView] = useState<"chat" | "devices">("chat");
   if (!task)
     return (
       <div className="p-8 text-muted">
@@ -490,9 +496,6 @@ export function TaskView() {
   const ended = all.every((x) => x.status === "ended");
   const send = (type: "cancel" | "session_close") =>
     Promise.all(all.filter((x) => x.status !== "ended").map((x) => core.sendInSession(x.id, { type }).catch((e) => toast(String(e instanceof Error ? e.message : e), "error"))));
-  const [lanesHidden, toggleLanes] = useCollapsed("task-devices");
-  // On a phone the chat and the devices take turns.
-  const [view, setView] = useState<"chat" | "devices">("chat");
   const remove = async () => {
     try {
       // Device chats first: if one fails, the task is still there to retry from.

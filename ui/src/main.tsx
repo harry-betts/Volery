@@ -2,7 +2,7 @@ import "./styles.css";
 import { Bird } from "lucide-react";
 import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { createBrowserRouter, Navigate, RouterProvider } from "react-router";
+import { createBrowserRouter, Navigate, RouterProvider, useRouteError } from "react-router";
 import { Layout } from "./components/Layout";
 import { Button } from "./components/ui";
 import { core } from "./core";
@@ -22,9 +22,30 @@ import { NewTask, TaskList, TaskView } from "./pages/Tasks";
 // Development only: lets tests inspect state and call the core directly.
 if (import.meta.env.DEV) Object.assign(window, { __volery: { core, getState } });
 
+/** Shown instead of the router's developer screen when a page throws. */
+function PageError() {
+  const error = useRouteError();
+  return (
+    <div className="grid min-h-dvh place-items-center p-6">
+      <div className="max-w-md text-center">
+        <h1 className="text-[18px] font-semibold">Something went wrong</h1>
+        <p className="mt-2 text-[14.5px] leading-relaxed text-muted">This page couldn’t be shown. Your chats and devices are fine.</p>
+        <p className="mt-3 break-words font-mono text-[12.5px] text-muted">{error instanceof Error ? error.message : String(error)}</p>
+        <div className="mt-6 flex justify-center gap-2">
+          <Button onClick={() => window.location.assign("/")}>Go to Inbox</Button>
+          <Button variant="primary" onClick={() => window.location.reload()}>
+            Reload
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 const router = createBrowserRouter([
   {
     element: <Layout />,
+    errorElement: <PageError />,
     children: [
       { path: "/", element: <Inbox /> },
       { path: "/devices", element: <Devices /> },
