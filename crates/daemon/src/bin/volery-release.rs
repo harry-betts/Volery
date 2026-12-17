@@ -7,6 +7,8 @@
 //!   volery-release verify <public-key-hex> <SHA256SUMS>  checks SHA256SUMS.sig
 //!   volery-release public <secret-key-file>          prints the public key
 //!   volery-release fingerprint <public-key-hex>      prints its short fingerprint
+//!   volery-release verify-app <public-key-hex> <version> <target> <file> <signature-hex>
+//!                                                    checks a desktop app's update signature
 //!   volery-release sign-app <secret-key-file> <version> <target> <file>
 //!                                                    prints a desktop update's signature
 //!
@@ -63,6 +65,15 @@ fn main() {
             let s = volery_crypto::app_update::sign(&SigningKey::from_seed(seed), version, target, &file).unwrap_or_else(|e| die(e));
             println!("{}", hex::encode(s.as_bytes()));
         }
+        ["verify-app", pk, version, target, file, sig] => {
+            let vk = VerifyingKey::from_bytes(&hex::decode(pk.trim()).unwrap_or_else(|e| die(e))).unwrap_or_else(|e| die(e));
+            let s = Signature::from_bytes(&hex::decode(sig.trim()).unwrap_or_else(|e| die(e))).unwrap_or_else(|e| die(e));
+            let data = fs::read(file).unwrap_or_else(|e| die(e));
+            match volery_crypto::app_update::verify(&vk, version, target, &data, &s) {
+                Ok(()) => println!("OK: {file} is Volery {version} for {target}, signed with the app update key (Ed25519 + ML-DSA-65)."),
+                Err(_) => die("signature does NOT verify"),
+            }
+        }
         ["verify", pk, sums] => {
             let vk = VerifyingKey::from_bytes(&hex::decode(pk).unwrap_or_else(|e| die(e))).unwrap_or_else(|e| die(e));
             let msg = fs::read(sums).unwrap_or_else(|e| die(e));
@@ -74,7 +85,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage:\n  volery-release keygen <secret-key-file>\n  volery-release sign <secret-key-file> <SHA256SUMS>\n  volery-release verify <public-key-hex> <SHA256SUMS>\n  volery-release public <secret-key-file>\n  volery-release fingerprint <public-key-hex>\n  volery-release sign-app <secret-key-file> <version> <target> <file>");
+            eprintln!("usage:\n  volery-release keygen <secret-key-file>\n  volery-release sign <secret-key-file> <SHA256SUMS>\n  volery-release verify <public-key-hex> <SHA256SUMS>\n  volery-release public <secret-key-file>\n  volery-release fingerprint <public-key-hex>\n  volery-release verify-app <public-key-hex> <version> <target> <file> <signature-hex>\n  volery-release sign-app <secret-key-file> <version> <target> <file>");
             exit(2);
         }
     }
