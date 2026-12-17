@@ -7,16 +7,18 @@ This covers the web app once you've [added a machine](getting-started.md).
 The sidebar has:
 
 - **Search**: chats, devices and actions. Ctrl K (⌘K on a Mac).
+- **New chat**: ask one device, or **All devices**.
 - **Inbox**: what needs you. Amber counts approvals, blue counts unread replies.
+- **Devices**: your machines and their health. The dot is green when online, pulsing blue while an agent works, grey when offline. **+** adds a device.
+- **Tasks**: questions and jobs across several devices.
 - **Workspaces**: coding work on your devices.
-- **Devices**: your machines. The dot is green when online, pulsing blue while an agent works, grey when offline. **+** adds a device.
-- **Tasks**: jobs that run across several devices.
 - **Settings**, at the bottom.
 
 ### The Inbox
 
 The home page, with everything from every device:
 
+- **Needs attention**: problems on your devices (a disk nearly full, failed services, memory running out, no agent signed in) and scheduled checks that found something. **Ask an agent** opens a read-only chat with the question filled in.
 - **Needs your approval**: requests you can answer there.
 - **Waiting for your reply**: finished chats you haven't read.
 - **Running**: chats and tasks working now.
@@ -26,8 +28,8 @@ The home page, with everything from every device:
 
 ## Start a chat
 
-1. Choose a device in the sidebar.
-2. Pick the **Agent** and **Model**, and a **Folder** (empty means the home folder).
+1. Choose a device in the sidebar, or **New chat**. The heading (**Ask NAS**) switches to another device, or to **all devices**, keeping what you typed. Example questions under the form fill the box.
+2. Pick the **Agent** and **Model**, and a **Folder** (empty means the home folder). Switch on **Read-only** to let the agent look but not change anything: the device denies every edit, command, delete or move, whatever its permissions, and the chat shows a **Read-only** badge.
 3. If you like, open **More options** for effort, **Mode**, a new git branch and anything else the agent offers. When it's closed, it lists what you've changed.
 4. Type your message and press Enter.
 
@@ -63,7 +65,7 @@ A request nobody answers is denied after 30 minutes, unless you change that.
 
 ### Choose what needs asking
 
-Open the device, choose **Device settings**, then **Permissions**:
+Open the device, choose **Device settings**, then **Permissions**. Start from **Careful** (asks before anything that changes the machine, in chats and tasks), **Balanced** (the default: chats ask before changes, tasks only about dangerous actions) or **Trusting** (edits and commands run without asking; deleting and moving still ask), then fine-tune:
 
 - **When you start a chat, risky actions…**: **Ask me**, **Allow without asking** or **Deny without asking**.
 - **When a task starts one…**: the same, plus **Ask me about dangerous actions** (the default). Commands like `docker ps`, `df -h`, running tests and edits to ordinary files in your home folder just run. Deleting things, `sudo`, stopping or restarting services, pushing code, piping a download into a shell, and touching keys, dotfiles or system files still ask. **Ask me about everything** asks for each command and edit.
@@ -84,6 +86,28 @@ A `policy.local.json` file on the device can make these rules stricter. The page
 
 Replies, code blocks and output have a **Copy** button on hover. **Show earlier messages** loads older ones. In a chat with a folder (that isn't a workspace), **Changes** shows the folder's uncommitted changes.
 
+A chat that changed something ends with **What this chat changed**: the files edited, deleted or moved and the commands run.
+
+### See what agents did on a device
+
+Open the device and choose **Activity**: every command an agent ran there, every file it changed, and every approval decision, by day, with a link to the chat. Filter by **File changes**, **Commands** or **Approvals**. The device keeps the newest 2,000 entries itself, so this covers chats and tasks nobody opened.
+
+## Check on your devices
+
+**Devices** shows each machine's CPU, memory and disk, how long it has been up, free space, whether system updates are waiting, and when an agent last worked there. Problems are listed on the card with **Ask an agent**.
+
+### Scheduled checks
+
+A device can look itself over on a schedule and tell you only when something's wrong. Open **Device settings → Scheduled checks** and choose **Add a check**:
+
+- **What to check** starts as a health check (disk, memory, failed services, errors in the logs, updates waiting). It runs read-only.
+- **When**: every day at a time, or every few hours.
+- **Agent**: the one that runs it, and only that one.
+- **Tell me**: only when it finds a problem, or after every run.
+- **Also add it to** your other online devices.
+
+The device runs the check itself, even with no browser open. A problem sends a notification and shows under **Needs attention**; **Run now** runs it straight away. Check chats are labelled **Scheduled check** in the device's chat list and don't fill the inbox.
+
 ## Manage your chats
 
 A device's chats are listed on the left of its page. **New chat** starts another.
@@ -95,9 +119,9 @@ A device's chats are listed on the left of its page. **New chat** starts another
 
 An orchestrator agent splits the task up, starts a chat on each device it needs, and reports back.
 
-1. Open **Tasks** and choose **New task**.
-2. The first time, choose a device to host tasks, ideally one that's usually on.
-3. Under **Devices it may use**, untick any device it shouldn't use (every online device starts ticked). The orchestrator can't touch any others.
+1. Choose **New chat → All devices**, or **Ask all devices** on the Devices page.
+2. The first time, Volery picks an online device to host tasks (plan them and start the chats); you can pick another under **More options** later, or in Device settings.
+3. Under **Devices it may use**, untick any device it shouldn't use (every online device starts ticked). The orchestrator can't touch any others. Switch on **Read-only** so the chats it starts on each device can only look.
 4. **More options** has the **Agent that plans it**, **Limit device chats** and **Time limit (minutes)**. The limits are off by default; without a time limit a task can run for up to 7 days.
 5. Describe the task and press Enter.
 
