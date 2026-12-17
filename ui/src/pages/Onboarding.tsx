@@ -390,7 +390,7 @@ export function Onboarding() {
         </div>
       )}
       {setup.notice && <p className="mb-6 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[14px] leading-relaxed text-fg-soft">{setup.notice}</p>}
-      <AuthTitle sub="Use the AI agents on all your machines, end-to-end encrypted.">Welcome to Volery</AuthTitle>
+      <AuthTitle sub="Look after all your machines with the AI agents on them. End-to-end encrypted.">Welcome to Volery</AuthTitle>
       <div className="mt-8 flex flex-col gap-3">
         {canCreate && <Option primary icon={Sparkles} title="Create an account" sub="New to Volery on this server." onClick={() => setStep("create")} />}
         <Option icon={Link2} title={`Link ${thisClient}`} sub="You're already signed in on another device." onClick={() => setStep("link")} />

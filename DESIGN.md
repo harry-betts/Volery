@@ -28,14 +28,19 @@
 - **Later:** small teams sharing a fleet.
 
 ### 1.2 What it does
-1. **Chat with the agent on any device** (Claude Code, Codex, Hermes, OpenCode, Goose, Gemini CLI, OpenClaw, any ACP agent) from a browser, later desktop/mobile apps.
-2. **Approve risky actions** from anywhere, with push notifications.
-3. **Give one task to several devices**; an orchestrator plans, delegates, waits and reports.
-4. **Coding workflows:** isolated workspaces per branch, diff review, terminals, PRs.
-5. **Everything end-to-end encrypted with post-quantum key exchange**; the server routes and stores ciphertext.
+1. **Ask about one device or all of them**; across several, an orchestrator plans, delegates to each device's agent, waits and reports.
+2. **See each device's health and what agents did on it** (activity log, changes summaries), and **scheduled checks** that alert you only when something's wrong.
+3. **Approve risky actions** from anywhere, with push notifications; per-device risk presets and read-only chats.
+4. **Chat with the agent on any device** (Claude Code, Codex, Hermes, OpenCode, Goose, Gemini CLI, OpenClaw, any ACP agent) from a browser or the desktop and mobile apps.
+5. **Coding workflows:** isolated workspaces per branch, diff review, terminals, PRs.
+6. **Everything end-to-end encrypted with post-quantum key exchange**; the server routes and stores ciphertext.
 
-### 1.3 Positioning (decided 2026-12-15: both)
-Volery is **both** a fleet/sysadmin control plane and a first-class coding-agent control plane. These aren't competing products: they share almost all of their foundations (sessions that survive restarts, encrypted RPC and terminals, diffs, approvals, push, the inbox). A workspace is either a plain folder (sysadmin) or a repo + worktree (coding); everything else is the same machinery.
+### 1.3 Positioning (revised 2026-12-17: system administration first)
+Volery's main purpose is **AI-powered system administration across your own machines**: ask once about one machine or all of them, see what the agents changed where, approve what's risky, and let scheduled checks watch the fleet and tell you only when something's wrong. Coding on your machines (workspaces, diff review, PRs) stays fully supported on the same foundations, as a deeper feature rather than the front page. They share almost everything (sessions that survive restarts, encrypted RPC and terminals, diffs, approvals, push, the inbox). A workspace is either a plain folder (sysadmin) or a repo + worktree (coding).
+
+What this means for the interface (§1.4): asking across devices is the front door (no host setup), the Devices page is a health overview, every device keeps an activity log of what agents ran and changed, and scheduled checks raise alerts.
+
+(Decided 2026-12-15 as "both first-class"; on 2026-12-17 the owner made cross-machine system administration the main purpose.)
 
 What sets Volery apart from Happier, Paseo and others, whichever way it's used:
 - **multi-device orchestration** with a model-agnostic orchestrator (e.g. "implement on the laptop, run the GPU tests on the workstation", or "update every machine and report");
@@ -47,7 +52,15 @@ How "both" stays realistic:
 - **Coding gets the features people actually use daily** (worktrees, diff review with comments, terminal, PRs, checks) using proven UX from Conductor, Vibe Kanban and Happier, rather than chasing every feature competitors ship (voice, built-in browsers, kanban extras) before they're asked for.
 - **Ship order is by shared value:** daily-driver basics and the orchestrator (R2) and the coding core (R3) both land before hosted extras.
 
-### 1.4 Non-goals
+### 1.4 What the interface leads with
+- **One box to ask**, about one device, several or all. Several devices make a task; the host is picked automatically.
+- **Devices as a health overview:** disk, memory, failed services, pending updates, uptime, agents signed in, with "Ask an agent about this" on each problem, and a **Needs attention** list in the inbox.
+- **Activity log per device** (commands run, files changed, approvals, by which chat) and a **changes summary** at the end of each chat.
+- **Scheduled checks** that run on the device, read-only, and notify only when they find a problem.
+- **Risk presets** per device (careful, balanced, trusting) and **read-only chats**.
+- Coding (workspaces, diffs, PRs) one level down.
+
+### 1.5 Non-goals
 Running agents in our cloud by default (the cloud device is opt-in and enrolled like any device); replacing SSH or the network layer; hiding traffic metadata from the server; a general chat assistant.
 
 ## 2. Principles

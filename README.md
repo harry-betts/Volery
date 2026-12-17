@@ -3,11 +3,13 @@
 [![CI](https://github.com/harry-betts/Volery/actions/workflows/ci.yml/badge.svg)](https://github.com/harry-betts/Volery/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/harry-betts/Volery?include_prereleases&sort=semver)](https://github.com/harry-betts/Volery/releases)
 
-Use the AI agents on all your machines from your browser. Self-hosted and end-to-end encrypted with post-quantum keys.
+Look after all your machines with the AI agents already on them. Ask once about one machine or all of them, see what the agents changed, and approve what's risky. Self-hosted and end-to-end encrypted with post-quantum keys.
 
-- Chat with Claude Code, Codex, Gemini CLI, OpenCode and [other agents](docs/agents.md), using each machine's own logins.
-- Approve or deny commands and file changes. Each machine has its own rules.
-- Run one task across several machines.
+- Ask about one machine or all of them: "check disk space everywhere", "update every machine and tell me what changed".
+- See each machine's health, and what agents ran and changed on it.
+- Approve or deny commands and file changes. Each machine has its own rules, from careful to trusting, and chats can be read-only.
+- Scheduled checks watch your machines and tell you only when something's wrong.
+- Works with Claude Code, Codex, Gemini CLI, OpenCode and [other agents](docs/agents.md), using each machine's own logins. Coding workflows (workspaces, diff review, PRs) are there too.
 - No open ports or SSH. Each machine runs `voleryd`, which connects out to your server.
 - The server can't read your chats. See [security](docs/security.md).
 
