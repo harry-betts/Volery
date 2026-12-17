@@ -498,7 +498,7 @@ function Diff({ path, oldText, newText }: { path: string; oldText: string | null
   return (
     <div className="border-b border-border last:border-b-0">
       <div className="flex items-center gap-2 px-4 pt-2 text-[12px]">
-        <span className="min-w-0 flex-1 truncate text-muted">{path}</span>
+        <span className="min-w-0 flex-1 truncate text-muted">{visibleText(path)}</span>
         {oldText === null && <span className="text-ok">new file</span>}
         <span className="text-ok">+{added}</span>
         <span className="text-danger">−{removed}</span>
@@ -516,7 +516,7 @@ function Diff({ path, oldText, newText }: { path: string; oldText: string | null
               <span className={clsx("w-4 shrink-0 select-none", l.kind === "add" ? "text-ok" : l.kind === "del" ? "text-danger" : "text-muted")}>
                 {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
               </span>
-              <span className="whitespace-pre pr-4">{l.text}</span>
+              <span className="whitespace-pre pr-4">{visibleText(l.text)}</span>
             </div>
           ),
         )}
@@ -612,6 +612,14 @@ export function PermissionCard({
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   const version = useStore((s) => (session.device ? s.info[session.device]?.version : undefined));
   const riskTone = { low: "text-ok", medium: "text-warn", high: "text-danger" }[it.risk];
+  // A device's approval report has no diff or arguments: don't offer Allow until the chat's own copy has loaded (or clearly won't).
+  const [gaveUp, setGaveUp] = useState(false);
+  useEffect(() => {
+    if (!it.partial) return;
+    const t = setTimeout(() => setGaveUp(true), 8000);
+    return () => clearTimeout(t);
+  }, [it.partial]);
+  const waiting = !!it.partial && !gaveUp;
 
   if (it.state !== "pending") {
     const allowed = it.state === "allowed";
@@ -654,10 +662,21 @@ export function PermissionCard({
         <span className={clsx("ml-auto shrink-0 text-[12px] font-medium uppercase tracking-[0.05em]", riskTone)}>{it.risk} risk</span>
       </div>
       {/* The tool's own name, unless it only repeats the title or the command ("Run command", "Edit /etc/motd"). */}
-      {it.tool && !it.tool.includes(it.summary) && !/^[A-Za-z]+( [A-Za-z]+)?$/.test(it.tool.trim()) && <p className="mt-1 text-[13px] text-muted">{it.tool}</p>}
+      {it.tool && !it.tool.includes(it.summary) && !/^[A-Za-z]+( [A-Za-z]+)?$/.test(it.tool.trim()) && <p className="mt-1 text-[13px] text-muted">{visibleText(it.tool)}</p>}
       <pre className="mt-2.5 overflow-x-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-surface px-3.5 py-2.5 text-[13.5px] text-fg">
         {visibleText(it.summary)}
       </pre>
+      {it.input && (
+        <pre className="mt-2.5 max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-bg px-3.5 py-2.5 text-[12.5px] text-fg-soft">
+          {visibleText(it.input)}
+        </pre>
+      )}
+      {waiting && (
+        <p className="mt-2.5 flex items-center gap-2 text-[13px] text-muted">
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin" /> Loading the details…
+        </p>
+      )}
+      {it.partial && !waiting && <p className="mt-2.5 text-[13px] text-warn">The details of this request didn’t load. Open the chat to see all of it before you allow it.</p>}
       {diffs.length > 0 && (
         <div className="mt-2.5 overflow-hidden rounded-lg border border-border bg-bg">
           {diffs.map((d) => (
@@ -673,15 +692,15 @@ export function PermissionCard({
       ) : (
         // Phones: a grid of big buttons, Allow once and Deny side by side on top.
         <div className="mt-4 flex flex-wrap gap-2 phone:grid phone:grid-cols-2">
-          <Button variant="primary" disabled={busy} onClick={() => void answer("allow", "once")}>
+          <Button variant="primary" disabled={busy || waiting} onClick={() => void answer("allow", "once")}>
             Allow once
           </Button>
-          <Button disabled={busy} onClick={() => void answer("allow", "session")} title={words.hint} className={clsx("phone:order-3", !canAlways && "phone:col-span-2")}>
+          <Button disabled={busy || waiting} onClick={() => void answer("allow", "session")} title={words.hint} className={clsx("phone:order-3", !canAlways && "phone:col-span-2")}>
             Allow for this chat
           </Button>
           {canAlways && (
             <Button
-              disabled={busy}
+              disabled={busy || waiting}
               onClick={() => void answer("allow", "always")}
               title={`Never ask again for this on ${deviceName}. You can undo it in Device settings.`}
               className="phone:order-4"
@@ -921,6 +940,15 @@ async function shrinkPhoto(f: File): Promise<File> {
 /** What was typed but not sent, per chat, so opening another page doesn't lose it. */
 const drafts = new Map<string, string>();
 
+export function savedDraft(key: string) {
+  return drafts.get(key) ?? "";
+}
+
+/** For text that was carried somewhere else: it isn't this page's draft any more. */
+export function clearDraft(key: string) {
+  drafts.delete(key);
+}
+
 async function toAttachment(f: File): Promise<Attachment> {
   const buf = new Uint8Array(await f.arrayBuffer());
   let bin = "";
@@ -983,7 +1011,8 @@ export function Composer({
   useEffect(() => {
     if (fillN === undefined || !fill) return;
     setText(fill.text);
-    setImages(fill.images ?? []);
+    // A fill without images (a suggestion) leaves attached ones alone.
+    if (fill.images) setImages(fill.images);
     ref.current?.focus();
     // Only when asked again (a new n), not when the parent re-renders.
   }, [fillN]);

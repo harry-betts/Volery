@@ -173,7 +173,7 @@ function ChooseHost() {
 }
 
 /** What a new task can start from (from an ended task: its devices, host and last message). */
-export type NewTaskSeed = { text?: string; devices?: string[]; host?: string };
+export type NewTaskSeed = { text?: string; devices?: string[]; host?: string; readOnly?: boolean };
 
 export function NewTask() {
   const location = useLocation();
@@ -221,7 +221,7 @@ export function NewTask() {
   // Settings for the planning agent, per device and agent; only changes from its defaults are sent.
   const [plannerPicks, setPlannerPicks] = useState<Record<string, Record<string, string>>>({});
   const [limitSessions, setLimitSessions] = useState(false);
-  const [readOnly, setReadOnly] = useState(false);
+  const [readOnly, setReadOnly] = useState(seed.readOnly ?? false);
   // Devices whose voleryd would take "read-only" for an ordinary chat.
   const tooOld = devices
     .filter((d) => (d.id === host?.id || (pickedSet ? pickedSet.has(d.id) : online.has(d.id))) && info[d.id] && !info[d.id].capabilities?.includes("read_only"))
@@ -394,6 +394,7 @@ export function NewTask() {
         </div>
         <Suggestions items={FLEET_PROMPTS} onPick={(t) => setFill((f) => ({ text: t, n: (f?.n ?? 0) + 1 }))} />
         <Composer
+          draftKey="new-task"
           fill={fill}
           disabled={using.length === 0 || !chosenAgent}
           placeholder={
@@ -580,7 +581,7 @@ export function TaskView() {
           </div>
         )}
         <div className={clsx("min-h-0 flex-1", phone && view === "devices" && "hidden")}>
-          <SessionView session={task} compactHeader />
+          <SessionView key={task.id} session={task} compactHeader />
         </div>
       </div>
       {(phone ? view === "devices" : !lanesHidden) && (

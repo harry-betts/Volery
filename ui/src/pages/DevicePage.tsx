@@ -25,7 +25,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import type { Attachment } from "../generated/Attachment";
-import { ChatChanges, ChatItems, Composer, KeepDraft, type Resend, sendPrompt } from "../components/Chat";
+import { ChatChanges, ChatItems, Composer, KeepDraft, type Resend, sendPrompt, clearDraft, savedDraft } from "../components/Chat";
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { BackButton } from "../components/BackButton";
 import { SignIn } from "../components/SignIn";
@@ -313,6 +313,8 @@ export type NewChatSeed = { agent?: string; cwd?: string; text?: string; readOnl
 // Images to carry into the next new chat: too big for the history entry, so kept here.
 let seedImages: Attachment[] = [];
 
+const draftReadOnly = new Map<string, boolean>();
+
 /** How long to wait for an agent's models after asking the device to read them. */
 const PROBE_WAIT_MS = 30_000;
 
@@ -333,16 +335,18 @@ function NewChat({ device }: { device: string }) {
     return seed.text || images.length ? { text: seed.text ?? "", images, n: 0 } : null;
   });
   // What's typed, to carry over when switching to another device or to all of them.
-  const draft = useRef(seed.text ?? "");
+  const draft = useRef(seed.text || savedDraft(`new:${device}`));
   const devices = useStore(liveDevices);
   const switchTo = (to: string) => {
-    if (to === ALL) navigate("/tasks/new", { state: { text: draft.current } satisfies NewTaskSeed });
+    clearDraft(`new:${device}`);
+    draftReadOnly.delete(device);
+    if (to === ALL) navigate("/tasks/new", { state: { text: draft.current, readOnly } satisfies NewTaskSeed });
     else navigate(newChatPath(to), { state: { text: draft.current, readOnly } satisfies NewChatSeed });
   };
   const suggest = (suggestion: string) => {
     // What's already typed stays.
     const typed = draft.current.trim();
-    const text = typed && !DEVICE_PROMPTS.some((p) => JSON.stringify(p).includes(JSON.stringify(typed).slice(1, -1))) ? `${typed}\n\n${suggestion}` : suggestion;
+    const text = typed && !DEVICE_PROMPTS.includes(typed) ? `${typed}\n\n${suggestion}` : suggestion;
     draft.current = text;
     setFill((f) => ({ text, n: (f?.n ?? 0) + 1 }));
   };
@@ -351,7 +355,11 @@ function NewChat({ device }: { device: string }) {
   const [agent, setAgent] = useState(seed.agent ?? last.agent);
   const [cwd, setCwd] = useState(seed.cwd ?? "");
   const [branch, setBranch] = useState("");
-  const [readOnlyChosen, setReadOnly] = useState(seed.readOnly ?? false);
+  // Kept with the unsent text, so coming back to it doesn't switch Read-only off.
+  const [readOnlyChosen, setReadOnly] = useState(seed.readOnly ?? draftReadOnly.get(device) ?? false);
+  useEffect(() => {
+    draftReadOnly.set(device, readOnlyChosen);
+  }, [device, readOnlyChosen]);
   // An older voleryd ignores the flag, so it isn't offered there.
   const canReadOnly = !info || !!info.capabilities?.includes("read_only");
   const readOnly = readOnlyChosen && canReadOnly;
@@ -782,11 +790,11 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
   /** A new chat on this device, in the same folder with the same agent (or a new task like this one). */
   const newChatHere = (text?: string, images?: Attachment[]) => {
     if (task) {
-      navigate("/tasks/new", { state: { text, devices: task.devices.map((d) => d.id), host: session.device } satisfies NewTaskSeed });
+      navigate("/tasks/new", { state: { text, devices: task.devices.map((d) => d.id), host: session.device, readOnly: session.readOnly || task.read_only } satisfies NewTaskSeed });
       return;
     }
     seedImages = images ?? [];
-    navigate(newChatPath(session.device), { state: { agent: session.agent, cwd: session.cwd, text } satisfies NewChatSeed });
+    navigate(newChatPath(session.device), { state: { agent: session.agent, cwd: session.cwd, text, readOnly: session.readOnly } satisfies NewChatSeed });
   };
   const resend: Resend = (text, images) => {
     if (ended) newChatHere(text, images);

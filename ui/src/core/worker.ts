@@ -751,7 +751,7 @@ async function connect() {
     for (const w of [...readyWaiters]) w.fail(new Error(NOT_CONNECTED));
     emit({ type: "connection", state: "offline", error: message });
     // Only the server refusing our own identity means we were removed.
-    if (step === "auth" && e instanceof ServerError && e.code === "unauthorized" && /revoked|unknown account/.test(e.message)) {
+    if (step === "auth" && e instanceof ServerError && e.code === "unauthorized" && /revoked/.test(e.message)) {
       emit({ type: "removed" });
       wantConnection = false;
       return;

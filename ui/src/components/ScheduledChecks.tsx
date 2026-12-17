@@ -217,6 +217,7 @@ export function ScheduledChecks({ id, online, admin }: { id: string; online: boo
       {editing && (
         <CheckEditor
           device={id}
+          offset={offset}
           initial={editing}
           onClose={() => setEditing(null)}
           onSaved={() => {
@@ -229,7 +230,19 @@ export function ScheduledChecks({ id, online, admin }: { id: string; online: boo
   );
 }
 
-function CheckEditor({ device, initial, onClose, onSaved }: { device: string; initial: Partial<Schedule>; onClose: () => void; onSaved: () => void }) {
+function CheckEditor({
+  device,
+  offset,
+  initial,
+  onClose,
+  onSaved,
+}: {
+  device: string;
+  offset: number | null;
+  initial: Partial<Schedule>;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const info = useStore((s) => s.info[device]);
   const devices = useStore(liveDevices);
   const online = useStore((s) => s.online);
@@ -281,7 +294,10 @@ function CheckEditor({ device, initial, onClose, onSaved }: { device: string; in
           <textarea className={`${inputClass} h-28 resize-y py-2`} value={prompt} onChange={(e) => setPrompt(e.target.value)} />
         </Field>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <Field label="When">
+          <Field
+            label="When"
+            hint={daily && offset !== null && at && hereTime(at, offset) !== at ? `The time is on the device's clock: ${hereTime(at, offset)} your time.` : undefined}
+          >
             <div className="flex gap-2">
               <select className={inputClass} value={daily ? "daily" : "hours"} onChange={(e) => setDaily(e.target.value === "daily")}>
                 <option value="daily">Every day at</option>

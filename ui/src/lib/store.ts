@@ -83,6 +83,10 @@ export type Item =
       /** The ACP tool kind ("execute", "edit", …) and any proposed file changes. */
       toolKind?: string;
       diffs?: Diff[];
+      /** The tool's arguments, when the summary doesn't already show what it does. */
+      input?: string;
+      /** From a device's approval report only: the chat's own copy, with diffs and arguments, isn't loaded. */
+      partial?: boolean;
     }
   | { kind: "note"; id: string; text: string; tone: "muted" | "error" };
 
@@ -270,6 +274,16 @@ export function forgetSession(id: string) {
   });
 }
 
+/** A tool call's arguments as text, unless it's a command or file the summary already shows. */
+function unshownInput(args: unknown, summary: string): string | undefined {
+  const raw = (args as { rawInput?: unknown } | null)?.rawInput;
+  if (!raw || typeof raw !== "object" || !Object.keys(raw).length) return undefined;
+  const r = raw as Record<string, unknown>;
+  const shown = [r.command, r.cmd, r.path, r.file_path, r.abs_path].map((v) => (Array.isArray(v) ? v.join(" ") : v)).filter((v): v is string => typeof v === "string" && !!v);
+  if (shown.some((v) => summary.includes(v))) return undefined;
+  return JSON.stringify(raw, null, 2);
+}
+
 function saveNotes(notes: Record<string, string>, noteAt: Record<string, number>) {
   localStorage.setItem("volery-notes", JSON.stringify(notes));
   localStorage.setItem("volery-notes-at", JSON.stringify(noteAt));
@@ -307,7 +321,7 @@ export function markSeen(id: string, _at?: number) {
 }
 
 /** Messages waiting for the server's answer (or failed), by `localId`. */
-const outbox = new Map<string, { session: string; payload: Payload; prevStatus: SessionState["recordStatus"] }>();
+const outbox = new Map<string, { session: string; payload: Payload; prevStatus: SessionState["recordStatus"]; warned?: boolean }>();
 
 /** Sends a failed message again. Never rejects: a new failure shows on the message. */
 export async function retrySend(session: string, localId: string): Promise<void> {
@@ -315,11 +329,12 @@ export async function retrySend(session: string, localId: string): Promise<void>
   if (!o) return;
   // No answer isn't the same as not delivered.
   const item = state.sessions[session]?.items.find((i) => i.kind === "user" && i.localId === localId) as { error?: string } | undefined;
-  if (
-    /timed out|didn.t answer/i.test(item?.error ?? "") &&
-    !window.confirm("This message may have arrived already, and sending it again would give it to the agent twice. Send it again?")
-  )
+  // Asked in the app: window.confirm doesn't wait for an answer in the desktop app.
+  if (!o.warned && /timed out|didn.t answer|connection lost/i.test(item?.error ?? "")) {
+    o.warned = true;
+    toast("This message may have arrived already. Press Retry again to send it anyway.", "error");
     return;
+  }
   discardFailed(session, localId);
   await core.sendInSession(o.session, o.payload).catch(() => {});
 }
@@ -393,6 +408,7 @@ export function pendingApprovals(s: State): Approval[] {
         session: { id: a.session, device, title: sess?.title ?? "" },
         item: own ?? {
           kind: "permission",
+          partial: true,
           id: `${a.session}:${a.request_id}`,
           requestId: a.request_id,
           tool: a.tool,
@@ -742,6 +758,7 @@ function onSessionEnvelope(ev: CoreEvent) {
           reason: early?.reason,
           toolKind: typeof (p.args as { kind?: unknown } | null)?.kind === "string" ? (p.args as { kind: string }).kind : undefined,
           diffs: toolOutput((p.args as { content?: unknown } | null)?.content).diffs,
+          input: unshownInput(p.args, p.summary),
         });
         dropLive((i) => i.kind === "agent");
         break;
