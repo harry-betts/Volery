@@ -561,6 +561,7 @@ type Shared = (Arc<Agent>, usize);
 
 impl Pool {
     /// Ends every agent process at once: sessiond is being stopped.
+    #[cfg(unix)]
     pub fn kill_all(&self) {
         for (agent, _) in self.agents.lock().unwrap_or_else(|e| e.into_inner()).values() {
             agent.kill_now();

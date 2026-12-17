@@ -289,6 +289,7 @@ impl Agent {
 
     /// Is the process still running?
     /// Ends the agent and everything it started, now.
+    #[cfg(unix)]
     pub fn kill_now(&self) {
         self.signal_group(Signal::Kill);
     }
