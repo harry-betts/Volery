@@ -4,7 +4,7 @@
 
 [package]
 name = "volery-desktop"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/harry-betts/Volery"
