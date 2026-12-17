@@ -18,7 +18,7 @@ The sidebar has:
 
 The home page, with everything from every device:
 
-- **Needs attention**: problems on your devices (a disk nearly full, failed services, memory running out, no agent signed in) and scheduled checks that found something. **Ask an agent** opens a read-only chat with the question filled in.
+- **Needs attention**: only what's worth interrupting you for: failed services, a disk 95% full or more, no agent signed in, and scheduled checks that found something. Click one to open a read-only chat with the question filled in (or, for a check, what it found). With nothing wrong, the section isn't shown.
 - **Needs your approval**: requests you can answer there.
 - **Waiting for your reply**: finished chats you haven't read.
 - **Running**: chats and tasks working now.
@@ -94,7 +94,7 @@ Open the device and choose **Activity**: every command an agent ran there, every
 
 ## Check on your devices
 
-**Devices** shows each machine's CPU, memory and disk, how long it has been up, free space, whether system updates are waiting, and when an agent last worked there. Problems are listed on the card with **Ask an agent**.
+**Devices** shows each machine's CPU, memory and disk, how long it has been up, free space, whether system updates are waiting, and when an agent last worked there. Problems get a short line on the card; click one to ask an agent about it in a read-only chat. Memory and disk use below 95% show only on the meters.
 
 ### Scheduled checks
 

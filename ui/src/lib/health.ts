@@ -1,6 +1,9 @@
 // A device's health in plain words: what's wrong, how bad, and what to ask an
 // agent about it. Used by the Devices page and the inbox's "Needs attention".
+// "info" problems are only facts on the device card; the rest are worth a line
+// of their own there and a row in the inbox.
 
+import { newChatPath } from "./ios";
 import type { State } from "./store";
 
 type Infos = State["info"];
@@ -41,7 +44,7 @@ export function problemsFor(infos: Infos, online: Set<string>, device: string): 
     out.push({
       id: `${device}:disk`,
       device,
-      severity: disk >= 95 ? "danger" : "warn",
+      severity: disk >= 95 ? "danger" : "info",
       text: `Disk ${disk}% full${h?.disk_free_bytes !== undefined ? ` (${bytes(h.disk_free_bytes)} free)` : ""}`,
       prompt: `The disk is ${disk}% full. Find what's using the most space and tell me what would be safe to clean up. Don't delete anything yet.`,
     });
@@ -61,7 +64,7 @@ export function problemsFor(infos: Infos, online: Set<string>, device: string): 
     out.push({
       id: `${device}:memory`,
       device,
-      severity: "warn",
+      severity: "info",
       text: `Memory ${mem}% used`,
       prompt: `Memory is ${mem}% used. Tell me what's using it and whether anything looks wrong. Don't stop anything yet.`,
     });
@@ -88,4 +91,17 @@ export function problemsFor(infos: Infos, online: Set<string>, device: string): 
 /** Problems worth interrupting for (the inbox): not just updates waiting. */
 export function attention(infos: Infos, online: Set<string>, devices: string[]): Problem[] {
   return devices.flatMap((d) => problemsFor(infos, online, d)).filter((p) => p.severity !== "info");
+}
+
+/** Where clicking a problem goes: what a check found, a read-only chat that
+ *  asks about it, or the device's settings (e.g. to sign an agent in). */
+export function problemLink(p: Problem): { to: string; state?: { text: string; readOnly: true } } {
+  if (p.session) return { to: `/device/${p.device}/s/${p.session}` };
+  if (p.prompt) return { to: newChatPath(p.device), state: { text: p.prompt, readOnly: true } };
+  return { to: `/device/${p.device}/settings` };
+}
+
+/** A problem's hint, for a tooltip. */
+export function problemHint(p: Problem) {
+  return p.session ? "See what the check found" : p.prompt ? "Ask an agent about this (it can only look)" : "Open device settings";
 }
