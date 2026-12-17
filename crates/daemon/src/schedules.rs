@@ -152,7 +152,9 @@ pub fn due_since(s: &Schedule, now: u64, offset: i64) -> Option<u64> {
 
 /// What the agent said, as a result and a one-line summary.
 pub fn result_of(text: &str) -> (&'static str, String) {
-    let line = text.lines().rev().map(str::trim).find(|l| l.to_ascii_uppercase().trim_start_matches(['*', '`', '_']).starts_with("STATUS:"));
+    // It's asked for as the last line, so only one of the last two lines counts: a
+    // "STATUS: OK" quoted earlier in the reply can't decide the result.
+    let line = text.lines().map(str::trim).filter(|l| !l.is_empty()).rev().take(2).find(|l| l.to_ascii_uppercase().trim_start_matches(['*', '`', '_']).starts_with("STATUS:"));
     let Some(line) = line else { return ("unclear", "The check finished without saying whether everything is fine.".into()) };
     let rest = line.trim_matches(['*', '`', '_']).split_once(':').map_or("", |x| x.1).trim().trim_matches(['*', '`', '_']).trim();
     let up = rest.to_ascii_uppercase();
@@ -325,6 +327,7 @@ mod tests {
     #[test]
     fn reads_the_status_line() {
         assert_eq!(result_of("Disks fine.\nSTATUS: OK").0, "ok");
+        assert_eq!(result_of("STATUS: OK\nthe agent then kept talking\nand talking\nuntil the end").0, "unclear");
         assert_eq!(result_of("Root is 96% full.\n**STATUS: PROBLEM: / is 96% full**"), ("problem", "/ is 96% full".into()));
         assert_eq!(result_of("`STATUS: PROBLEM - nginx failed`").1, "nginx failed");
         assert_eq!(result_of("All good I think").0, "unclear");

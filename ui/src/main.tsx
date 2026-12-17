@@ -95,6 +95,13 @@ function App() {
     );
   }, []);
 
+  // Removal shown by the account's signed membership list (not just the server's word):
+  // forget the keys and saved history at once, not when someone presses Start over.
+  const removedBySignedList = useStore((s) => s.roster?.endpoints.some((x) => x.isMe && x.revoked) ?? false);
+  useEffect(() => {
+    if (removed && removedBySignedList) void core.forgetBrowser().catch(() => {});
+  }, [removed, removedBySignedList]);
+
   if (!savedServer()) return <ConnectServer />;
   if (removed) {
     return (

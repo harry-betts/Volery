@@ -189,8 +189,13 @@ const MAX_SLOT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Connections that haven't signed in yet, per client address: each may make
 /// the server buffer a large message, so one address only gets so many.
-const MAX_ANON_PER_SOURCE: usize = 32;
+const MAX_ANON_PER_SOURCE: usize = 8;
 static ANON: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(Default::default);
+
+/// The status slots Volery uses: a fixed few, and one policy per device.
+fn slot_name_ok(n: &str) -> bool {
+    matches!(n, "status" | "sessions" | "approvals" | "push" | "notes" | "keyring") || n.strip_prefix("policy:").is_some_and(|h| h.len() == 32 && h.bytes().all(|c| c.is_ascii_hexdigit()))
+}
 
 /// Whether a `source` (an IPv4 address, or an IPv6 /64) is loopback or private.
 fn is_local_source(s: &str) -> bool {
@@ -802,6 +807,9 @@ impl Conn {
         }
         if (h.kind == Kind::Slot) != h.slot.is_some() {
             return Err(err("invalid", "This status update is malformed, so the server refused it."));
+        }
+        if h.slot.as_deref().is_some_and(|n| !slot_name_ok(n)) {
+            return Err(err("invalid", "This status update has a name the server doesn't know, so it refused it."));
         }
         if h.slot.as_deref().is_some_and(|n| n.starts_with("policy:")) && role != Role::Client {
             return Err(err("forbidden", "Only a browser can change a device's settings."));

@@ -202,6 +202,8 @@ pub(crate) struct Daemon {
     /// RPC ids whose answer is encrypted to the asking browser alone.
     /// Scheduled checks that are due and waiting for a free chat, by id: since when.
     checks_due: HashMap<String, (u64, u64)>,
+    /// Whether people were told that `schedules.json` can't be read.
+    checks_file_warned: bool,
     pub(crate) private_replies: std::collections::HashSet<(Id, String)>,
     /// Messages already acted on (see `replay`).
     pub(crate) seen: crate::replay::Seen,
@@ -312,6 +314,7 @@ impl Daemon {
             roster,
             conn: None,
             checks_due: HashMap::new(),
+            checks_file_warned: false,
             private_replies: Default::default(),
             seen,
             flush_after: None,
@@ -1435,7 +1438,8 @@ impl Daemon {
             Payload::TerminalResize { cols, rows } if role == Role::Client && self.roster.is_admin(&from) => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
             // Agent controls: from a person's browser only.
             // A read-only chat keeps its mode (another could let the agent change things without asking).
-            Payload::SetMode { .. } if role == Role::Client && self.sessions.get(&sid).is_some_and(|l| l.read_only) => {}
+            Payload::SetMode { .. } if role == Role::Client && self.sessions.get(&sid).is_some_and(|l| l.read_only || l.task.as_ref().is_some_and(|t| t.spec.read_only == Some(true))) => {}
+            Payload::SetConfigOption { config_id, .. } if role == Role::Client && config_id == "mode" && self.sessions.get(&sid).is_some_and(|l| l.task.as_ref().is_some_and(|t| t.spec.read_only == Some(true))) => {}
             Payload::SetMode { mode_id } if role == Role::Client => self.send_to_session(&sid, ToSessiond::SetMode { sid: sh, mode_id }),
             Payload::SetConfigOption { config_id, value } if role == Role::Client => self.send_to_session(&sid, ToSessiond::SetConfig { sid: sh, config_id, value }),
             Payload::SessionClose => {
@@ -1753,7 +1757,24 @@ impl Daemon {
             return;
         }
         let offset = crate::schedules::local_offset();
-        for s in crate::schedules::load(&self.paths.dir) {
+        let checks = match crate::schedules::load_checked(&self.paths.dir) {
+            Ok(c) => {
+                self.checks_file_warned = false;
+                c
+            }
+            Err(why) => {
+                // Said once, not every minute.
+                if !self.checks_file_warned {
+                    self.checks_file_warned = true;
+                    tracing::error!("{why}");
+                    let url = format!("/device/{}/settings", hex(&self.me.id));
+                    let title = format!("{}: scheduled checks have stopped", self.device_name());
+                    self.notify(&title, &why, &url, "checksfile", true).await;
+                }
+                return;
+            }
+        };
+        for s in checks {
             let Some(since) = crate::schedules::due_since(&s, now, offset) else { continue };
             if self.check_running(&s.id) {
                 continue;
