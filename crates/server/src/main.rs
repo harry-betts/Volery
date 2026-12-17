@@ -14,7 +14,11 @@
 //! | `VOLERY_METRICS_TOKEN` | — | Enables Prometheus metrics at `/metrics` for `Authorization: Bearer <token>` |
 //! | `VOLERY_PUSH_CONTACT` | `mailto:push@volery.invalid` | VAPID contact for push services (`mailto:` or `https:`) |
 //! | `VOLERY_RELEASE_PUBKEY` | — | Release signing public key (hex, from `volery-release keygen`); devices pin it |
+//! | `VOLERY_TRUSTED_PROXY` | — | `1`: believe `X-Forwarded-For` from a proxy on a private address (Docker) |
 //! | `RUST_LOG` | `info` | Log filter |
+//!
+//! Commands: `volery-server backup <file>`, `volery-server accounts`,
+//! `volery-server delete-account <id>`, `volery-server health`.
 
 use std::{net::SocketAddr, path::PathBuf};
 
@@ -76,8 +80,68 @@ async fn main() -> state::anyhow_like::Result<()> {
         let dest = args.get(1).ok_or("usage: volery-server backup <file>")?;
         let db_path = PathBuf::from(std::env::var("VOLERY_DB").unwrap_or_else(|_| "volery.db".into()));
         db::Db::open(&db_path)?.backup_to(std::path::Path::new(dest))?;
-        println!("Backed up {} to {dest}. It's all ciphertext; keep it anyway.", db_path.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))?;
+        }
+        println!("Backed up {} to {dest}.", db_path.display());
+        println!("Chats in it are end-to-end encrypted, but it also holds this server's notification key and any unused install codes. Keep it private.");
         return Ok(());
+    }
+    let existing = || -> state::anyhow_like::Result<db::Db> {
+        let path = PathBuf::from(std::env::var("VOLERY_DB").unwrap_or_else(|_| "volery.db".into()));
+        if !path.exists() {
+            return Err(format!("there's no database at {}. Set VOLERY_DB to the server's database file.", path.display()).into());
+        }
+        Ok(db::Db::open(&path)?)
+    };
+    match args.first().map(String::as_str) {
+        Some("accounts") => {
+            let all = existing()?.account_summaries()?;
+            if all.is_empty() {
+                println!("No accounts yet.");
+            }
+            for (id, created, sessions, bytes) in all {
+                let days = (db::now() - created).max(0) / 86_400;
+                println!("{}  created {days} days ago  {sessions} chats  {:.1} MB", hex::encode(id), bytes as f64 / 1e6);
+            }
+            return Ok(());
+        }
+        Some("delete-account") => {
+            let usage = "usage: volery-server delete-account <id>   (stop the server first; `volery-server accounts` lists the ids)";
+            let id: [u8; 16] = args.get(1).and_then(|a| hex::decode(a).ok()).and_then(|b| b.try_into().ok()).ok_or(usage)?;
+            if !existing()?.delete_account(&id)? {
+                return Err("there's no account with that id".into());
+            }
+            println!("Deleted the account and everything stored for it. Restart the server if it was running.");
+            return Ok(());
+        }
+        // For container health checks: asks the running server whether it's well.
+        Some("health") => {
+            use std::io::{Read, Write};
+            let port = std::env::var("VOLERY_LISTEN").ok().and_then(|l| l.parse::<SocketAddr>().ok()).map_or(7878, |a| a.port());
+            let limit = std::time::Duration::from_secs(5);
+            let mut s = std::net::TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), limit)?;
+            s.set_read_timeout(Some(limit))?;
+            s.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n")?;
+            let mut answer = String::new();
+            s.read_to_string(&mut answer)?;
+            if answer.split_whitespace().nth(1) != Some("200") {
+                return Err("the server isn't healthy".into());
+            }
+            println!("ok");
+            return Ok(());
+        }
+        Some(other) => return Err(format!("unknown command {other:?}. Commands: backup, accounts, delete-account, health").into()),
+        None => {}
+    }
+    volery_server::trust_private_proxy(matches!(std::env::var("VOLERY_TRUSTED_PROXY").as_deref(), Ok("1" | "true")));
+    if let Ok(t) = std::env::var("VOLERY_METRICS_TOKEN")
+        && !t.is_empty()
+        && t.len() < 16
+    {
+        tracing::warn!("VOLERY_METRICS_TOKEN is shorter than 16 characters, so metrics stay off. Use a longer token.");
     }
 
     let listen: SocketAddr = std::env::var("VOLERY_LISTEN").unwrap_or_else(|_| "127.0.0.1:7878".into()).parse()?;

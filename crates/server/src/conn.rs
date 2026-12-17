@@ -46,6 +46,13 @@ const MAC_LEN: usize = volery_crypto::pairing::MAC_LEN;
 /// DESIGN.md §6.5: one-time, 15 minutes.
 const ENROL_TTL: i64 = 15 * 60;
 const LINK_TTL: i64 = 900;
+/// Largest message read from a connection that hasn't signed in: room for a
+/// new account or a long device list, far less than a chat message may be.
+const MAX_ANON_FRAME: usize = 2 * 1024 * 1024;
+/// How long a connection may stay without signing in. Longer than a link code lives.
+const ANON_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+/// Differently named status slots one browser or device may keep.
+const MAX_SLOTS_PER_SENDER: u32 = 512;
 
 type Reply = Result<Response, WireError>;
 
@@ -87,6 +94,10 @@ fn blocking<T>(f: impl FnOnce() -> T) -> T {
 /// localhost or local names, no unusual ports), so the relay can't be pointed
 /// at the server's own network. Tests may allow anything `http(s)://`.
 fn push_url_allowed(url: &str, allow_insecure: bool) -> bool {
+    // Nothing that could end the request line early and start another.
+    if url.bytes().any(|b| b <= b' ' || b >= 0x7f) {
+        return false;
+    }
     let Some(origin) = volery_push::origin(url) else { return false };
     if allow_insecure {
         return true;
@@ -145,7 +156,7 @@ enum Replay {
     /// Stored direct envelopes for clients (`Sync`).
     Directs { account: Id, after: u64 },
     /// A device's undelivered envelopes (on authentication).
-    Inbox { endpoint: Id },
+    Inbox { account: Id, endpoint: Id },
 }
 
 /// What a connection queues for itself (bounded by `REPLIES`, so the
@@ -255,10 +266,12 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
     let mut bucket = Bucket { tokens: RATE_ANON.1, at: Instant::now() };
     let mut rejected = 0u32;
     let mut last_rx = Instant::now();
+    let connected = Instant::now();
     loop {
         tokio::select! {
             _ = kill.notified() => break,
             _ = reply_tx.closed() => break,
+            _ = tokio::time::sleep_until((connected + ANON_TIMEOUT).into()), if !matches!(c.auth, Auth::Done { .. }) => break,
             _ = tokio::time::sleep_until((last_rx + IDLE_TIMEOUT).into()) => {
                 tracing::debug!("connection silent for {}s, closing", IDLE_TIMEOUT.as_secs());
                 break;
@@ -276,6 +289,11 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
                     // Pings (answered by axum) and pongs only prove the client is alive.
                     _ => continue,
                 };
+                // Before decoding: a stranger's message costs us only its bytes.
+                if !matches!(c.auth, Auth::Done { .. }) && bytes.len() > MAX_ANON_FRAME {
+                    tracing::debug!("oversized message before sign-in, closing");
+                    break;
+                }
                 let frame = match ClientFrame::decode(&bytes) {
                     Ok(f) => f,
                     Err(e) => { tracing::debug!("undecodable frame, closing: {e}"); break }
@@ -310,8 +328,8 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
         }
     }
 
-    if let Auth::Done { endpoint, .. } = c.auth {
-        c.st.unregister(&endpoint, &tx);
+    if let Auth::Done { account, endpoint, .. } = c.auth {
+        c.st.unregister(&account, &endpoint, &tx);
     }
     drop(c);
     drop(tx);
@@ -389,7 +407,7 @@ impl Conn {
         loop {
             let batch = blocking(|| match &replay {
                 Replay::Directs { account, .. } => self.st.db.client_directs(account, after, REPLAY_BATCH, PAGE_BUDGET),
-                Replay::Inbox { endpoint } => self.st.db.inbox(endpoint, after, REPLAY_BATCH, PAGE_BUDGET),
+                Replay::Inbox { account, endpoint } => self.st.db.inbox(account, endpoint, after, REPLAY_BATCH, PAGE_BUDGET),
             });
             let batch = match batch {
                 Ok(b) => b,
@@ -477,8 +495,8 @@ impl Conn {
             },
             Request::Send { env } => self.send(env),
             Request::Ack { cursor } => {
-                let (_, endpoint, _) = self.authed()?;
-                self.st.db.ack(&endpoint, cursor).map_err(internal)?;
+                let (account, endpoint, _) = self.authed()?;
+                self.st.db.ack(&account, &endpoint, cursor).map_err(internal)?;
                 Ok(Response::Ok)
             }
             Request::Sync { after } => self.sync(after),
@@ -669,6 +687,13 @@ impl Conn {
             self.hold.store(false, Ordering::Release);
             return Err(err("too_many_connections", "Too many Volery tabs or connections are open from this browser or device. Close some, then try again."));
         }
+        // Removed while this sign-in was under way: the kick for that came before we were listed.
+        if self.st.roster(&account).is_none_or(|(now, _)| now.entry(&endpoint).is_none()) {
+            self.st.unregister(&account, &endpoint, &self.tx);
+            self.auth = Auth::None;
+            self.hold.store(false, Ordering::Release);
+            return Err(err("unauthorized", "This browser or device isn't part of the account (unknown or revoked)."));
+        }
         tracing::debug!(endpoint = %hex::encode(endpoint), ?role, "authenticated");
 
         // Devices get their queued envelopes immediately; clients ask with Sync.
@@ -684,7 +709,7 @@ impl Conn {
                     self.queue(Push::Deliver { cursor: 0, index: None, env });
                 }
             }
-            self.replay = Some(Replay::Inbox { endpoint });
+            self.replay = Some(Replay::Inbox { account, endpoint });
         } else {
             for (token, e) in self.st.db.pending_enrolments(&account).map_err(internal)? {
                 if let Some(ep) = e.endpoint
@@ -749,7 +774,11 @@ impl Conn {
         }
         // Quota: replacing a slot only costs the difference from its old copy.
         let slot_name = h.slot.as_deref().unwrap_or_default();
-        let old_slot = if h.kind == Kind::Slot { self.st.db.slot_len(&account, &endpoint, slot_name).map_err(internal)?.unwrap_or(0) } else { 0 };
+        let existing_slot = if h.kind == Kind::Slot { self.st.db.slot_len(&account, &endpoint, slot_name).map_err(internal)? } else { None };
+        if h.kind == Kind::Slot && existing_slot.is_none() && (slot_name.len() > 128 || self.st.db.slot_count(&account, &endpoint).map_err(internal)? >= MAX_SLOTS_PER_SENDER) {
+            return Err(err("invalid", "This browser or device keeps too many kinds of status on the server."));
+        }
+        let old_slot = existing_slot.unwrap_or(0);
         let reserved = (bytes.len() as u64).saturating_sub(old_slot);
         if h.kind.stored() && !self.st.reserve(&account, reserved) {
             return Err(err("quota", "This account's storage on the server is full. Delete old chats to make room."));
@@ -790,12 +819,12 @@ impl Conn {
         }
         let push = Push::Deliver { cursor, index, env: env.clone() };
         for e in &recipients {
-            self.st.push_to(e, push.clone());
+            self.st.push_to(&account, e, push.clone());
         }
         if h.to.clients {
             for c in r.live(Role::Client) {
                 if !recipients.contains(&c.id) {
-                    self.st.push_to_except(&c.id, push.clone(), &self.tx);
+                    self.st.push_to_except(&account, &c.id, push.clone(), &self.tx);
                 }
             }
         }
@@ -815,7 +844,7 @@ impl Conn {
         if r.entry(&client).is_none() || !vapid_ok {
             return Err(err("not_found", "That browser's notifications are no longer available."));
         }
-        if body.len() > 4096 || !self.st.push_allowed(&device) {
+        if body.len() > 4096 || !self.st.push_allowed(&account, &device) {
             return Err(err("rate_limited", "Too many notifications, or one that's too large. Try again later."));
         }
         let urgency = if ["very-low", "low", "normal", "high"].contains(&urgency.as_str()) { urgency } else { "normal".into() };
@@ -891,7 +920,12 @@ impl Conn {
         self.st.set_roster(account, next, signed.clone());
         self.st.push_all(&account, Push::Roster { roster: signed });
         for id in revoked {
-            self.st.kick(&id);
+            self.st.kick(&account, &id);
+            match self.st.db.delete_slots_of(&account, &id) {
+                Ok(0) => {}
+                Ok(_) => self.st.recount(&account),
+                Err(e) => tracing::warn!("couldn't delete a removed endpoint's status: {e}"),
+            }
         }
         Ok(Response::Ok)
     }

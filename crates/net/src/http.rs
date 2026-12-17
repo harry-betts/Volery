@@ -28,6 +28,9 @@ struct Url {
 }
 
 fn parse(url: &str) -> Result<Url> {
+    if url.bytes().any(|b| b <= b' ' || b == 0x7f) {
+        return Err(Error::Transport("unsupported URL: it contains spaces or control characters".into()));
+    }
     let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
         (true, r)
     } else if let Some(r) = url.strip_prefix("http://") {
@@ -123,6 +126,9 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut s: S, u: &Url, r: &Req<
     for (k, v) in r.headers {
         if k.contains(['\r', '\n']) || v.contains(['\r', '\n']) {
             return Err(Error::Transport("bad header".into()));
+        }
+        if k.bytes().chain(v.bytes()).any(|b| b == b'\r' || b == b'\n') {
+            return Err(Error::Transport(format!("invalid header {k:?}")));
         }
         req.push_str(&format!("{k}: {v}\r\n"));
     }

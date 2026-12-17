@@ -25,13 +25,28 @@ pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Set by `VOLERY_TRUSTED_PROXY`: a proxy on a private network (Docker, a LAN) is believed too.
+static TRUST_PRIVATE_PROXY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn trust_private_proxy(on: bool) {
+    TRUST_PRIVATE_PROXY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn trusted_proxy(ip: IpAddr) -> bool {
+    let private = match ip {
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(v6.is_unique_local(), |v4| v4.is_private()),
+    };
+    ip.is_loopback() || (private && TRUST_PRIVATE_PROXY.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// The client's network, for limits on anonymous requests: the peer address,
-/// or, from a proxy on this machine, the address the proxy appended last to
+/// or, from a trusted proxy, the address the proxy appended last to
 /// `X-Forwarded-For` (the one it saw; earlier entries are the client's own
 /// claims). IPv6 addresses count per /64. `None` without connection info.
 pub fn source_key(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<String> {
     let mut ip = peer?.ip();
-    if ip.is_loopback()
+    if trusted_proxy(ip)
         && let Some(fwd) = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).next_back()
         && let Some(last) = fwd.rsplit(',').next().and_then(|s| s.trim().parse::<IpAddr>().ok())
     {
@@ -60,8 +75,8 @@ pub fn api(st: state::Shared) -> Router {
     }
     // Healthy when the database answers.
     async fn health(State(st): State<state::Shared>) -> impl IntoResponse {
-        match tokio::task::spawn_blocking(move || st.db.stats()).await {
-            Ok(Ok(_)) => (StatusCode::OK, "ok"),
+        match tokio::task::spawn_blocking(move || st.db.ping()).await {
+            Ok(Ok(())) => (StatusCode::OK, "ok"),
             _ => (StatusCode::SERVICE_UNAVAILABLE, "database unavailable"),
         }
     }
@@ -73,6 +88,7 @@ pub fn api(st: state::Shared) -> Router {
             return (StatusCode::UNAUTHORIZED, String::new());
         }
         let online = st.online_count();
+        let version = env!("CARGO_PKG_VERSION");
         let stats = tokio::task::spawn_blocking({
             let st = st.clone();
             move || st.db.stats()
@@ -83,7 +99,8 @@ pub fn api(st: state::Shared) -> Router {
             "# HELP volery_accounts Accounts on this server.\n# TYPE volery_accounts gauge\nvolery_accounts {}\n\
              # HELP volery_sessions Stored sessions.\n# TYPE volery_sessions gauge\nvolery_sessions {}\n\
              # HELP volery_stored_bytes Bytes of stored envelopes and slots.\n# TYPE volery_stored_bytes gauge\nvolery_stored_bytes {}\n\
-             # HELP volery_online_connections Open client and device connections.\n# TYPE volery_online_connections gauge\nvolery_online_connections {online}\n",
+             # HELP volery_online_connections Open client and device connections.\n# TYPE volery_online_connections gauge\nvolery_online_connections {online}\n\
+             # HELP volery_build_info The running server's version.\n# TYPE volery_build_info gauge\nvolery_build_info{{version=\"{version}\"}} 1\n",
             s.accounts, s.sessions, s.bytes
         );
         (StatusCode::OK, body)

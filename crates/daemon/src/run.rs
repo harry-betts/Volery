@@ -633,6 +633,24 @@ impl Daemon {
         }
     }
 
+    /// Chats that no longer exist on the server (deleted while this device was
+    /// off, or by the history limit) are closed: nobody could see or stop them.
+    async fn close_deleted_chats(&mut self) {
+        let Some(conn) = self.conn.clone() else { return };
+        if !self.outbox.is_empty() {
+            return; // a chat opened here may not have reached the server yet
+        }
+        let ids: Vec<Id> = self.sessions.iter().filter(|(_, l)| !l.preparing && l.state != "working").map(|(id, _)| *id).collect();
+        for sid in ids {
+            if let Err(e) = conn.request(Request::GetRecords { session: sid, before: None, limit: 1 }).await
+                && e.to_string().contains("(not_found)")
+            {
+                tracing::info!(session = %hex(&sid), "this chat was deleted on the server; closing it");
+                self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
+            }
+        }
+    }
+
     pub(crate) async fn record(&mut self, sid: &Id, payload: Payload) {
         let me = &self.me;
         let Some(live) = self.sessions.get_mut(sid) else { return };
@@ -877,6 +895,7 @@ impl Daemon {
                         self.updater.check(false, self.ev_tx.clone());
                         push_rx = Some(rx);
                         refused_since = None;
+                        self.close_deleted_chats().await;
                         backoff = Duration::from_secs(1);
                     }
                     // Only a signed device list removes this device (see `check_revoked`): a server
@@ -955,6 +974,9 @@ impl Daemon {
                     }
                     if status_ticks % 10 == 1 {
                         self.refresh_sign_in();
+                    }
+                    if status_ticks % 5 == 2 {
+                        self.close_deleted_chats().await;
                     }
                     if self.conn.is_some() {
                         self.run_due_schedules().await;

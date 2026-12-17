@@ -8,6 +8,9 @@ use std::{path::Path, sync::Mutex};
 use rusqlite::{Connection, OptionalExtension, params};
 use volery_protocol::{Id, roster::SignedRoster};
 
+/// Raised when a change to the tables means an older server must not open the database.
+const SCHEMA_VERSION: u32 = 1;
+
 pub type DbResult<T> = Result<T, rusqlite::Error>;
 
 /// Database totals.
@@ -88,6 +91,13 @@ impl From<rusqlite::Error> for StoreError {
 impl Db {
     pub fn open(path: &Path) -> DbResult<Self> {
         let conn = Connection::open(path)?;
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version > SCHEMA_VERSION {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
+                Some(format!("{} was last used by a newer Volery server (database version {version}; this one knows {SCHEMA_VERSION}). Update the server, or restore a backup made before the newer one ran.", path.display())),
+            ));
+        }
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -136,6 +146,7 @@ impl Db {
         // Who opened each session (NULL on older rows): devices may write only to their own sessions or those they opened.
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN opener BLOB", []);
         conn.execute_batch("CREATE INDEX IF NOT EXISTS links_created ON links (created);")?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -295,15 +306,15 @@ impl Db {
 
     /// A page of an endpoint's undelivered envelopes after `after`, oldest first,
     /// at most `limit` rows or about `budget` bytes (always at least one row).
-    pub fn inbox(&self, endpoint: &Id, after: u64, limit: u32, budget: usize) -> DbResult<Vec<(u64, Vec<u8>)>> {
+    pub fn inbox(&self, account: &Id, endpoint: &Id, after: u64, limit: u32, budget: usize) -> DbResult<Vec<(u64, Vec<u8>)>> {
         let c = self.c();
-        let mut s = c.prepare("SELECT e.cursor, e.env FROM inbox i JOIN envs e ON e.cursor = i.cursor WHERE i.endpoint = ?1 AND i.cursor > ?2 ORDER BY i.cursor LIMIT ?3")?;
-        let rows = s.query_map(params![endpoint.to_vec(), after as i64, limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
+        let mut s = c.prepare("SELECT e.cursor, e.env FROM inbox i JOIN envs e ON e.cursor = i.cursor WHERE i.endpoint = ?1 AND e.account = ?4 AND i.cursor > ?2 ORDER BY i.cursor LIMIT ?3")?;
+        let rows = s.query_map(params![endpoint.to_vec(), after as i64, limit, account.to_vec()], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
         Ok(take_budget(rows, budget, |(_, b)| b.len())?.0)
     }
 
-    pub fn ack(&self, endpoint: &Id, cursor: u64) -> DbResult<()> {
-        self.c().execute("DELETE FROM inbox WHERE endpoint = ?1 AND cursor <= ?2", params![endpoint.to_vec(), cursor as i64])?;
+    pub fn ack(&self, account: &Id, endpoint: &Id, cursor: u64) -> DbResult<()> {
+        self.c().execute("DELETE FROM inbox WHERE endpoint = ?1 AND cursor <= ?2 AND cursor IN (SELECT cursor FROM envs WHERE account = ?3)", params![endpoint.to_vec(), cursor as i64, account.to_vec()])?;
         Ok(())
     }
 
@@ -370,8 +381,12 @@ impl Db {
         let rows = s.query_map(params![session.to_vec(), before.map_or(i64::MAX, |b| b as i64), limit], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Vec<u8>>(1)?)))?;
         let (mut page, _) = take_budget(rows, budget, |(_, b)| b.len())?;
         page.reverse();
-        let mut k = c.prepare("SELECT env FROM envs WHERE session = ?1 AND kind IN ('open', 'rekey') ORDER BY idx")?;
-        let keys = k.query_map(params![session.to_vec()], |r| r.get(0))?.collect::<DbResult<_>>()?;
+        // Only the keys this page needs: the opening, the last change before it and those within it.
+        let (first, last) = (page.first().map_or(0, |(i, _)| *i as i64), page.last().map_or(i64::MAX, |(i, _)| *i as i64));
+        let mut k = c.prepare(
+            "SELECT env FROM envs WHERE session = ?1 AND (kind = 'open' OR (kind = 'rekey' AND idx <= ?3 AND idx >= COALESCE((SELECT MAX(idx) FROM envs WHERE session = ?1 AND kind = 'rekey' AND idx <= ?2), 0))) ORDER BY idx",
+        )?;
+        let keys = k.query_map(params![session.to_vec(), first, last], |r| r.get(0))?.collect::<DbResult<_>>()?;
         Ok((page, keys))
     }
 
@@ -413,6 +428,49 @@ impl Db {
     pub fn push_endpoint_client(&self, account: &Id, url: &str) -> DbResult<Option<Id>> {
         let v: Option<Vec<u8>> = self.c().query_row("SELECT client FROM push_endpoints WHERE account = ?1 AND url = ?2", params![account.to_vec(), url], |r| r.get(0)).optional()?;
         Ok(v.and_then(|b| b.try_into().ok()))
+    }
+
+    /// Whether the database answers at all. Cheap enough for an unauthenticated health check.
+    pub fn ping(&self) -> DbResult<()> {
+        self.c().query_row("SELECT 1", [], |_| Ok(()))
+    }
+
+    /// Forgets what a removed browser or device left behind in replaceable state.
+    pub fn delete_slots_of(&self, account: &Id, sender: &Id) -> DbResult<usize> {
+        self.c().execute("DELETE FROM slots WHERE account = ?1 AND sender = ?2", params![account.to_vec(), sender.to_vec()])
+    }
+
+    /// How many differently named slots `sender` keeps.
+    pub fn slot_count(&self, account: &Id, sender: &Id) -> DbResult<u32> {
+        self.c().query_row("SELECT COUNT(*) FROM slots WHERE account = ?1 AND sender = ?2", params![account.to_vec(), sender.to_vec()], |r| r.get(0))
+    }
+
+    pub fn delete_old_enrolments(&self) -> DbResult<usize> {
+        self.c().execute("DELETE FROM enrolments WHERE expires < ?1", params![now() - 86_400])
+    }
+
+    /// Accounts with what they store: (id, created, sessions, bytes).
+    pub fn account_summaries(&self) -> DbResult<Vec<(Id, i64, u64, u64)>> {
+        let c = self.c();
+        let mut s = c.prepare(
+            "SELECT a.id, a.created, (SELECT COUNT(*) FROM sessions WHERE account = a.id),
+                    (SELECT COALESCE(SUM(LENGTH(env)), 0) FROM envs WHERE account = a.id) + (SELECT COALESCE(SUM(LENGTH(env)), 0) FROM slots WHERE account = a.id)
+             FROM accounts a ORDER BY a.created",
+        )?;
+        s.query_map([], |r| Ok((id(r.get(0)?), r.get(1)?, r.get::<_, i64>(2)? as u64, r.get::<_, i64>(3)? as u64)))?.collect()
+    }
+
+    /// Deletes an account and everything stored for it. False if there was none.
+    pub fn delete_account(&self, account: &Id) -> DbResult<bool> {
+        let mut c = self.c();
+        let tx = c.transaction()?;
+        let a = account.to_vec();
+        for t in ["envs", "sessions", "slots", "enrolments", "links", "push_endpoints", "rosters"] {
+            tx.execute(&format!("DELETE FROM {t} WHERE account = ?1"), params![a])?;
+        }
+        let n = tx.execute("DELETE FROM accounts WHERE id = ?1", params![a])?;
+        tx.commit()?;
+        Ok(n == 1)
     }
 
     /// Totals for metrics and health checks.

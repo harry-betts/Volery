@@ -87,10 +87,14 @@ impl Online {
     }
 }
 
+/// An endpoint of one account. Ids are chosen by clients, so another account
+/// can name the same one: nothing is looked up by endpoint id alone.
+type Key = (Id, Id);
+
 #[derive(Default)]
 struct OnlineIndex {
-    /// Endpoint → its live connections (a browser may have several tabs).
-    by_endpoint: HashMap<Id, Vec<Online>>,
+    /// (Account, endpoint) → its live connections (a browser may have several tabs).
+    by_endpoint: HashMap<Key, Vec<Online>>,
     /// Account → its online endpoints, so pushes never scan other accounts.
     by_account: HashMap<Id, HashSet<Id>>,
 }
@@ -106,7 +110,7 @@ pub struct AppState {
     /// Signs Web Push requests (RFC 8292); `None` if the key couldn't be loaded.
     pub vapid: Option<volery_push::Vapid>,
     /// Pushes per device in the current minute.
-    push_rate: Mutex<HashMap<Id, (u64, u32)>>,
+    push_rate: Mutex<HashMap<Key, (u64, u32)>>,
     /// Link offers per source address in the current window: (window, count).
     link_offers: Mutex<HashMap<String, (u64, u32)>>,
     /// Token bucket for failed sign-ups: (tokens, last update).
@@ -202,10 +206,10 @@ impl AppState {
     }
 
     /// Allows a device another push this minute (30 per minute).
-    pub fn push_allowed(&self, device: &Id) -> bool {
+    pub fn push_allowed(&self, account: &Id, device: &Id) -> bool {
         let minute = crate::db::now_ms() as u64 / 60_000;
         let mut m = lock(&self.push_rate);
-        let e = m.entry(*device).or_insert((minute, 0));
+        let e = m.entry((*account, *device)).or_insert((minute, 0));
         if e.0 != minute {
             *e = (minute, 0);
         }
@@ -239,6 +243,9 @@ impl AppState {
 
     /// [`sweep_retention`](Self::sweep_retention) as if it were `now_ms`.
     pub fn sweep_retention_at(&self, now_ms: u64) -> usize {
+        if let Err(e) = self.db.delete_old_enrolments() {
+            tracing::warn!("couldn't delete old install codes: {e}");
+        }
         let Ok(expired) = self.db.expired_sessions(now_ms) else { return 0 };
         for (account, session) in &expired {
             if let Err(e) = self.db.delete_session(account, session) {
@@ -261,7 +268,7 @@ impl AppState {
         let account = online.account;
         let first = {
             let mut m = lock(&self.online);
-            let v = m.by_endpoint.entry(endpoint).or_default();
+            let v = m.by_endpoint.entry((account, endpoint)).or_default();
             if v.len() >= MAX_CONNECTIONS_PER_ENDPOINT {
                 return false;
             }
@@ -277,23 +284,21 @@ impl AppState {
     }
 
     /// Removes the connection `tx` of `endpoint`.
-    pub fn unregister(&self, endpoint: &Id, tx: &Outbox) {
+    pub fn unregister(&self, account: &Id, endpoint: &Id, tx: &Outbox) {
         let gone = {
             let mut m = lock(&self.online);
-            let Some(v) = m.by_endpoint.get_mut(endpoint) else { return };
-            let account = v.first().map(|o| o.account);
+            let key = (*account, *endpoint);
+            let Some(v) = m.by_endpoint.get_mut(&key) else { return };
             v.retain(|o| !o.tx.same_channel(tx));
             if v.is_empty() {
-                m.by_endpoint.remove(endpoint);
-                if let Some(a) = account
-                    && let Some(set) = m.by_account.get_mut(&a)
-                {
+                m.by_endpoint.remove(&key);
+                if let Some(set) = m.by_account.get_mut(account) {
                     set.remove(endpoint);
                     if set.is_empty() {
-                        m.by_account.remove(&a);
+                        m.by_account.remove(account);
                     }
                 }
-                account
+                Some(*account)
             } else {
                 None
             }
@@ -304,9 +309,9 @@ impl AppState {
     }
 
     /// Disconnects every connection of `endpoint` (after revocation).
-    pub fn kick(&self, endpoint: &Id) {
+    pub fn kick(&self, account: &Id, endpoint: &Id) {
         let m = lock(&self.online);
-        if let Some(v) = m.by_endpoint.get(endpoint) {
+        if let Some(v) = m.by_endpoint.get(&(*account, *endpoint)) {
             for o in v {
                 o.kill.notify_one();
             }
@@ -329,8 +334,8 @@ impl AppState {
         lock(&self.online).by_account.get(account).map(|s| s.iter().copied().collect()).unwrap_or_default()
     }
 
-    pub fn push_to(&self, endpoint: &Id, push: Push) {
-        if let Some(v) = lock(&self.online).by_endpoint.get(endpoint) {
+    pub fn push_to(&self, account: &Id, endpoint: &Id, push: Push) {
+        if let Some(v) = lock(&self.online).by_endpoint.get(&(*account, *endpoint)) {
             for o in v {
                 o.push(push.clone());
             }
@@ -338,8 +343,8 @@ impl AppState {
     }
 
     /// Push to every connection of `endpoint` except the one using `skip`.
-    pub fn push_to_except(&self, endpoint: &Id, push: Push, skip: &Outbox) {
-        if let Some(v) = lock(&self.online).by_endpoint.get(endpoint) {
+    pub fn push_to_except(&self, account: &Id, endpoint: &Id, push: Push, skip: &Outbox) {
+        if let Some(v) = lock(&self.online).by_endpoint.get(&(*account, *endpoint)) {
             for o in v.iter().filter(|o| !o.tx.same_channel(skip)) {
                 o.push(push.clone());
             }
@@ -350,7 +355,7 @@ impl AppState {
         let m = lock(&self.online);
         let Some(eps) = m.by_account.get(account) else { return };
         for ep in eps {
-            for o in m.by_endpoint.get(ep).into_iter().flatten() {
+            for o in m.by_endpoint.get(&(*account, *ep)).into_iter().flatten() {
                 f(ep, o);
             }
         }
