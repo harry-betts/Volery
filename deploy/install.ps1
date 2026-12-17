@@ -240,7 +240,10 @@ function Invoke-VoleryInstall {
       if ($want -ne $got) { Fail "checksum mismatch for ${Name}: the download is corrupt or was tampered with" }
       Say "Checksum OK"
     } else {
-      Warn "no release checksums on this server; skipping the integrity check"
+      if ($env:VOLERY_ALLOW_UNVERIFIED -ne "1") {
+        Fail "there are no release checksums at $SumsUrl, so the download can't be checked; nothing was changed. Ask the server's admin to add SHA256SUMS to its downloads, or set VOLERY_ALLOW_UNVERIFIED=1 to install anyway."
+      }
+      Warn "no release checksums at $SumsUrl; installing without an integrity check (VOLERY_ALLOW_UNVERIFIED=1)"
     }
     # Make sure it runs here before replacing anything.
     $eap = $ErrorActionPreference

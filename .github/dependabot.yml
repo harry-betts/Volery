@@ -1,0 +1,18 @@
+# One pull request a month per ecosystem for updates; security fixes come as they appear.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories: ["/", "/desktop"]
+    schedule: { interval: monthly }
+    groups:
+      rust: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: npm
+    directory: /ui
+    schedule: { interval: monthly }
+    groups:
+      web: { patterns: ["*"], update-types: [minor, patch] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    groups:
+      actions: { patterns: ["*"] }

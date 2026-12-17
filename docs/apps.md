@@ -76,7 +76,7 @@ You can also choose **Use a recovery key**.
 
 Updating your server doesn't update the apps. **Settings → Version** shows which version an app is and whether it's the latest; **Check for updates** asks again. It asks GitHub for the newest release, and sends nothing else.
 
-- **macOS, Windows, and the Linux AppImage**: when there's a new release the app shows **Update available**. Choose **Update to … and restart** under **Settings → Version**. An update is only installed if it's signed with Volery's release keys, including a post-quantum (Ed25519 + ML-DSA-65) signature.
+- **macOS, Windows, and the Linux AppImage**: when there's a new release the app shows **Update available**. Choose **Update to … and restart** under **Settings → Version**. An update is only installed if it's signed with Volery's release keys, including a post-quantum (Ed25519 + ML-DSA-65) signature. Those signatures are made by the release workflow, with keys kept as secrets of the GitHub repository: they protect you from a tampered download or mirror, but not from someone who takes over the repository itself. (Devices are different: a device that pinned a release key only installs what was signed offline.)
 - **`.deb` and `.rpm`**: choose **Download** under **Settings → Version** and install the new package over the old one.
 - **Built from a checkout**: `git pull` and run `scripts/install-desktop.sh` again.
 - **iPhone and iPad**: build or sideload it again.

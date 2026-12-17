@@ -28,6 +28,8 @@
 #                   (default: $XDG_CONFIG_HOME/volery, i.e. ~/.config/volery);
 #                   the service is set up to use the same directory
 #   VOLERY_NO_SERVICE=1   don't install the systemd/launchd service
+#   VOLERY_ALLOW_UNVERIFIED=1   install even if there are no checksums to
+#                   check the download against
 #   VOLERY_RELEASES base URL of release downloads, used when the server has no
 #                   voleryd for this platform
 #                   (default: https://github.com/harry-betts/Volery/releases/download)
@@ -178,8 +180,10 @@ elif [ -n "${VOLERY_SERVER:-}" ]; then
     [ -n "$want" ] || die "$NAME is not listed in the release checksums"
     [ "$want" = "$got" ] || die "checksum mismatch for $NAME: the download is corrupt or was tampered with"
     say "Checksum OK"
+  elif [ "${VOLERY_ALLOW_UNVERIFIED:-}" = "1" ]; then
+    say "warning: no release checksums at $SUMS_URL; installing without an integrity check (VOLERY_ALLOW_UNVERIFIED=1)"
   else
-    say "warning: no release checksums on this server; skipping the integrity check"
+    die "there are no release checksums at $SUMS_URL, so the download can't be checked; nothing was changed. Ask the server's admin to add SHA256SUMS to its downloads, or set VOLERY_ALLOW_UNVERIFIED=1 to install anyway."
   fi
   chmod 755 "$TMP"
   # Make sure it runs here before replacing anything (e.g. a build that needs

@@ -24,13 +24,19 @@ env:
   IMAGE: ghcr.io/harry-betts/volery
 
 jobs:
+  # Devices and apps update themselves from what this publishes: nothing is
+  # published unless the tests pass. Runs alongside the builds.
+  checks:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+
   version:
     name: Tag matches the crate version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: v
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
@@ -51,7 +57,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Built in Alpine (musl) so the binaries run on any Linux, old or new,
       # the same way deploy/Dockerfile builds voleryd.
       - name: Build voleryd and volery-server
@@ -65,7 +71,7 @@ jobs:
           sudo cp target/release/volery-server "out/volery-server-linux-${{ matrix.arch }}"
           sudo chown -R "$(id -u)" out
           out/voleryd-linux-${{ matrix.arch }} help >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bin-linux-${{ matrix.arch }}
           path: out/*
@@ -81,8 +87,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
       - name: Build voleryd
@@ -90,7 +96,7 @@ jobs:
           cargo build --release --locked -p voleryd --target ${{ matrix.target }}
           mkdir -p out
           cp target/${{ matrix.target }}/release/voleryd out/voleryd-darwin-${{ matrix.arch }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bin-darwin-${{ matrix.arch }}
           path: out/*
@@ -109,8 +115,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
       - name: Build voleryd
@@ -119,7 +125,7 @@ jobs:
           mkdir -p out
           cp target/${{ matrix.target }}/release/voleryd.exe out/voleryd-windows-${{ matrix.arch }}.exe
           out/voleryd-windows-${{ matrix.arch }}.exe help >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bin-windows-${{ matrix.arch }}
           path: out/*
@@ -130,11 +136,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -145,7 +151,7 @@ jobs:
       - run: npm --prefix ui run wasm
       - run: npm --prefix ui run build
       - run: mkdir -p out && tar -czf out/volery-ui.tar.gz -C ui/dist .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bin-ui
           path: out/*
@@ -154,14 +160,14 @@ jobs:
     name: GitHub Release
     # Last, and only if everything else worked, the server image included:
     # devices update themselves as soon as this exists.
-    needs: [version, linux, macos, windows, ui, image, image-manifest]
+    needs: [checks, version, linux, macos, windows, ui, image, image-manifest]
     if: ${{ !cancelled() && !failure() && needs.image.result == 'success' && (needs.image-manifest.result == 'success' || github.ref_type != 'tag') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           pattern: bin-*
@@ -195,12 +201,12 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: bin-linux-${{ matrix.cpu }}
           path: built
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: bin-ui
           path: built
@@ -212,8 +218,8 @@ jobs:
           cp deploy/install.sh deploy/install.ps1 prebuilt/downloads/
           (cd prebuilt/downloads && sha256sum voleryd-* install.sh install.ps1 > SHA256SUMS)
           tar -xzf built/volery-ui.tar.gz -C prebuilt/ui
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: deploy/Dockerfile
@@ -231,13 +237,13 @@ jobs:
           curl -fsS http://127.0.0.1:7878/download/install.ps1 | grep -q 'Volery device installer'
           curl -fsS -o voleryd http://127.0.0.1:7878/download/voleryd-linux-${{ matrix.cpu }}
           cmp voleryd built/voleryd-linux-${{ matrix.cpu }}
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: deploy/Dockerfile
@@ -252,7 +258,7 @@ jobs:
           mkdir -p digests
           d="${{ steps.build.outputs.digest }}"
           touch "digests/${d#sha256:}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: digest-${{ matrix.arch }}
           path: digests/*
@@ -260,18 +266,18 @@ jobs:
   image-manifest:
     name: Server image (tags)
     if: github.ref_type == 'tag'
-    needs: [version, linux, macos, windows, ui, image]
+    needs: [checks, version, linux, macos, windows, ui, image]
     runs-on: ubuntu-latest
     permissions:
       packages: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: digests
           pattern: digest-*
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -302,16 +308,16 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf rpm
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: bin-ui
           path: built
@@ -319,7 +325,7 @@ jobs:
         working-directory: desktop
         run: |
           mkdir -p ../ui/dist && tar -xzf ../built/volery-ui.tar.gz -C ../ui/dist
-          npx -y @tauri-apps/cli@2 build --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":null}}'
+          npx -y @tauri-apps/cli@2.13.1 build --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":null}}'
           mkdir -p ../out
           find target/release/bundle -type f -name 'Volery*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} ../out/ \;
           # What the macOS app downloads to update itself. (On Linux and Windows
@@ -329,7 +335,7 @@ jobs:
             tar -czf "../out/Volery_${v}_aarch64.app.tar.gz" -C target/release/bundle/macos Volery.app
           fi
           ls -l ../out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-${{ matrix.name }}
           path: out/*
@@ -350,14 +356,14 @@ jobs:
       # published, just with nothing for them to update themselves from.
       SIGNED: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.VOLERY_APP_UPDATE_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - if: env.SIGNED == 'true'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - if: env.SIGNED == 'true'
         name: Build the signer
         run: |
           cargo build --release --locked -p voleryd --bin volery-release
-          npm install --prefix "$RUNNER_TEMP/tauri" --no-save @tauri-apps/cli@2
+          npm install --prefix "$RUNNER_TEMP/tauri" --no-save @tauri-apps/cli@2.13.1
       # After everything that builds or downloads tools, so they don't see the keys.
       - name: Publish each app as it's ready
         env:

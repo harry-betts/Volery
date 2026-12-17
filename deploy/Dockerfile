@@ -72,4 +72,5 @@ ENV VOLERY_LISTEN=0.0.0.0:7878 VOLERY_DB=/data/volery.db VOLERY_UI_DIR=/srv/ui V
 USER volery
 VOLUME /data
 EXPOSE 7878
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["volery-server", "health"]
 CMD ["volery-server"]
