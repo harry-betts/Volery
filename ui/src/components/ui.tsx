@@ -4,14 +4,17 @@ import { createPortal } from "react-dom";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
-export function Button({ variant = "secondary", size = "md", className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" }) {
+export function Button({ variant = "secondary", size = "md", className, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; size?: "sm" | "md" | "icon" }) {
   return (
     <button
       {...props}
       className={clsx(
-        "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors",
+        "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition-colors [&_svg]:shrink-0",
         "disabled:cursor-not-allowed disabled:opacity-50",
-        size === "md" ? "h-9 px-3.5 text-[14px] phone:h-11" : "h-8 px-3 text-[13px] phone:h-10 phone:min-w-10",
+        size === "md" && "h-9 px-3.5 text-[14px] phone:h-11",
+        size === "sm" && "h-8 px-3 text-[13px] phone:h-10 phone:min-w-10",
+        // A square button holding just an icon.
+        size === "icon" && "size-9 shrink-0 phone:size-11",
         variant === "primary" && "bg-accent text-accent-fg hover:brightness-110",
         variant === "secondary" && "border border-border bg-surface-2 text-fg hover:border-border-strong hover:bg-surface-3",
         variant === "ghost" && "text-fg-soft hover:bg-surface-2 hover:text-fg",

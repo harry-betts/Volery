@@ -1149,16 +1149,8 @@ export function Composer({
         {allowImages && (
           <>
             <input ref={file} type="file" accept="image/*" multiple hidden onChange={(e) => e.target.files && void addFiles(e.target.files).then(() => (e.target.value = ""))} />
-            <Button
-              size="sm"
-              variant="ghost"
-              className="size-8 px-0 phone:size-10"
-              onClick={() => file.current?.click()}
-              disabled={disabled}
-              title="Attach images"
-              aria-label="Attach images"
-            >
-              <ImagePlus className="size-4" />
+            <Button size="icon" variant="ghost" onClick={() => file.current?.click()} disabled={disabled} title="Attach images" aria-label="Attach images">
+              <ImagePlus className="size-[18px]" />
             </Button>
           </>
         )}
@@ -1221,21 +1213,20 @@ export function Composer({
           </Button>
         )}
         {working && onStop && (
-          <Button size="sm" onClick={onStop} aria-label="Stop the agent" className="size-8 px-0 phone:size-10" title="Stop the agent">
-            <Square className="size-3.5 fill-current" />
+          <Button size="icon" onClick={onStop} aria-label="Stop the agent" title="Stop the agent">
+            <Square className="size-4 fill-current" />
           </Button>
         )}
         {(!working || hasText) && (
           <Button
             variant="primary"
-            size="sm"
+            size="icon"
             onClick={() => void send()}
             disabled={disabled || !hasText}
             aria-label="Send"
-            className="size-8 px-0 phone:size-10"
             title={working ? "Send when the agent is done" : "Send"}
           >
-            <ArrowUp className="size-4" strokeWidth={2.4} />
+            <ArrowUp className="size-[18px]" strokeWidth={2.4} />
           </Button>
         )}
       </div>
