@@ -1051,6 +1051,11 @@ const methods: RpcMethods = {
     return { ok: true };
   },
 
+  async checkRecoveryKit(kit) {
+    client!.checkRecoveryKit(kit);
+    return { ok: true };
+  },
+
   async moreSessions() {
     await loadSessions(sessionsBefore);
     return { ok: true };

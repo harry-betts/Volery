@@ -18,6 +18,23 @@ export function setDesktopNotifications(on: boolean) {
   else localStorage.setItem(KEY, "off");
 }
 
+/** The kinds of notification, each of which can be turned off. */
+export const NOTIFICATION_KINDS = [
+  { id: "approval", label: "An agent needs your approval" },
+  { id: "finished", label: "An agent finished replying" },
+  { id: "problem", label: "A device is offline or a scheduled check found something" },
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number]["id"];
+
+export function notificationKindOn(kind: NotificationKind) {
+  return localStorage.getItem(`${KEY}:${kind}`) !== "off";
+}
+
+export function setNotificationKind(kind: NotificationKind, on: boolean) {
+  if (on) localStorage.removeItem(`${KEY}:${kind}`);
+  else localStorage.setItem(`${KEY}:${kind}`, "off");
+}
+
 /** After connecting, devices report what was already going on: not news. */
 const SETTLE_MS = 4000;
 
@@ -43,7 +60,8 @@ if (isDesktop) {
       const id = `${session.id}:${item.requestId}`;
       if (asked.has(id)) continue;
       asked.add(id);
-      if (tell) void nativeNotify(`${endpointName(s, session.device)} needs your approval`, session.title || item.tool, path(session.device, session.id));
+      if (tell && notificationKindOn("approval"))
+        void nativeNotify(`${endpointName(s, session.device)} needs your approval`, session.title || item.tool, path(session.device, session.id));
     }
 
     // A device that has been gone for an hour (once per absence).
@@ -54,7 +72,7 @@ if (isDesktop) {
     )) {
       if (!p.id.endsWith(":offline") || offline.has(p.device)) continue;
       offline.add(p.device);
-      if (tell) void nativeNotify(`${endpointName(s, p.device)} is offline`, p.text, "/devices");
+      if (tell && notificationKindOn("problem")) void nativeNotify(`${endpointName(s, p.device)} is offline`, p.text, "/devices");
     }
     for (const d of s.online) offline.delete(d);
 
@@ -64,7 +82,8 @@ if (isDesktop) {
         const id = `${device}:${c.name}:${c.at}`;
         if (checks.has(id)) continue;
         checks.add(id);
-        if (tell) void nativeNotify(`${endpointName(s, device)}: ${c.name}`, c.summary, c.session ? `/device/${device}/s/${c.session}` : `/device/${device}/settings`);
+        if (tell && notificationKindOn("problem"))
+          void nativeNotify(`${endpointName(s, device)}: ${c.name}`, c.summary, c.session ? `/device/${device}/s/${c.session}` : `/device/${device}/settings`);
       }
     }
 
@@ -72,7 +91,7 @@ if (isDesktop) {
       for (const [id, now] of Object.entries(sessions)) {
         const x = s.sessions[id];
         if (live[device]?.[id] !== "working" || now !== "idle" || !x || x.agent === "terminal" || x.openedBy === "orchestrator") continue;
-        if (tell) void nativeNotify(`Finished on ${endpointName(s, device)}`, x.title || "An agent is waiting for your reply.", path(device, id));
+        if (tell && notificationKindOn("finished")) void nativeNotify(`Finished on ${endpointName(s, device)}`, x.title || "An agent is waiting for your reply.", path(device, id));
       }
     }
     live = s.deviceLive;

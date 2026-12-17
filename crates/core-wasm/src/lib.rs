@@ -581,6 +581,12 @@ impl Client {
         Ok(frame(rid, Request::PublishRoster { roster: s }))
     }
 
+    /// Checks a recovery kit against this account's device list. Nothing is sent.
+    #[wasm_bindgen(js_name = checkRecoveryKit)]
+    pub fn check_recovery_kit(&self, kit: &str) -> Result<(), JsError> {
+        account::check_recovery_kit(kit, self.roster.as_ref().ok_or_else(no_list)?).map_err(js)
+    }
+
     /// The server refused the last proposal (or it was never sent): forget it,
     /// and the rotated keys if it was the roster carrying them.
     #[wasm_bindgen(js_name = discardRoster)]

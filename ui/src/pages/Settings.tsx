@@ -4,7 +4,7 @@ import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
 import { isIOS, isTouch } from "../lib/ios";
 import { appVersion, isApp, isDesktop, newerThan, thisClient } from "../lib/desktop";
-import { desktopNotificationsOn, setDesktopNotifications } from "../lib/desktopNotifications";
+import { NOTIFICATION_KINDS, desktopNotificationsOn, notificationKindOn, setDesktopNotifications, setNotificationKind } from "../lib/desktopNotifications";
 import { core } from "../core";
 import { installUpdate, useDesktopUpdate } from "../lib/desktopUpdate";
 import { checkForUpdates, checkIfStale, useAppUpdate } from "../lib/appUpdate";
@@ -23,18 +23,40 @@ const RETENTION = [
 
 function DesktopNotificationsCard() {
   const [on, setOn] = useState(desktopNotificationsOn);
+  const [kinds, setKinds] = useState(() => Object.fromEntries(NOTIFICATION_KINDS.map((k) => [k.id, notificationKindOn(k.id)])));
   const run = (next: boolean) => {
     setDesktopNotifications(next);
     setOn(next);
   };
   return (
     <Card title="Notifications" icon={Bell}>
-      <p className="mb-3 text-[14px] leading-relaxed text-muted">Get notified when an agent finishes or needs your approval, while Volery is open in the background.</p>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">Get notified while Volery is open in the background.</p>
       {on ? (
-        <div className="flex items-center gap-3">
-          <CheckCircle2 className="size-[18px] text-ok" />
-          <span className="flex-1 text-[14.5px]">On for this app.</span>
-          <Button onClick={() => run(false)}>Turn off</Button>
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="size-[18px] text-ok" />
+            <span className="flex-1 text-[14.5px]">On for this app.</span>
+            <Button onClick={() => run(false)}>Turn off</Button>
+          </div>
+          <details className="text-[14px]">
+            <summary className="cursor-pointer text-muted hover:text-fg">Choose which</summary>
+            <div className="mt-2 flex flex-col gap-2">
+              {NOTIFICATION_KINDS.map((k) => (
+                <label key={k.id} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    className="accent-[var(--accent)]"
+                    checked={kinds[k.id]}
+                    onChange={(e) => {
+                      setNotificationKind(k.id, e.target.checked);
+                      setKinds({ ...kinds, [k.id]: e.target.checked });
+                    }}
+                  />
+                  {k.label}
+                </label>
+              ))}
+            </div>
+          </details>
         </div>
       ) : (
         <Button variant="primary" onClick={() => run(true)}>
@@ -308,6 +330,7 @@ function RecoveryCard({
   const [kit, setKit] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
+  const [checking, setChecking] = useState(false);
   return (
     <Card title="Recovery key" icon={KeyRound}>
       <p className="text-[14px] leading-relaxed text-fg-soft">If you lose your recovery key and every browser and app you've linked, you lose your account. It can't be reset.</p>
@@ -324,6 +347,13 @@ function RecoveryCard({
           </Button>
         )}
       </div>
+
+      {!upgradeNeeded && (
+        <button type="button" className="mt-3 text-[13.5px] text-muted underline-offset-2 hover:text-fg hover:underline" onClick={() => setChecking(true)}>
+          Check that the key you saved works
+        </button>
+      )}
+      {checking && <CheckRecoveryKey onClose={() => setChecking(false)} />}
 
       {admin && upgradeNeeded && (
         <div className="mt-4 rounded-lg border border-warn/40 bg-warn-soft px-3 py-3">
@@ -380,6 +410,41 @@ function RecoveryCard({
         </div>
       )}
     </Card>
+  );
+}
+
+function CheckRecoveryKey({ onClose }: { onClose: () => void }) {
+  const [kit, setKit] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <Modal title="Check your recovery key" onClose={onClose}>
+      <form
+        className="flex flex-col gap-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setError(null);
+          core.checkRecoveryKit(kit.trim()).then(
+            () => {
+              toast("That's the recovery key for this account.");
+              onClose();
+            },
+            (err) => setError(errText(err)),
+          );
+        }}
+      >
+        <p className="text-[14.5px] leading-relaxed text-fg-soft">Type the key you saved. It's checked here and isn't sent anywhere.</p>
+        <RecoveryKeyInput value={kit} onChange={setKit} autoFocus />
+        {error && <p className="text-[14px] text-danger">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" disabled={kitLength(kit) !== KIT_CHARS}>
+            Check
+          </Button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

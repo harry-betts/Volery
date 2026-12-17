@@ -286,6 +286,17 @@ pub fn upgrade_recovery(kit: &str, prev_signed: &SignedRoster, prev: &Roster) ->
     next_roster(rk.id, &rk.sig, prev_signed, prev, |r| set_recovery_kem(r, &kem_pk))
 }
 
+/// Whether `kit` is the recovery key of this account, as the roster has it.
+/// Changes nothing.
+pub fn check_recovery_kit(kit: &str, roster: &Roster) -> Result<()> {
+    let rk = recovery_keys(&*decode_kit(kit)?)?;
+    let entry = roster.live(Role::Recovery).next().ok_or_else(|| Error::Invalid("this account has no recovery key".into()))?;
+    if entry.id != rk.id {
+        return Err(Error::Invalid("that recovery key belongs to a different account".into()));
+    }
+    Ok(())
+}
+
 // ---- linking a new client ------------------------------------------------
 
 /// What a new client shows (as text/QR) to an existing client.

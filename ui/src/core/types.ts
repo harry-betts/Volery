@@ -163,6 +163,8 @@ export interface RpcMethods {
   rosterEdit(op: "rename" | "revoke" | "orchestrator" | "admin", endpoint: string, name?: string): Promise<{ ok: true }>;
   /** Seals the recovery backup to the recovery key (accounts with `recoveryUpgradeNeeded`). */
   upgradeRecovery(kit: string): Promise<{ ok: true }>;
+  /** Rejects, with the reason, unless `kit` is this account's recovery key. */
+  checkRecoveryKit(kit: string): Promise<{ ok: true }>;
   /** Loads the next page of the session index (older than what's loaded). */
   moreSessions(): Promise<{ ok: true }>;
   /** Loads a session's latest records, or the page before `before`. */

@@ -1,3 +1,4 @@
+import { isApp } from "../lib/desktop";
 import type { AgentOption } from "../generated/AgentOption";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
@@ -16,6 +17,7 @@ import {
   SquareTerminal,
   Trash2,
   X,
+  Download,
   Eye,
   ScrollText,
   CalendarClock,
@@ -701,6 +703,28 @@ function NewChat({ device }: { device: string }) {
   );
 }
 
+/** Downloads the chat's messages (as far as they're loaded) as a Markdown file. */
+function saveChat(session: SessionState, who: string) {
+  const parts = [`# ${session.title || "Chat"}`, `${who}${session.cwd ? ` · ${session.cwd}` : ""}`];
+  if ((session.oldest ?? 0) > 0) parts.push("_Earlier messages weren't loaded and aren't in this file. Scroll to the top of the chat first to include them._");
+  for (const it of session.items) {
+    if (it.kind === "user") parts.push(`## You\n\n${it.text}`);
+    else if (it.kind === "agent") parts.push(`## Agent\n\n${it.text}`);
+    else if (it.kind === "tool") parts.push(`> ${it.title} (${it.status})`);
+  }
+  const url = URL.createObjectURL(new Blob([parts.join("\n\n") + "\n"], { type: "text/markdown" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${
+    (session.title || "chat")
+      .replace(/[^\p{L}\p{N} _-]+/gu, "")
+      .trim()
+      .slice(0, 60) || "chat"
+  }.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function SessionView({ session, compactHeader, embedded }: { session: SessionState; compactHeader?: boolean; embedded?: boolean }) {
   const info = useStore((s) => s.info[session.device]);
   const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === session.device)?.name ?? "device");
@@ -818,6 +842,17 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
               )
             )}
             {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
+            {!isApp && !phone && session.items.length > 0 && (
+              <Button
+                size="icon"
+                variant="ghost"
+                onClick={() => saveChat(session, `${name} on ${deviceName}`)}
+                title="Save this chat as a file"
+                aria-label="Save this chat as a file"
+              >
+                <Download className="size-4" />
+              </Button>
+            )}
             {ended && admin && (
               <Button size="sm" variant="ghost" onClick={() => setDeleting(true)} title="Delete chat">
                 <Trash2 className="size-4" /> <span className="hidden sm:inline">Delete</span>
