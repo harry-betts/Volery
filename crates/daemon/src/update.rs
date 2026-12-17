@@ -109,7 +109,9 @@ struct State {
 pub struct Updater {
     dir: PathBuf,
     server: String,
-    release_key: Option<String>,
+    /// The pinned release key (hex): updates then come only from the server's
+    /// signed downloads. An admin can set it after joining.
+    release_key: Arc<Mutex<Option<String>>>,
     /// Where this program is, read at startup: once the file has been
     /// replaced, asking the OS again doesn't give a usable path.
     pub exe: PathBuf,
@@ -190,11 +192,30 @@ fn checked(sums: &[u8], bin: &[u8]) -> Result<(), String> {
 
 impl Updater {
     pub fn new(dir: &Path, server: &str, release_key: Option<String>) -> Self {
-        Self { dir: dir.to_owned(), server: server.trim_end_matches('/').to_owned(), release_key, exe: std::env::current_exe().unwrap_or_default(), state: Arc::default() }
+        Self { dir: dir.to_owned(), server: server.trim_end_matches('/').to_owned(), release_key: Arc::new(Mutex::new(release_key)), exe: std::env::current_exe().unwrap_or_default(), state: Arc::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn release_key(&self) -> Option<String> {
+        self.release_key.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Pins `key` (hex), or unpins with `None`. The caller saves it in the device's state.
+    pub fn set_release_key(&self, key: Option<String>) -> Result<(), String> {
+        if let Some(k) = &key {
+            let bytes = ::hex::decode(k.trim()).map_err(|_| "That isn't a release key (it should be hex).".to_string())?;
+            volery_crypto::sig::VerifyingKey::from_bytes(&bytes).map_err(|_| "That isn't a release key.".to_string())?;
+        }
+        *self.release_key.lock().unwrap_or_else(|e| e.into_inner()) = key.map(|k| k.trim().to_lowercase());
+        // What was found with the old key no longer counts.
+        let mut s = self.lock();
+        s.unwanted = None;
+        s.failed = None;
+        s.latest = None;
+        Ok(())
     }
 
     pub fn mode(&self) -> Mode {
@@ -240,6 +261,8 @@ impl Updater {
             "error": s.error,
             "rolledBack": bad.iter().filter(|v| newer(v, VERSION)).max_by_key(|v| parse(v)),
             "chatsOutdated": crate::sessiond::outdated(),
+            // Which key updates must be signed by, if any.
+            "releaseKey": self.release_key().and_then(|k| ::hex::decode(k).ok()).map(|k| volery_core::release::fingerprint(&k)),
         })
     }
 
@@ -293,7 +316,7 @@ impl Updater {
         let mode = self.mode();
         // A version that was rolled back here is only tried again if an admin asks.
         let bad = if manual { vec![] } else { bad_versions(&self.dir) };
-        match &self.release_key {
+        match &self.release_key() {
             Some(key) => self.run_signed(key, mode, manual, &server, bad).await,
             None => self.run_unsigned(mode, manual, &server, server_v, bad).await,
         }

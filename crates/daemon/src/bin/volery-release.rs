@@ -5,6 +5,8 @@
 //!   volery-release keygen <secret-key-file>          new key; prints the public key
 //!   volery-release sign <secret-key-file> <SHA256SUMS>   writes SHA256SUMS.sig
 //!   volery-release verify <public-key-hex> <SHA256SUMS>  checks SHA256SUMS.sig
+//!   volery-release public <secret-key-file>          prints the public key
+//!   volery-release fingerprint <public-key-hex>      prints its short fingerprint
 //!   volery-release sign-app <secret-key-file> <version> <target> <file>
 //!                                                    prints a desktop update's signature
 //!
@@ -38,7 +40,10 @@ fn main() {
             write_secret(path, &hex::encode(k.seed()));
             println!("{}", hex::encode(k.verifying_key().as_bytes()));
             eprintln!("Secret key written to {path}. Keep it offline. The line above is the public key.");
+            eprintln!("Fingerprint: {}", volery_core::release::fingerprint(k.verifying_key().as_bytes()));
         }
+        ["public", key] => println!("{}", hex::encode(signing_key(key).verifying_key().as_bytes())),
+        ["fingerprint", pk] => println!("{}", volery_core::release::fingerprint(&hex::decode(pk.trim()).unwrap_or_else(|e| die(e)))),
         ["sign", key, sums] => {
             let seed = Zeroizing::new(hex::decode(fs::read_to_string(key).unwrap_or_else(|e| die(e)).trim()).unwrap_or_else(|e| die(e)));
             let seed: &[u8; 64] = seed.as_slice().try_into().unwrap_or_else(|_| die("bad secret key file"));
@@ -66,10 +71,16 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage:\n  volery-release keygen <secret-key-file>\n  volery-release sign <secret-key-file> <SHA256SUMS>\n  volery-release verify <public-key-hex> <SHA256SUMS>\n  volery-release sign-app <secret-key-file> <version> <target> <file>");
+            eprintln!("usage:\n  volery-release keygen <secret-key-file>\n  volery-release sign <secret-key-file> <SHA256SUMS>\n  volery-release verify <public-key-hex> <SHA256SUMS>\n  volery-release public <secret-key-file>\n  volery-release fingerprint <public-key-hex>\n  volery-release sign-app <secret-key-file> <version> <target> <file>");
             exit(2);
         }
     }
+}
+
+fn signing_key(path: &str) -> SigningKey {
+    let seed = Zeroizing::new(hex::decode(fs::read_to_string(path).unwrap_or_else(|e| die(e)).trim()).unwrap_or_else(|e| die(e)));
+    let seed: &[u8; 64] = seed.as_slice().try_into().unwrap_or_else(|_| die("bad secret key file"));
+    SigningKey::from_seed(seed)
 }
 
 fn write_secret(path: &str, text: &str) {

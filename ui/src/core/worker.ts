@@ -1069,6 +1069,10 @@ const methods: RpcMethods = {
     return serverVersion;
   },
 
+  async serverReleaseKey() {
+    return releaseKey;
+  },
+
   async pushKey() {
     // Known once the first connect has asked the server.
     if (pushKey !== undefined) return pushKey;

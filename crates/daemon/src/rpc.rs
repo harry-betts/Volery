@@ -120,6 +120,18 @@ impl Daemon {
                 }
             }
             "update.now" => self.updater.check(true, self.ev_tx.clone()),
+            // Pin (or unpin) the key releases must be signed by: from then on,
+            // updates come only from the server's signed downloads.
+            "update.set_release_key" => {
+                let key = params.get("key").and_then(Value::as_str).filter(|k| !k.trim().is_empty()).map(str::to_owned);
+                let mut state = self.paths.state().ok_or("The device couldn't read its settings.")?;
+                self.updater.set_release_key(key.clone())?;
+                state.release_key = self.updater.release_key();
+                self.paths.save_state(&state).map_err(|e| format!("The device couldn't save the key: {e}"))?;
+                if key.is_some() {
+                    self.updater.check(false, self.ev_tx.clone());
+                }
+            }
             "update.restart_chats" => {
                 if self.agents_busy() {
                     return Err("An agent on this device is in the middle of something. Wait for it to finish, then try again.".into());

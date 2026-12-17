@@ -15,6 +15,13 @@ pub fn verify_sums(release_key: &[u8], sums: &[u8], sig_hex: &str) -> Result<()>
     vk.verify(PURPOSE, sums, &sig).map_err(|_| Error::Invalid("release signature does not verify".into()))
 }
 
+/// A short, readable name for a release key, for comparing by eye:
+/// `ABCD-EF01-2345-6789` (the first 8 bytes of its SHA-256).
+pub fn fingerprint(release_key: &[u8]) -> String {
+    let h = hex::encode_upper(&volery_crypto::hash::sha256(release_key)[..8]);
+    h.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-")
+}
+
 /// Checks `file`'s bytes against its line in a verified `SHA256SUMS`.
 pub fn check_file(sums: &[u8], name: &str, data: &[u8]) -> Result<()> {
     let text = String::from_utf8_lossy(sums);
@@ -36,6 +43,16 @@ pub fn check_file(sums: &[u8], name: &str, data: &[u8]) -> Result<()> {
 mod tests {
     use super::*;
     use volery_crypto::sig::SigningKey;
+
+    #[test]
+    fn fingerprints_are_short_and_stable() {
+        let a = SigningKey::generate().unwrap();
+        let f = fingerprint(a.verifying_key().as_bytes());
+        assert_eq!(f.len(), 19);
+        assert_eq!(f.matches('-').count(), 3);
+        assert_eq!(f, fingerprint(a.verifying_key().as_bytes()));
+        assert_ne!(f, fingerprint(SigningKey::generate().unwrap().verifying_key().as_bytes()));
+    }
 
     #[test]
     fn signed_checksums() {

@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
+import { CheckCircle2, ShieldCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, Plus, RefreshCw, Sparkles, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { FolderPicker } from "../components/DeviceTools";
@@ -56,7 +56,51 @@ type UpdateStatus = {
   phase: "idle" | "checking" | "installing" | "restart_needed";
   error: string | null;
   chatsOutdated: boolean;
+  /** The fingerprint of the key updates must be signed by; null: none (updates come from GitHub). Missing before 0.1.16. */
+  releaseKey?: string | null;
 };
+
+/** A release key's short fingerprint, as `volery-release` prints it: the first 8 bytes of its SHA-256. */
+async function fingerprint(keyHex: string): Promise<string> {
+  const bytes = new Uint8Array((keyHex.trim().match(/../g) ?? []).map((b) => parseInt(b, 16)));
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).slice(0, 8);
+  const hex = [...h].map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join("");
+  return hex.match(/.{4}/g)!.join("-");
+}
+
+/** Whether updates must be signed with your own release key, and switching to the one your server publishes. */
+function SignedReleases({ st, admin, busy, onPin }: { st: UpdateStatus; admin: boolean; busy: boolean; onPin: (key: string | null) => void }) {
+  const [server, setServer] = useState<{ key: string; fpr: string } | null>(null);
+  useEffect(() => {
+    void core.serverReleaseKey().then(async (key) => setServer(key ? { key, fpr: await fingerprint(key) } : null));
+  }, []);
+  // A voleryd from before this could be changed, or a server without a key and a device without one: nothing to say.
+  if (st.releaseKey === undefined || (!st.releaseKey && !server)) return null;
+  const pinned = st.releaseKey;
+  const matches = !!pinned && pinned === server?.fpr;
+  return (
+    <div className="flex flex-col gap-2 rounded-lg bg-surface-2 px-3.5 py-3 text-[13.5px] leading-relaxed">
+      {pinned ? (
+        <p className="flex flex-wrap items-center gap-x-1.5 text-fg-soft">
+          <ShieldCheck className="size-4 shrink-0 text-ok" /> Only installs releases signed with your key <code className="text-fg">{pinned}</code>
+          {!matches && server && <span className="text-warn">· your server now publishes {server.fpr}</span>}
+        </p>
+      ) : (
+        <p className="text-fg-soft">
+          Updates come from GitHub. Your server publishes a release key, <code className="text-fg">{server!.fpr}</code>. If that's the fingerprint <code>volery-release</code>{" "}
+          showed you, this device can install your own signed releases instead.
+        </p>
+      )}
+      {admin && server && !matches && (
+        <div>
+          <Button size="sm" disabled={busy} onClick={() => onPin(server.key)}>
+            <ShieldCheck className="size-4" /> {pinned ? `Switch to ${server.fpr}` : "Use my signed releases"}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const UPDATE_MODES: [UpdateMode, string][] = [
   ["patch", "Automatically (default)"],
@@ -175,6 +219,7 @@ function Updates({ id, os, version, online, admin }: { id: string; os: string; v
           ))}
         </select>
       </Field>
+      <SignedReleases st={st} admin={admin} busy={busy} onPin={(key) => void call("update.set_release_key", { key })} />
       {/* voleryd 0.1.7 and later restarts them by itself. */}
       {st.chatsOutdated && !versionAtLeast(st.version, [0, 1, 7]) && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg bg-surface-2 px-3.5 py-3">

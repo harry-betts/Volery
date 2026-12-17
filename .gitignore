@@ -11,3 +11,4 @@ ui/tsconfig.tsbuildinfo
 # Local Claude Code settings
 /.claude/
 /CLAUDE.md
+dist-local/

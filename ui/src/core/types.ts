@@ -169,6 +169,8 @@ export interface RpcMethods {
   pushKey(): Promise<string | null>;
   /** The server's version, or null until it has been reached. */
   serverVersion(): Promise<string | null>;
+  /** The release signing key the server publishes (hex), if any. */
+  serverReleaseKey(): Promise<string | null>;
   /** Hand this browser's push subscription to its devices (null: stop). */
   pushSubscribed(sub: PushSubscriptionKeys | null): Promise<{ ok: true }>;
   /** Re-sends the browser's current push subscription if it differs from the

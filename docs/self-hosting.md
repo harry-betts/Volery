@@ -212,13 +212,13 @@ By default, devices trust the checksums they download. If you sign your releases
    cargo build --release -p voleryd --bin volery-release
    ```
 
-2. Make a key, ideally on offline storage. This prints the public key:
+2. Make a key, ideally on offline storage. This prints the public key and its short fingerprint:
 
    ```bash
    target/release/volery-release keygen /media/usb/volery-release.key
    ```
 
-3. Set `VOLERY_RELEASE_PUBKEY` on the server to the public key. Only devices that join from now on remember it; remove and re-add older devices.
+3. Set `VOLERY_RELEASE_PUBKEY` on the server to the public key (`volery-release public <key file>` prints it again). Devices that join from now on remember it. For devices that joined before, open **Device settings → Updates** and choose **Use my signed releases**, after checking that it shows your key's fingerprint (voleryd 0.1.16 or later).
 
 4. Sign every release you put in the downloads folder. `scripts/build-release.sh` does this if `VOLERY_RELEASE_KEY` is set to the key file. Otherwise:
 
@@ -229,7 +229,22 @@ By default, devices trust the checksums they download. If you sign your releases
 
 Devices that remember your key only update from your server, never GitHub, so the downloads folder needs a build for every system they use.
 
-The Docker image and GitHub releases aren't signed. To use signed upgrades with Docker, sign `SHA256SUMS` in your own downloads folder and mount it over `/srv/downloads`.
+The Docker image and GitHub releases aren't signed. To use signed upgrades with Docker, sign `SHA256SUMS` in your own downloads folder and mount it over `/srv/downloads`, or let `scripts/release-local.sh` do it all (below).
+
+### Release from your own machine
+
+`scripts/release-local.sh` puts a release on your server and Linux devices in a few minutes, without waiting for GitHub to build it. It builds the web app, the server and a static `voleryd` for Linux x86_64 and ARM on this machine, signs them with your release key, copies them to the server's host over SSH, builds an image there from them (nothing is compiled there), and restarts the server on it.
+
+```bash
+VOLERY_RELEASE_KEY=/media/usb/volery-release.key scripts/release-local.sh --bump
+```
+
+- `--bump` raises the patch version first (commit that afterwards); without it the version in `Cargo.toml` is released. `--build` only builds and signs into `dist-local/`.
+- `VOLERY_DEPLOY_HOST` is the SSH host running the server with Docker Compose (default `pi`). The script finds the running Volery container and its compose files itself, and adds `volery-local.override.yml` next to them, which pins the new image and sets `VOLERY_RELEASE_PUBKEY`. Running your usual `docker compose up -d` without that file goes back to the published image.
+- `VOLERY_DEVICE_ARCHES` picks the Linux CPU types (default `x86_64 aarch64`).
+- It needs `cargo-zigbuild` with zig, and the `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` Rust targets.
+
+The first time, have each device trust your key (step 3 above). From then on devices only install releases you signed, so release with this script; macOS and Windows devices would need their builds added to the downloads folder by hand. The desktop and iPhone apps still update from GitHub.
 
 ## Backups
 
