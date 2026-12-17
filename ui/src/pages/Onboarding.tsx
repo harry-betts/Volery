@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AuthShell, AuthTitle, Logo, authButton, authInput } from "../components/AuthShell";
 import { Button, CodeBox, Field, Spinner, inputClass } from "../components/ui";
 import { core, onCoreEvent } from "../core";
+import { STORAGE_UNREADABLE } from "../core/types";
 import { isIOS, shareTextFile, usePhone } from "../lib/ios";
 import { forgetServer, isApp, isDesktop, saveRecoveryKit, serverOrigin, thisClient } from "../lib/desktop";
 import { setState, toast, useStore } from "../lib/store";
@@ -32,6 +33,7 @@ export function Onboarding() {
   const [linkCode, setLinkCode] = useState<{ code: string; safetyCode: string } | null>(null);
   const [linkExpired, setLinkExpired] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [resetting, setResetting] = useState(false);
   const phone = usePhone();
   const input = `${inputClass} ${authInput}`;
 
@@ -77,6 +79,54 @@ export function Onboarding() {
       setBusy(false);
     }
   };
+
+  // This browser's own storage (its keys) can't be opened: say so, not "can't reach the server".
+  if (setup.error?.includes(STORAGE_UNREADABLE) && step === "choose") {
+    const detail = setup.error.slice(setup.error.indexOf(STORAGE_UNREADABLE) + STORAGE_UNREADABLE.length).trim();
+    const This = thisClient[0].toUpperCase() + thisClient.slice(1);
+    return (
+      <AuthShell
+        footer={
+          <>
+            <Button variant="primary" className={authButton} onClick={() => location.reload()}>
+              Try again
+            </Button>
+            {!resetting ? (
+              <Button className={authButton} onClick={() => setResetting(true)}>
+                Set up {thisClient} again
+              </Button>
+            ) : (
+              <Button
+                variant="danger"
+                className={authButton}
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    await core.resetStorage();
+                    location.reload();
+                  })
+                }
+              >
+                {busy ? <Spinner /> : `Delete ${thisClient}'s saved keys`}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <AuthTitle
+          sub={`${This} couldn't open the keys it saved (${detail}). This can happen after switching to an older version of ${isApp ? "the app" : "your browser"}. Your account and your other devices are fine.`}
+        >
+          Can't open {thisClient}'s saved keys
+        </AuthTitle>
+        {resetting && (
+          <p className="mt-6 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-[14px] leading-relaxed text-fg-soft">
+            This deletes only what {thisClient} saved. Then link it again from a browser or app where you're signed in, or use your recovery key.
+          </p>
+        )}
+        {error && <p className="mt-4 text-[14px] text-danger">{error}</p>}
+      </AuthShell>
+    );
+  }
 
   if (setup.error && step === "choose") {
     return (

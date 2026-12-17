@@ -9,6 +9,7 @@ import init, { Client, LinkRequest, decodeServerFrame, frameFetchBackup, recover
 import type { Payload } from "../generated/Payload";
 import type { TaskSpec } from "../generated/TaskSpec";
 import type { CoreEvent, RpcMethods, SessionMeta, WorkerEvent } from "./types";
+import { STORAGE_UNREADABLE } from "./types";
 
 const ready = init();
 let client: Client | null = null;
@@ -57,7 +58,8 @@ function idb(): Promise<IDBDatabase> {
       };
       res(db);
     };
-    r.onerror = () => rej(r.error);
+    // Marked so the app can say what happened (often: data saved by a newer browser engine).
+    r.onerror = () => rej(new Error(`${STORAGE_UNREADABLE} ${r.error?.message ?? "unknown error"}`));
     r.onblocked = () => rej(new Error("Volery is updating its storage. Close other Volery tabs, then reload this one."));
   }).catch((e) => {
     dbPromise = null;
@@ -1213,6 +1215,18 @@ const methods: RpcMethods = {
 
   async sendPolicy(device, policy) {
     await send(client!.sealPolicy(device, policy));
+    return { ok: true };
+  },
+
+  async resetStorage() {
+    // For storage that can't be opened at all: delete it, so this browser can start over.
+    dbPromise = null;
+    await new Promise<void>((res, rej) => {
+      const r = indexedDB.deleteDatabase("volery");
+      r.onsuccess = () => res();
+      r.onerror = () => rej(r.error);
+      r.onblocked = () => rej(new Error("Close Volery everywhere else on this computer, then try again."));
+    });
     return { ok: true };
   },
 

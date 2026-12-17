@@ -1,3 +1,6 @@
+/** Starts an error message when this browser's own storage (its keys) can't be opened. */
+export const STORAGE_UNREADABLE = "Local storage unreadable:";
+
 // Shared between the UI thread and the core worker.
 
 import type { DevicePolicy } from "../generated/DevicePolicy";
@@ -169,6 +172,8 @@ export interface RpcMethods {
   pushKey(): Promise<string | null>;
   /** The server's version, or null until it has been reached. */
   serverVersion(): Promise<string | null>;
+  /** Deletes local storage that can't be opened (keys included), to start over. */
+  resetStorage(): Promise<{ ok: true }>;
   /** The release signing key the server publishes (hex), if any. */
   serverReleaseKey(): Promise<string | null>;
   /** Hand this browser's push subscription to its devices (null: stop). */
