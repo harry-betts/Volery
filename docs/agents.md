@@ -147,7 +147,11 @@ If none is found, or the agent isn't listed, Volery can't tell whether it's sign
 
 ## Choose the model, effort and mode
 
-Pick the **model** when you start a chat; **effort**, **mode** and other settings the agent offers are under **More options**. You can change them during the chat too. Each setting starts on the agent's own default, except that Volery starts some agents in a mode that asks you first:
+Pick the **model** when you start a chat; **effort**, **mode** and other settings the agent offers are under **More options**. You can change them during the chat too.
+
+The model starts on the newest main model of the agent's provider: for Anthropic, the newest **Sonnet**; for others, the newest version of the model the agent picks itself (a newer `gpt-6.1-sol` over `gpt-6-sol`). A model you set up yourself, such as a local one, stays. The list marks it **(default)**. Pick another and Volery remembers it for that device.
+
+Other settings start on the agent's own default, except that Volery starts some agents in a mode that asks you first:
 
 - **Claude Code** starts in **Manual**.
 - **Codex** starts in **Workspace access**: it works freely inside the chat's folder and asks before going outside it or using the network.

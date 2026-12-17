@@ -613,11 +613,81 @@ pub fn caps_from_controls(modes: Option<&serde_json::Value>, options: Option<&se
     }
 }
 
+/// A model's version: the first number in its name (or id), with an optional
+/// minor part ("Sonnet 5.5", "claude-sonnet-4-6", "gpt-6.1-sol"). Dates
+/// ("20251001") aren't versions.
+fn model_version(text: &str) -> Option<(u32, u32)> {
+    let nums: Vec<&str> = text.split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty() && n.len() <= 3).collect();
+    let major = nums.first()?.parse().ok()?;
+    // The minor part must follow the major directly ("5.5", "4-6"), not be a size ("35b").
+    let rest = &text[text.find(nums[0])? + nums[0].len()..];
+    let minor = rest.strip_prefix(['.', '-']).and_then(|r| {
+        let d: String = r.chars().take_while(char::is_ascii_digit).collect();
+        (!d.is_empty() && d.len() <= 2 && !r[d.len()..].starts_with(|c: char| c.is_ascii_alphabetic())).then(|| d.parse().ok()).flatten()
+    });
+    Some((major, minor.unwrap_or(0)))
+}
+
+/// "openrouter/anthropic/claude-sonnet-5" → ("openrouter/anthropic/", "claude-sonnet-5").
+fn split_provider(id: &str) -> (&str, &str) {
+    id.rfind('/').map_or(("", id), |i| (&id[..=i], &id[i + 1..]))
+}
+
+fn is_anthropic(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    ["claude", "sonnet", "opus", "haiku", "fable"].iter().any(|k| m.contains(k))
+}
+
+/// The model's line without its version: "gpt-6.1-sol" → "gpt-#-sol".
+fn model_family(model: &str) -> String {
+    let m = model.to_ascii_lowercase();
+    let Some(start) = m.find(|c: char| c.is_ascii_digit()) else { return m };
+    let mut end = start + m[start..].find(|c: char| !c.is_ascii_digit()).unwrap_or(m.len() - start);
+    if let Some(r) = m[end..].strip_prefix(['.', '-']) {
+        let n = r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len());
+        if n > 0 && n <= 2 && !r[n..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            end += 1 + n;
+        }
+    }
+    format!("{}#{}", &m[..start], &m[end..])
+}
+
+/// The model a new chat starts with: the newest main model of the provider
+/// the agent defaults to. For Anthropic that's the newest Sonnet; for others,
+/// the newest version of the agent's default line ("gpt-6-sol" → "gpt-6.1-sol").
+/// A line with no newer version keeps the agent's own default.
+pub fn preferred_model(models: &[volery_protocol::payload::Choice], default: Option<&str>) -> Option<String> {
+    use volery_protocol::payload::Choice;
+    let default = default?;
+    let (provider, model) = split_provider(default);
+    let default_name = models.iter().find(|c| c.id == default).map_or(model, |c| c.name.as_str());
+    // Versions from the name when it has one ("sonnet" is "Sonnet 5.5"), else the id.
+    let version = |c: &Choice| model_version(&c.name).or_else(|| model_version(split_provider(&c.id).1));
+    let same_provider = |c: &&Choice| split_provider(&c.id).0 == provider;
+    let candidates: Vec<&Choice> = if is_anthropic(model) || is_anthropic(default_name) {
+        models.iter().filter(same_provider).filter(|c| c.id.to_ascii_lowercase().contains("sonnet") || c.name.to_ascii_lowercase().contains("sonnet")).collect()
+    } else {
+        let family = model_family(model);
+        models.iter().filter(same_provider).filter(|c| model_family(split_provider(&c.id).1) == family).collect()
+    };
+    let best = candidates.iter().filter_map(|c| version(c)).max()?;
+    // Of equal versions, the agent's default (an alias like "sonnet" over "claude-sonnet-5-5"), else the first listed.
+    let pick = candidates.iter().find(|c| c.id == default && version(c) == Some(best)).or_else(|| candidates.iter().find(|c| version(c) == Some(best)))?;
+    Some(pick.id.clone())
+}
+
 pub fn agent_infos(specs: &[AgentSpec], signed_in: &std::collections::HashMap<String, bool>, caps: &std::collections::HashMap<String, AgentCaps>) -> Vec<AgentInfo> {
     specs
         .iter()
         .map(|s| {
-            let c = caps.get(&s.id).cloned().unwrap_or_default();
+            let mut c = caps.get(&s.id).cloned().unwrap_or_default();
+            // New chats start on Volery's pick, so that's the default people see.
+            if let Some(m) = preferred_model(&c.models, c.default_model.as_deref()) {
+                for o in c.options.iter_mut().filter(|o| Some(&o.id) == c.model_option.as_ref()) {
+                    o.default = Some(m.clone());
+                }
+                c.default_model = Some(m);
+            }
             AgentInfo {
                 id: s.id.clone(),
                 name: s.name.clone(),
@@ -782,6 +852,61 @@ pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, Strin
 
 #[cfg(test)]
 mod tests {
+
+    fn models(list: &[(&str, &str)]) -> Vec<volery_protocol::payload::Choice> {
+        list.iter().map(|(id, name)| volery_protocol::payload::Choice { id: (*id).into(), name: (*name).into(), description: None }).collect()
+    }
+
+    #[test]
+    fn new_chats_start_on_the_newest_sonnet() {
+        // Claude Code: "sonnet" is already the newest Sonnet.
+        let cc = models(&[
+            ("default", "Default (recommended)"),
+            ("opus", "Opus 5.5"),
+            ("sonnet", "Sonnet 5.5"),
+            ("haiku", "Haiku 5.5"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-sonnet-4-6", "Sonnet 4.6"),
+        ]);
+        assert_eq!(preferred_model(&cc, Some("sonnet")).as_deref(), Some("sonnet"));
+        // An agent defaulting to Opus or an older Sonnet gets the newest Sonnet.
+        assert_eq!(preferred_model(&cc, Some("opus")).as_deref(), Some("sonnet"));
+        assert_eq!(preferred_model(&cc, Some("claude-sonnet-4-6")).as_deref(), Some("sonnet"));
+        // Hermes-style ids, with the provider in the name.
+        let hermes = models(&[
+            ("anthropic/claude-sonnet-5", "Anthropic · claude-sonnet-5"),
+            ("anthropic/claude-sonnet-5-5", "Anthropic · claude-sonnet-5-5"),
+            ("anthropic/claude-opus-5-5", "Anthropic · claude-opus-5-5"),
+            ("openrouter/anthropic/claude-sonnet-6", "OpenRouter · claude-sonnet-6"),
+            ("openai/gpt-6.1-sol", "OpenAI · gpt-6.1-sol"),
+        ]);
+        // Same provider only: OpenRouter's Sonnet isn't Anthropic's.
+        assert_eq!(preferred_model(&hermes, Some("anthropic/claude-sonnet-5")).as_deref(), Some("anthropic/claude-sonnet-5-5"));
+        // Old-style names ("claude-3-5-sonnet-20241022") and dates don't confuse versions.
+        let old = models(&[("claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet"), ("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5")]);
+        assert_eq!(preferred_model(&old, Some("claude-3-5-sonnet-20241022")).as_deref(), Some("claude-sonnet-4-5-20250929"));
+    }
+
+    #[test]
+    fn other_providers_move_to_the_newest_of_their_line() {
+        let codex = models(&[("gpt-6.1-sol", "6.1 Sol"), ("gpt-6-luna", "6 Luna"), ("gpt-5.6-luna", "5.6 Luna"), ("gpt-6-sol", "6 Sol")]);
+        assert_eq!(preferred_model(&codex, Some("gpt-6.1-sol")).as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(preferred_model(&codex, Some("gpt-6-sol")).as_deref(), Some("gpt-6.1-sol"));
+        assert_eq!(preferred_model(&codex, Some("gpt-5.6-luna")).as_deref(), Some("gpt-6-luna"));
+        // A local model someone chose stays, and a bigger size isn't a newer version.
+        let local = models(&[
+            ("llamacpp/qwen4-35b-a3b", "Qwen4 35B-A3B"),
+            ("llamacpp/qwen4-35b-a3b-256k", "Qwen4 35B-A3B 256K"),
+            ("llamacpp/qwen4-235b-a22b", "Qwen4 235B"),
+            ("opencode/big-pickle", "Big Pickle"),
+        ]);
+        assert_eq!(preferred_model(&local, Some("llamacpp/qwen4-35b-a3b")).as_deref(), Some("llamacpp/qwen4-35b-a3b"));
+        // Nothing to go on: no change.
+        assert_eq!(preferred_model(&local, None), None);
+        assert_eq!(preferred_model(&models(&[("mock-small", "Mock Small"), ("mock-large", "Mock Large")]), Some("mock-small")), None);
+    }
+
     use super::*;
 
     #[test]

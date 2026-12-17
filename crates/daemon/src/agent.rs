@@ -619,11 +619,27 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
                 records(vec![Payload::Error { message: e }]);
             }
         }
+        // A new chat starts on Volery's pick of model (the newest main model of
+        // the agent's provider), unless the person picked one.
+        let model_option = controls.model_id();
+        let person_picked = start.initial.as_ref().is_some_and(|i| i.config.iter().any(|(id, _)| Some(id) == model_option.as_ref()));
+        let preferred = if start.resume.is_none() && !start.probe && !person_picked {
+            let c = crate::config::caps_from_controls(controls.modes.as_ref(), controls.options().as_ref());
+            crate::config::preferred_model(&c.models, c.default_model.as_deref()).filter(|m| Some(m) != c.default_model.as_ref())
+        } else {
+            None
+        };
         // First report: the agent's own defaults, before anyone's choices.
-        if start.initial.is_some()
+        if (start.initial.is_some() || preferred.is_some())
             && let Some(p) = controls.payload()
         {
             records(vec![p]);
+        }
+        if let (Some(id), Some(m)) = (&model_option, &preferred) {
+            let done = change(&agent, &st.id, Change::Config(id.clone(), json!(m)), controls.uses_session_models()).await;
+            if let Some(e) = controls.apply(done) {
+                records(vec![Payload::Error { message: e }]);
+            }
         }
         // The person's choices (from the new-chat form, or the session's
         // settings before a restart), before the first prompt.
@@ -640,7 +656,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
         if let Some(p) = controls.payload() {
             records(vec![p]);
         }
-        Ok::<_, String>((st, controls))
+        Ok::<_, String>((st, controls, preferred))
     };
     tokio::pin!(starting);
     let mut early: std::collections::VecDeque<Cmd> = Default::default();
@@ -663,7 +679,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
             },
         }
     };
-    let (st, mut controls) = match started {
+    let (st, mut controls, preferred) = match started {
         Some(Ok(x)) => x,
         Some(Err(e)) => {
             let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't continue after a restart: {e}") } } else { SessEvent::Failed { error: e } });
@@ -688,7 +704,9 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     // the mode changes (Claude Code goes back to its default): after a mode
     // change, the picked model is set again, so the choice sticks.
     let model_id = controls.model_id();
-    let mut chosen_model: Option<Value> = start.initial.as_ref().and_then(|i| i.config.iter().find(|(id, _)| Some(id) == model_id.as_ref()).map(|(_, v)| v.clone()));
+    // (Or Volery's pick, when nobody chose.)
+    let mut chosen_model: Option<Value> =
+        start.initial.as_ref().and_then(|i| i.config.iter().find(|(id, _)| Some(id) == model_id.as_ref()).map(|(_, v)| v.clone())).or_else(|| preferred.map(Value::String));
     let mut mode_changed = start.initial.as_ref().is_some_and(|i| i.mode.is_some()) || crate::config::ask_mode(&start.spec.id).is_some();
     // At most this many corrections per mode change (an agent that insists wins).
     let mut corrections = 0u8;
