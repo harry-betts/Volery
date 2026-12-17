@@ -388,6 +388,17 @@ pub fn outdated() -> bool {
     running_pid().is_some() && std::fs::read_to_string(crate::config::home().join(VERSION_FILE)).map(|v| v.trim() != crate::update::VERSION).unwrap_or(true)
 }
 
+/// Whether the sessiond that's running holds chats to read-only. One from an older
+/// voleryd would start them as ordinary chats; it keeps running for a while after an update.
+pub fn enforces_read_only() -> bool {
+    if !outdated() {
+        return true;
+    }
+    let v = std::fs::read_to_string(crate::config::home().join(VERSION_FILE)).unwrap_or_default();
+    let mut n = v.trim().split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0), n.next().unwrap_or(0)) >= (0, 1, 17)
+}
+
 /// Stops sessiond but keeps its saved sessions: the next one (voleryd starts
 /// it when the link drops) resumes them. Used to move it to a new version.
 pub fn restart() {

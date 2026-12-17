@@ -18,7 +18,8 @@ export function ReadOnlyToggle({ on, onChange, row, unavailable }: { on: boolean
         role="switch"
         aria-checked={on}
         aria-label="Read-only"
-        disabled={!!unavailable}
+        // It can always be switched off.
+        disabled={!!unavailable && !on}
         onClick={(e) => {
           e.preventDefault();
           onChange(!on);

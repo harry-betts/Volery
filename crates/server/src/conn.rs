@@ -192,6 +192,14 @@ const MAX_SLOT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ANON_PER_SOURCE: usize = 32;
 static ANON: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, usize>>> = std::sync::LazyLock::new(Default::default);
 
+/// Whether a `source` (an IPv4 address, or an IPv6 /64) is loopback or private.
+fn is_local_source(s: &str) -> bool {
+    match s.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_private(),
+        Err(_) => s.starts_with("0:0:0:0:") || s.starts_with("fc") || s.starts_with("fd"),
+    }
+}
+
 /// Counts one unsigned-in connection; dropped when it signs in or closes.
 struct AnonSlot(String);
 
@@ -298,8 +306,9 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
         let _ = tokio::time::timeout(Duration::from_secs(1), sink.close()).await;
     });
 
-    // Not for this machine itself: a reverse proxy that names no client would share one limit.
-    let mut anon = match source.as_deref().filter(|s| !s.starts_with("127.") && *s != "::1") {
+    // Not for this machine or a private network: a reverse proxy there that names
+    // no client would put everyone under one limit.
+    let mut anon = match source.as_deref().filter(|s| !is_local_source(s)) {
         Some(s) => match AnonSlot::take(s) {
             Some(slot) => Some(slot),
             None => {

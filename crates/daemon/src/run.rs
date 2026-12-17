@@ -200,10 +200,8 @@ pub(crate) struct Daemon {
     pub(crate) conn: Option<Connection>,
     pub(crate) outbox: VecDeque<Envelope>,
     /// RPC ids whose answer is encrypted to the asking browser alone.
-    /// How many times in a row the server failed to take the next envelope.
-    head_failures: u32,
     /// Scheduled checks that are due and waiting for a free chat, by id: since when.
-    checks_due: HashMap<String, u64>,
+    checks_due: HashMap<String, (u64, u64)>,
     pub(crate) private_replies: std::collections::HashSet<(Id, String)>,
     /// Messages already acted on (see `replay`).
     pub(crate) seen: crate::replay::Seen,
@@ -313,7 +311,6 @@ impl Daemon {
             chain,
             roster,
             conn: None,
-            head_failures: 0,
             checks_due: HashMap::new(),
             private_replies: Default::default(),
             seen,
@@ -623,14 +620,6 @@ impl Daemon {
                 } else {
                     None
                 };
-                if text.contains("(internal)") {
-                    self.head_failures += 1;
-                    if self.head_failures > 60 {
-                        tracing::error!("the server keeps failing to take an envelope; dropping it: {e}");
-                        self.head_failures = 0;
-                        continue;
-                    }
-                }
                 if let Some(secs) = wait {
                     tracing::warn!("send failed, will try again in {secs}s: {e}");
                     // A full account only stops what's stored: answers to requests go past it.
@@ -650,7 +639,6 @@ impl Daemon {
                 tracing::error!("server refused an envelope: {e}");
                 continue;
             }
-            self.head_failures = 0;
         }
         // Everything sessiond handed us is now on the server: let it forget.
         if let (Some(seq), Some(sd)) = (self.unacked.take(), &self.sessiond) {
@@ -764,7 +752,7 @@ impl Daemon {
             policy: self.policy(),
             health: config::health(),
             // Not while the previous version's sessiond still runs the agents: it would ignore read-only.
-            capabilities: CAPABILITIES.iter().filter(|c| **c != "read_only" || !sessiond::outdated()).map(|c| c.to_string()).collect(),
+            capabilities: CAPABILITIES.iter().filter(|c| **c != "read_only" || sessiond::enforces_read_only()).map(|c| c.to_string()).collect(),
         };
         self.slot("status", p).await;
     }
@@ -1350,7 +1338,7 @@ impl Daemon {
             self.end_with_error(sid, "The device can't start chats right now (its background process isn't running). Restart voleryd on the device.".into()).await;
             return;
         };
-        if self.sessions.get(&sid).is_some_and(|l| l.read_only) && sessiond::outdated() {
+        if self.sessions.get(&sid).is_some_and(|l| l.read_only) && !sessiond::enforces_read_only() {
             self.end_with_error(sid, "This device is still finishing an update and can't hold a chat to read-only yet. Try again once its open chats have finished replying.".into()).await;
             return;
         }
@@ -1761,7 +1749,7 @@ impl Daemon {
             self.send_sessiond(ToSessiond::Close { sid: hex(&sid) });
         }
         // Checks run read-only, which waits for an update to finish.
-        if sessiond::outdated() {
+        if !sessiond::enforces_read_only() {
             return;
         }
         let offset = crate::schedules::local_offset();
@@ -1772,7 +1760,11 @@ impl Daemon {
             }
             // Every chat slot taken: try again each minute, and say so if it lasts an
             // hour from when this device first could have run it.
-            let waiting_since = *self.checks_due.entry(s.id.clone()).or_insert(now.max(since));
+            let entry = self.checks_due.entry(s.id.clone()).or_insert((since, now.max(since)));
+            if entry.0 != since {
+                *entry = (since, now.max(since));
+            }
+            let waiting_since = entry.1;
             if self.chats_open() >= self.policy().max_sessions && now < waiting_since + 3600 {
                 continue;
             }

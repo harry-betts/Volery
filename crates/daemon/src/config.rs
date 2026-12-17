@@ -156,7 +156,7 @@ impl Paths {
         let newest = std::fs::read_to_string(self.p("policy-time")).ok().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
         // One dated in the future would lock out every policy made after it (and each
         // admin's copy is delivered again on every connect), so it doesn't count at all.
-        if ts < newest || ts > volery_core::now_ms() + 10 * 60_000 {
+        if ts < newest || ts > volery_core::now_ms() + 24 * 60 * 60_000 {
             return false;
         }
         if ts > newest {

@@ -360,9 +360,11 @@ function NewChat({ device }: { device: string }) {
   useEffect(() => {
     draftReadOnly.set(device, readOnlyChosen);
   }, [device, readOnlyChosen]);
-  // An older voleryd ignores the flag, so it isn't offered there.
+  // An older voleryd ignores the flag, so it isn't offered there, and a chat that was
+  // set to read-only is held back rather than sent without it.
   const canReadOnly = !info || !!info.capabilities?.includes("read_only");
-  const readOnly = readOnlyChosen && canReadOnly;
+  const readOnly = readOnlyChosen;
+  const noReadOnly = `${name} can't hold a chat to read-only right now (it's updating, or its Volery is too old).`;
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const phone = usePhone();
@@ -623,7 +625,12 @@ function NewChat({ device }: { device: string }) {
                   {more && extra.filter((o) => rank(o) > 1).map(optionField)}
                   {more && branchField}
                 </div>
-                <ReadOnlyToggle on={readOnly} onChange={setReadOnly} row={phone} unavailable={canReadOnly ? undefined : `Update Volery on ${name} to use read-only chats.`} />
+                <ReadOnlyToggle
+                  on={readOnly}
+                  onChange={setReadOnly}
+                  row={phone}
+                  unavailable={canReadOnly ? undefined : readOnly ? `${noReadOnly} Switch it off to send, or try again later.` : noReadOnly}
+                />
                 <button
                   type="button"
                   aria-expanded={more}
@@ -671,6 +678,7 @@ function NewChat({ device }: { device: string }) {
                 setSigningIn(true);
                 throw new KeepDraft();
               }
+              if (readOnly && !canReadOnly) throw new Error(`${noReadOnly} Switch Read-only off to send, or try again later.`);
               const b = branch.trim();
               const { session } = await core.openSession({
                 device,

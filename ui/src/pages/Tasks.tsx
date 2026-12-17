@@ -327,9 +327,13 @@ export function NewTask() {
         </div>
         <div className="-mt-2 rounded-xl border border-border bg-surface px-4 pb-3 pt-0">
           <ReadOnlyToggle
-            on={readOnly && !tooOld.length}
+            on={readOnly}
             onChange={setReadOnly}
-            unavailable={tooOld.length ? `Update Volery on ${tooOld.join(" and ")} to run a read-only task.` : undefined}
+            unavailable={
+              tooOld.length
+                ? `${tooOld.join(" and ")} can't run a read-only task right now (updating, or Volery there is too old).${readOnly ? " Switch it off to send, or try again later." : ""}`
+                : undefined
+            }
           />
         </div>
         <div>
@@ -405,6 +409,7 @@ export function NewTask() {
                 : "Describe the task…"
           }
           onSend={async (text) => {
+            if (readOnly && tooOld.length) throw new Error(`${tooOld.join(" and ")} can't run a read-only task right now. Switch Read-only off to send, or try again later.`);
             const task: TaskSpec = {
               task_id: crypto.randomUUID(),
               devices: using.map((id) => ({
@@ -415,7 +420,7 @@ export function NewTask() {
               })),
               max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
               max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
-              read_only: (readOnly && !tooOld.length) || undefined,
+              read_only: readOnly || undefined,
               grant: null, // signed by the core when the task is sent
             };
             // The first task: let the picked device host tasks, and give it a moment to hear so.
