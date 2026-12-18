@@ -260,6 +260,46 @@ pub fn remove_client(me: &Identity, keyring: &Keyring, prev_signed: &SignedRoste
     Ok((r, s, kr))
 }
 
+/// Replaces the recovery key. The current kit retires itself in a roster it signs,
+/// naming the new kit; the account keys rotate too (so a copy of the old backup
+/// opens nothing current) and the backup moves to the new kit's id. Returns the
+/// roster, the rotated keyring and the new kit's text, which the person must save
+/// before the roster is published.
+pub fn replace_recovery(old_kit: &str, keyring: &Keyring, prev_signed: &SignedRoster, prev: &Roster) -> Result<(Roster, SignedRoster, Keyring, Zeroizing<String>)> {
+    let old = recovery_keys(&*decode_kit(old_kit)?)?;
+    let entry = prev.live(Role::Recovery).next().ok_or_else(|| Error::Invalid("this account has no recovery key".into()))?;
+    if entry.id != old.id {
+        return Err(Error::Invalid("that isn't this account's current recovery key".into()));
+    }
+    let rs = Zeroizing::new(rng::random_array::<32>()?);
+    let new = recovery_keys(&rs)?;
+    let mut kr = Keyring::import(&Zeroizing::new(keyring.export()))?;
+    let old_ask = kr.rotate()?;
+    kr.backup_key = None;
+    kr.backup_id = new.backup_id.clone();
+    let mut names = vec![];
+    for e in &prev.entries {
+        let n = open_name(&old_ask, &prev.account, &e.id, &e.name_ct).unwrap_or_default();
+        names.push((e.id, seal_name(&kr.ask, &prev.account, &e.id, &n)?));
+    }
+    let akk_pk = kr.akk_pk.as_bytes().to_vec();
+    let mut successor = entry_for(&kr, Role::Recovery, new.id, new.sig.verifying_key().as_bytes().to_vec(), new.kem_pk.as_bytes().to_vec(), "Recovery key")?;
+    successor.admin = false;
+    let (r, s) = next_roster(old.id, &old.sig, prev_signed, prev, |r| {
+        r.akk_pk = akk_pk;
+        for e in r.entries.iter_mut() {
+            if let Some((_, ct)) = names.iter().find(|(id, _)| *id == e.id) {
+                e.name_ct = ct.clone();
+            }
+            if e.id == old.id {
+                e.revoked = true;
+            }
+        }
+        r.entries.push(successor);
+    })?;
+    Ok((r, s, kr, Zeroizing::new(encode_kit(&rs))))
+}
+
 /// Upgrades an account from before recovery KEM keys: records the kit's KEM
 /// key in the roster's recovery entry (only valid in a roster the recovery key
 /// signs). A no-op when the entry already has one.
@@ -292,7 +332,7 @@ pub fn check_recovery_kit(kit: &str, roster: &Roster) -> Result<()> {
     let rk = recovery_keys(&*decode_kit(kit)?)?;
     let entry = roster.live(Role::Recovery).next().ok_or_else(|| Error::Invalid("this account has no recovery key".into()))?;
     if entry.id != rk.id {
-        return Err(Error::Invalid("that recovery key belongs to a different account".into()));
+        return Err(Error::Invalid("that isn't this account's current recovery key (it may be another account's, or one that was replaced)".into()));
     }
     Ok(())
 }
@@ -504,5 +544,51 @@ mod tests {
         let backup = seal_backup(&keyring, &r2).unwrap();
         assert!(aead::open(&aead::Key::from_bytes(*rk.backup_key), BACKUP_CONTEXT, &backup).is_err());
         assert_eq!(open_backup(&kit, &backup).unwrap().keyring.akk_pk.as_bytes(), keyring.akk_pk.as_bytes());
+    }
+
+    #[test]
+    fn replacing_the_recovery_key_retires_the_old_one() {
+        let a = create_account("first").unwrap();
+        // Another account's kit, or a made-up one, can't replace it.
+        let other = create_account("other").unwrap();
+        assert!(replace_recovery(&other.recovery_kit, &a.keyring, &a.signed, &a.roster).is_err());
+        let (r2, s2, kr, new_kit) = replace_recovery(&a.recovery_kit, &a.keyring, &a.signed, &a.roster).unwrap();
+        // The chain a device or server checks accepts it, and exactly one recovery key is live.
+        let chain = vec![a.signed.clone(), s2.clone()];
+        let latest = SignedRoster::verify_chain(&chain, Some(&a.signed.digest())).unwrap();
+        assert_eq!(latest.live(Role::Recovery).count(), 1);
+        assert_ne!(latest.live(Role::Recovery).next().unwrap().id, a.roster.live(Role::Recovery).next().unwrap().id);
+        // The account keys rotated, the backup moved to the new kit and only it opens it.
+        assert_ne!(kr.akk_pk.as_bytes(), a.keyring.akk_pk.as_bytes());
+        assert_eq!(backup_id_from_kit(&new_kit).unwrap(), kr.backup_id);
+        assert_ne!(kr.backup_id, a.backup_id);
+        let backup = seal_backup(&kr, &r2).unwrap();
+        assert!(open_backup(&new_kit, &backup).is_ok());
+        assert!(open_backup(&a.recovery_kit, &backup).is_err());
+        // The old kit can no longer sign anything, nor replace again.
+        let old = recovery_keys(&decode_kit(&a.recovery_kit).unwrap()).unwrap();
+        let fresh = Identity::generate().unwrap();
+        let e = entry_for(&kr, Role::Client, fresh.id, fresh.sig_pk(), fresh.kem_pk_bytes(), "intruder").unwrap();
+        assert!(next_roster(old.id, &old.sig, &s2, &r2, |r| r.entries.push(e)).is_err());
+        assert!(replace_recovery(&a.recovery_kit, &kr, &s2, &r2).is_err());
+        // The new kit replaces it in turn.
+        assert!(replace_recovery(&new_kit, &kr, &s2, &r2).is_ok());
+    }
+
+    #[test]
+    fn an_admin_browser_cannot_swap_in_a_recovery_key() {
+        let a = create_account("first").unwrap();
+        let mine = recovery_keys(&Zeroizing::new(rng::random_array::<32>().unwrap())).unwrap();
+        let mut planted = entry_for(&a.keyring, Role::Recovery, mine.id, mine.sig.verifying_key().as_bytes().to_vec(), mine.kem_pk.as_bytes().to_vec(), "Recovery key").unwrap();
+        planted.admin = false;
+        let old = a.roster.live(Role::Recovery).next().unwrap().id;
+        // Retiring the old one and adding its own, signed by the admin: refused.
+        let swap = next_roster(a.identity.id, &a.identity.sig, &a.signed, &a.roster, |r| {
+            r.entries.iter_mut().find(|e| e.id == old).unwrap().revoked = true;
+            r.entries.push(planted.clone());
+        });
+        assert!(swap.is_err());
+        // Adding a second one beside it: refused.
+        assert!(next_roster(a.identity.id, &a.identity.sig, &a.signed, &a.roster, |r| r.entries.push(planted)).is_err());
     }
 }

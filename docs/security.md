@@ -67,7 +67,8 @@ For chats started by a task, "ask" means "ask about what looks dangerous" unless
 
 - It is disconnected immediately and can't sign in again. Machines ignore its messages.
 - Removing a **browser** also replaces the account keys, so it can't read anything new, including in chats that were already open.
-- A removed **machine** ends its chats, deletes its keys and exits. A hacked or offline one won't, but the rest of the account ignores it.
+- A removed **machine** ends its chats, deletes its keys and exits. One that was off when it was removed does the same as soon as it starts: it reads the signed device list from the server (which hands that over without signing in), checks it like any other, and leaves if it was removed. A hacked one won't, but the rest of the account ignores it.
+- A removed **browser** forgets its keys and saved history as soon as it sees the signed list that removes it.
 
 ## What Volery can't protect against
 
@@ -124,6 +125,7 @@ The same Rust code runs on machines, on the server and, as WebAssembly, in the b
 
 - Version 1 is signed by the account's first browser and contains it and the recovery entry. The **account fingerprint** is a digest of that version. Install and link codes carry it, and machines verify the whole chain from it.
 - Version N+1 must be signed by an unrevoked admin, or the recovery entry, listed in version N. Revocation is permanent.
+- The recovery key can be replaced, but only by the current recovery key: it retires itself and names its successor in one version, and the account keys rotate in the same step. An admin browser can't add or swap a recovery entry.
 - Browsers and machines remember the newest version they accepted and refuse any chain that doesn't extend it, including a fork signed by a since-removed admin.
 - Policies are accepted only from admin browsers. Task grants may come from any browser.
 
@@ -167,7 +169,7 @@ The same Rust code runs on machines, on the server and, as WebAssembly, in the b
 
 ### In the browser
 
-- Keys are encrypted with a non-extractable WebCrypto key, which browsers only offer on secure pages (HTTPS or `localhost`).
+- Keys and device notes are encrypted with a non-extractable WebCrypto key, which browsers only offer on secure pages (HTTPS or `localhost`).
 - The server sends a strict Content-Security-Policy itself (the same as `deploy/Caddyfile`): scripts only from its own origin, no inline scripts, no third-party origins, no framing.
 - Compare `dist/ui.SHA256SUMS` with a build of your own to check the web app you're served.
 

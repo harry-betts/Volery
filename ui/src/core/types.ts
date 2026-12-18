@@ -163,6 +163,15 @@ export interface RpcMethods {
   rosterEdit(op: "rename" | "revoke" | "orchestrator" | "admin", endpoint: string, name?: string): Promise<{ ok: true }>;
   /** Seals the recovery backup to the recovery key (accounts with `recoveryUpgradeNeeded`). */
   upgradeRecovery(kit: string): Promise<{ ok: true }>;
+  /** The device notes kept (encrypted) in this browser: JSON, or "" if none. */
+  readNotes(): Promise<{ json: string }>;
+  writeNotes(json: string): Promise<{ ok: true }>;
+  /** Step 1 of replacing the recovery key: checks `oldKit` and returns the new one to show. Nothing is sent yet. */
+  prepareNewRecoveryKey(oldKit: string): Promise<{ kit: string }>;
+  /** Step 2, once the new key is saved: retires the old one, rotates the account keys, moves the backup. */
+  publishNewRecoveryKey(): Promise<{ ok: true }>;
+  /** Drops what `prepareNewRecoveryKey` made, if it wasn't published. */
+  cancelNewRecoveryKey(): Promise<{ ok: true }>;
   /** Rejects, with the reason, unless `kit` is this account's recovery key. */
   checkRecoveryKit(kit: string): Promise<{ ok: true }>;
   /** Loads the next page of the session index (older than what's loaded). */

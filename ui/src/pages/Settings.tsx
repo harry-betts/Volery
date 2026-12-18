@@ -1,9 +1,9 @@
-import { RefreshCw, Bell, CheckCircle2, Download, History, Info, KeyRound, Link2, LogOut, Monitor, Palette, Trash2 } from "lucide-react";
+import { RefreshCw, Bell, Check, CheckCircle2, Copy, Download, History, Info, KeyRound, Link2, LogOut, Monitor, Palette, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Badge, Button, Field, Modal, PageHeader, Spinner, inputClass } from "../components/ui";
-import { isIOS, isTouch } from "../lib/ios";
-import { appVersion, isApp, isDesktop, newerThan, thisClient } from "../lib/desktop";
+import { isIOS, isTouch, shareTextFile } from "../lib/ios";
+import { appVersion, isApp, isDesktop, newerThan, saveRecoveryKit, serverOrigin, thisClient } from "../lib/desktop";
 import { NOTIFICATION_KINDS, desktopNotificationsOn, notificationKindOn, setDesktopNotifications, setNotificationKind } from "../lib/desktopNotifications";
 import { core } from "../core";
 import { installUpdate, useDesktopUpdate } from "../lib/desktopUpdate";
@@ -21,9 +21,34 @@ const RETENTION = [
   { days: 365, label: "1 year" },
 ];
 
+/** Which kinds of notification to get. */
+function NotificationChoices() {
+  const [kinds, setKinds] = useState(() => Object.fromEntries(NOTIFICATION_KINDS.map((k) => [k.id, notificationKindOn(k.id)])));
+  return (
+    <details className="text-[14px]">
+      <summary className="cursor-pointer text-muted hover:text-fg">Choose which</summary>
+      <div className="mt-2 flex flex-col gap-2">
+        {NOTIFICATION_KINDS.map((k) => (
+          <label key={k.id} className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              className="accent-[var(--accent)]"
+              checked={kinds[k.id]}
+              onChange={(e) => {
+                setNotificationKind(k.id, e.target.checked);
+                setKinds({ ...kinds, [k.id]: e.target.checked });
+              }}
+            />
+            {k.label}
+          </label>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function DesktopNotificationsCard() {
   const [on, setOn] = useState(desktopNotificationsOn);
-  const [kinds, setKinds] = useState(() => Object.fromEntries(NOTIFICATION_KINDS.map((k) => [k.id, notificationKindOn(k.id)])));
   const run = (next: boolean) => {
     setDesktopNotifications(next);
     setOn(next);
@@ -38,25 +63,7 @@ function DesktopNotificationsCard() {
             <span className="flex-1 text-[14.5px]">On for this app.</span>
             <Button onClick={() => run(false)}>Turn off</Button>
           </div>
-          <details className="text-[14px]">
-            <summary className="cursor-pointer text-muted hover:text-fg">Choose which</summary>
-            <div className="mt-2 flex flex-col gap-2">
-              {NOTIFICATION_KINDS.map((k) => (
-                <label key={k.id} className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    className="accent-[var(--accent)]"
-                    checked={kinds[k.id]}
-                    onChange={(e) => {
-                      setNotificationKind(k.id, e.target.checked);
-                      setKinds({ ...kinds, [k.id]: e.target.checked });
-                    }}
-                  />
-                  {k.label}
-                </label>
-              ))}
-            </div>
-          </details>
+          <NotificationChoices />
         </div>
       ) : (
         <Button variant="primary" onClick={() => run(true)}>
@@ -220,12 +227,15 @@ function NotificationsCard() {
       ) : on === null || serverKey === undefined ? (
         <Spinner />
       ) : on ? (
-        <div className="flex items-center gap-3">
-          <CheckCircle2 className="size-[18px] text-ok" />
-          <span className="flex-1 text-[14.5px]">On for this browser.</span>
-          <Button disabled={busy} onClick={() => void run(false)}>
-            Turn off
-          </Button>
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center gap-3">
+            <CheckCircle2 className="size-[18px] text-ok" />
+            <span className="flex-1 text-[14.5px]">On for this browser.</span>
+            <Button disabled={busy} onClick={() => void run(false)}>
+              Turn off
+            </Button>
+          </div>
+          <NotificationChoices />
         </div>
       ) : (
         <Button variant="primary" disabled={busy} onClick={() => void run(true)}>
@@ -331,9 +341,12 @@ function RecoveryCard({
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   return (
     <Card title="Recovery key" icon={KeyRound}>
-      <p className="text-[14px] leading-relaxed text-fg-soft">If you lose your recovery key and every browser and app you've linked, you lose your account. It can't be reset.</p>
+      <p className="text-[14px] leading-relaxed text-fg-soft">
+        If you lose your recovery key and every browser and app you've linked, you lose your account. If it might have leaked, replace it.
+      </p>
       <div className="mt-3 flex items-center gap-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[13.5px]">
         {browsers > 1 ? <CheckCircle2 className="size-4 shrink-0 text-ok" /> : <KeyRound className="size-4 shrink-0 text-warn" />}
         <span className="flex-1">
@@ -349,11 +362,19 @@ function RecoveryCard({
       </div>
 
       {!upgradeNeeded && (
-        <button type="button" className="mt-3 text-[13.5px] text-muted underline-offset-2 hover:text-fg hover:underline" onClick={() => setChecking(true)}>
-          Check that the key you saved works
-        </button>
+        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1">
+          <button type="button" className="text-[13.5px] text-muted underline-offset-2 hover:text-fg hover:underline" onClick={() => setChecking(true)}>
+            Check that the key you saved works
+          </button>
+          {admin && (
+            <button type="button" className="text-[13.5px] text-muted underline-offset-2 hover:text-fg hover:underline" onClick={() => setReplacing(true)}>
+              Replace the recovery key
+            </button>
+          )}
+        </div>
       )}
       {checking && <CheckRecoveryKey onClose={() => setChecking(false)} />}
+      {replacing && <ReplaceRecoveryKey onClose={() => setReplacing(false)} />}
 
       {admin && upgradeNeeded && (
         <div className="mt-4 rounded-lg border border-warn/40 bg-warn-soft px-3 py-3">
@@ -410,6 +431,128 @@ function RecoveryCard({
         </div>
       )}
     </Card>
+  );
+}
+
+/** Replaces the recovery key: the current one retires itself, and the account keys change so a copy
+ * of the old backup opens nothing current. The new key is shown and must be saved before anything is sent. */
+function ReplaceRecoveryKey({ onClose }: { onClose: () => void }) {
+  const [old, setOld] = useState("");
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const accountId = useStore((s) => s.me?.accountId ?? "");
+  const close = () => {
+    if (fresh) void core.cancelNewRecoveryKey().catch(() => {});
+    onClose();
+  };
+  const download = () => {
+    const text = `Volery recovery kit\n\nAccount: ${accountId}\nServer: ${serverOrigin()}\n\nRecovery key:\n${fresh}\n\nAnyone with this key can read your Volery history. Keep it offline.\n`;
+    if (isIOS) return void shareTextFile("volery-recovery-kit.txt", text).catch((e) => toast(`Couldn't share the file: ${String(e)}`, "error"));
+    if (isDesktop) return void saveRecoveryKit(text).catch((e) => toast(`Couldn't save the file: ${String(e)}`, "error"));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = "volery-recovery-kit.txt";
+    a.click();
+  };
+  if (!fresh) {
+    return (
+      <Modal title="Replace your recovery key" onClose={close}>
+        <form
+          className="flex flex-col gap-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setError(null);
+            setWorking(true);
+            core
+              .prepareNewRecoveryKey(old.trim())
+              .then(
+                (r) => setFresh(r.kit),
+                (err) => setError(errText(err)),
+              )
+              .finally(() => setWorking(false));
+          }}
+        >
+          <p className="text-[14.5px] leading-relaxed text-fg-soft">
+            Enter the key you have now. It stops working, and you get a new one to save. Your account's keys change too, so anyone who copied the old key learns nothing new.
+          </p>
+          <p className="text-[13.5px] leading-relaxed text-muted">Update your devices first: ones running Volery older than 0.1.18 won't accept the change.</p>
+          <RecoveryKeyInput value={old} onChange={setOld} disabled={working} autoFocus />
+          {error && <p className="text-[14px] text-danger">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" onClick={close}>
+              Cancel
+            </Button>
+            <Button variant="primary" type="submit" disabled={working || kitLength(old) !== KIT_CHARS}>
+              {working ? <Spinner /> : "Continue"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    );
+  }
+  return (
+    <Modal title="Save your new recovery key" onClose={close}>
+      <div className="flex flex-col gap-3">
+        <p className="text-[14.5px] leading-relaxed text-fg-soft">Nothing has changed yet. Your old key keeps working until you press Replace, so save this one first.</p>
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <code className="block select-all text-center text-[16px] leading-[1.9] tracking-[0.05em] text-fg">{fresh}</code>
+        </div>
+        <div className="flex gap-2">
+          <Button
+            onClick={() =>
+              void navigator.clipboard.writeText(fresh).then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1500);
+              })
+            }
+          >
+            {copied ? <Check className="size-4" /> : <Copy className="size-4" />} {copied ? "Copied" : "Copy"}
+          </Button>
+          <Button onClick={download}>
+            <Download className="size-4" /> {isIOS ? "Save to Files" : "Download as a file"}
+          </Button>
+        </div>
+        <label className="flex cursor-pointer items-start gap-3 text-[14.5px]">
+          <input type="checkbox" className="mt-1 size-4 shrink-0 accent-[var(--accent)]" checked={saved} onChange={(e) => setSaved(e.target.checked)} />
+          <span>I've stored this key somewhere safe.</span>
+        </label>
+        {error && <p className="text-[14px] text-danger">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" disabled={working} onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!saved || working}
+            onClick={() => {
+              setError(null);
+              setWorking(true);
+              core.publishNewRecoveryKey().then(
+                () => {
+                  toast("Recovery key replaced. The old one no longer works.");
+                  onClose();
+                },
+                (err) => {
+                  setError(errText(err));
+                  setWorking(false);
+                },
+              );
+            }}
+          >
+            {working ? (
+              <>
+                <Spinner /> Replacing…
+              </>
+            ) : (
+              "Replace the recovery key"
+            )}
+          </Button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

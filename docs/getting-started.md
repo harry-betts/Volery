@@ -25,7 +25,7 @@ This starts Volery and [Caddy](https://caddyserver.com), which gets the HTTPS ce
 1. Open `https://volery.example.com` and choose **Create an account**. Do it straight away: only the first person to sign up gets an account.
 2. Volery shows your **recovery key**. Save it, for example in a password manager.
 
-> **If you lose every browser you use Volery in, the recovery key is the only way back in.** It can't be reset.
+> **If you lose every browser you use Volery in, the recovery key is the only way back in.** If you lose it, nobody can get you back in; if it might have leaked, replace it in Settings (you need the old key to do that).
 
 ## 4. Add your first device
 

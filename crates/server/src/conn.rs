@@ -498,6 +498,7 @@ impl Conn {
                 has_accounts: self.st.db.has_accounts().map_err(internal)?,
                 release_key: self.st.config.release_key.clone(),
                 push_key: self.st.vapid.as_ref().map(|v| v.public_key()),
+                time: Some(crate::db::now_ms() as u64),
             }),
             Request::RegisterPush { endpoint: url } => {
                 let (account, client) = self.client()?;
@@ -626,7 +627,7 @@ impl Conn {
                 }
                 Ok(Response::Ok)
             }
-            Request::UpdateBackup { backup_id, backup } => {
+            Request::UpdateBackup { backup_id, backup, replaces } => {
                 let (account, endpoint) = self.client()?;
                 let (r, _) = self.st.roster(&account).ok_or_else(|| err("not_found", "The server has no record of this account."))?;
                 if !r.is_admin(&endpoint) {
@@ -635,8 +636,8 @@ impl Conn {
                 if backup.len() > 64 * 1024 {
                     return Err(err("invalid", "The recovery backup sent to the server isn't valid."));
                 }
-                // The id comes from the recovery kit, which never changes.
-                if !self.st.db.update_backup(&account, &backup_id, &backup).map_err(internal)? {
+                // The id comes from the recovery kit: it changes only when the kit is replaced.
+                if !self.st.db.update_backup(&account, &backup_id, &backup, replaces.as_deref()).map_err(internal)? {
                     return Err(err("invalid", "This backup doesn't match this account's recovery key."));
                 }
                 Ok(Response::Ok)

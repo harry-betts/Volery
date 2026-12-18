@@ -147,6 +147,21 @@ async function saveClient() {
   const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await wrapKey(), client.export() as BufferSource);
   await kvSet("client", { iv, ct, server: serverUrl, v: 1 });
 }
+/** Text kept in this browser's storage, encrypted like the keys (device notes). */
+async function secretSet(name: string, text: string) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await wrapKey(), new TextEncoder().encode(text));
+  await kvSet(`secret-${name}`, { iv, ct });
+}
+async function secretGet(name: string): Promise<string | undefined> {
+  const s = await kvGet<{ iv: Uint8Array; ct: ArrayBuffer }>(`secret-${name}`);
+  if (!s) return undefined;
+  try {
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: s.iv as BufferSource }, await wrapKey(), s.ct));
+  } catch {
+    return undefined;
+  }
+}
 async function loadClient(): Promise<boolean> {
   const s = await kvGet<{ iv: Uint8Array; ct: ArrayBuffer; server: string }>("client");
   if (!s) return false;
@@ -721,6 +736,18 @@ async function connect() {
     releaseKey = (info.releaseKey as string | null) ?? null;
     setPushKey((info.pushKey as string | null) ?? null);
     serverVersion = (info.version as string | null) ?? null;
+    // A clock that's far off makes devices refuse this browser's requests as too old (or ignore new ones).
+    const serverTime = info.time as number | null | undefined;
+    if (serverTime) {
+      const off = serverTime - Date.now();
+      if (Math.abs(off) > 10 * 60_000) {
+        const mins = Math.round(Math.abs(off) / 60_000);
+        emit({
+          type: "warning",
+          message: `This device's clock is about ${mins >= 120 ? `${Math.round(mins / 60)} hours` : `${mins} minutes`} ${off > 0 ? "behind" : "ahead of"} the server's, so your devices may ignore what you send. Turn on automatic time in this device's settings.`,
+        });
+      }
+    }
     await at(rosterChange(() => refreshRoster(true)));
     const p = await at(requestOn(on, (id) => Client.frameSimple(id, "presence")));
     setPresence(p.online as string[]);
@@ -1048,6 +1075,35 @@ const methods: RpcMethods = {
     // Re-seals the backup to the recovery key and gives the other browsers a
     // keyring without the old backup key; retried on every connect if it fails.
     await handoff().catch(() => {});
+    return { ok: true };
+  },
+
+  async readNotes() {
+    await ready;
+    return { json: (await secretGet("notes")) ?? "" };
+  },
+
+  async writeNotes(json) {
+    await ready;
+    await secretSet("notes", json);
+    return { ok: true };
+  },
+
+  async prepareNewRecoveryKey(oldKit) {
+    return { kit: client!.prepareReplaceRecovery(oldKit) };
+  },
+
+  async publishNewRecoveryKey() {
+    // Like removing a browser: the rotated keys are saved first, then the roster goes out,
+    // then the handoff gives the other browsers the keys and the server the new backup.
+    await saveClient();
+    await rosterChange(() => publishRoster((id) => client!.framePendingRoster(id)));
+    await handoff().catch(() => {});
+    return { ok: true };
+  },
+
+  async cancelNewRecoveryKey() {
+    client?.discardRoster();
     return { ok: true };
   },
 

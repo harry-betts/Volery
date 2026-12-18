@@ -325,6 +325,22 @@ impl AppState {
         }
     }
 
+    /// Disconnects accounts that were deleted from the database (by `delete-account`,
+    /// run while this server was up) and forgets what it cached for them.
+    pub fn drop_deleted_accounts(&self) -> usize {
+        let Ok(existing) = self.db.accounts() else { return 0 };
+        let gone: Vec<Id> = lock(&self.online).by_account.keys().filter(|a| !existing.contains(a)).copied().collect();
+        for account in &gone {
+            tracing::info!(account = %hex::encode(account), "account deleted: closing its connections");
+            for o in lock(&self.online).by_endpoint.iter().filter(|(k, _)| k.0 == *account).flat_map(|(_, v)| v) {
+                o.kill.notify_one();
+            }
+            lock(&self.rosters).remove(account);
+            lock(&self.usage).remove(account);
+        }
+        gone.len()
+    }
+
     /// Open connections, for metrics.
     pub fn online_count(&self) -> usize {
         lock(&self.online).by_endpoint.values().map(Vec::len).sum()

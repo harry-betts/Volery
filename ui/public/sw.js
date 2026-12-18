@@ -5,6 +5,45 @@
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
+// Which kinds of notification this person turned off (set from Settings; the page can't
+// share localStorage with this worker, so it keeps them in IndexedDB).
+function prefsDb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("volery-sw", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("kv");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function kindsOff() {
+  try {
+    const db = await prefsDb();
+    return await new Promise((resolve) => {
+      const q = db.transaction("kv").objectStore("kv").get("off");
+      q.onsuccess = () => resolve(Array.isArray(q.result) ? q.result : []);
+      q.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
+async function setKindsOff(off) {
+  const db = await prefsDb();
+  await new Promise((resolve, reject) => {
+    const t = db.transaction("kv", "readwrite");
+    t.objectStore("kv").put(off, "off");
+    t.oncomplete = resolve;
+    t.onerror = () => reject(t.error);
+  });
+}
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "volery-notification-kinds" && Array.isArray(event.data.off)) event.waitUntil(setKindsOff(event.data.off.map(String)));
+});
+/** What a device's notification is about, from its tag (a: approval, r: finished, else a problem). */
+function kindOf(tag) {
+  return tag.startsWith("a") ? "approval" : tag.startsWith("r") ? "finished" : "problem";
+}
+
 self.addEventListener("push", (event) => {
   event.waitUntil(
     (async () => {
@@ -14,6 +53,7 @@ self.addEventListener("push", (event) => {
       } catch {
         return;
       }
+      if ((await kindsOff()).includes(kindOf(String(n.tag || "")))) return;
       // Don't interrupt someone who's looking at Volery right now.
       const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
       if (windows.some((w) => w.visibilityState === "visible" && w.focused)) return;

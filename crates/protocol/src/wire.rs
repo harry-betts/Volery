@@ -227,6 +227,9 @@ pub enum Request {
         /// New backup.
         #[serde(with = "serde_bytes")]
         backup: Vec<u8>,
+        /// The id it had before, when the recovery key was replaced (the id then changes).
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "serde_bytes")]
+        replaces: Option<Vec<u8>>,
     },
     /// Who is online right now.
     Presence,
@@ -273,6 +276,9 @@ pub enum Response {
         /// VAPID public key (base64url) for `PushManager.subscribe`, if push is available.
         #[serde(default)]
         push_key: Option<String>,
+        /// The server's clock (ms since 1970), so a client can tell its own is wrong.
+        #[serde(default)]
+        time: Option<u64>,
     },
     /// Account settings.
     Settings {
@@ -519,7 +525,7 @@ mod roundtrip_all {
         let reqs = vec![
             Request::LinkComplete { link_id: [3; 16], wrapped_keyring: b.clone() },
             Request::LinkOffer { link_id: [1; 16], endpoint: [2; 16], sig_pk: b.clone(), kem_pk: b.clone(), mac: b.clone() },
-            Request::UpdateBackup { backup_id: b.clone(), backup: b.clone() },
+            Request::UpdateBackup { backup_id: b.clone(), backup: b.clone(), replaces: None },
             Request::FetchBackup { backup_id: b.clone() },
             Request::Auth { sig: b.clone() },
         ];

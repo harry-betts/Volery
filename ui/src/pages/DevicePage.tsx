@@ -1,4 +1,4 @@
-import { isApp } from "../lib/desktop";
+import { isDesktop, saveTextFile } from "../lib/desktop";
 import type { AgentOption } from "../generated/AgentOption";
 import { labelChoices, optionName, rank } from "../lib/agentOptions";
 import clsx from "clsx";
@@ -29,7 +29,7 @@ import { ChatChanges, ChatItems, Composer, KeepDraft, type Resend, sendPrompt, c
 import { ChangesPanel, FolderPicker } from "../components/DeviceTools";
 import { BackButton } from "../components/BackButton";
 import { SignIn } from "../components/SignIn";
-import { isTouch, newChatPath, usePhone } from "../lib/ios";
+import { isIOS, isTouch, newChatPath, shareTextFile, usePhone } from "../lib/ios";
 import { TerminalView } from "../components/TerminalView";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
@@ -729,15 +729,19 @@ function saveChat(session: SessionState, who: string) {
     else if (it.kind === "agent") parts.push(`## Agent\n\n${it.text}`);
     else if (it.kind === "tool") parts.push(`> ${it.title} (${it.status})`);
   }
-  const url = URL.createObjectURL(new Blob([parts.join("\n\n") + "\n"], { type: "text/markdown" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${
+  const text = parts.join("\n\n") + "\n";
+  const file = `${
     (session.title || "chat")
       .replace(/[^\p{L}\p{N} _-]+/gu, "")
       .trim()
       .slice(0, 60) || "chat"
   }.md`;
+  if (isIOS) return void shareTextFile(file, text).catch((e) => toast(`Couldn't share the file: ${String(e)}`, "error"));
+  if (isDesktop) return void saveTextFile(file, text).catch((e) => toast(`Couldn't save the file: ${String(e)}`, "error"));
+  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = file;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -859,7 +863,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
               )
             )}
             {changes && <ChangesPanel device={session.device} cwd={session.cwd} onClose={() => setChanges(false)} />}
-            {!isApp && !phone && session.items.length > 0 && (
+            {session.items.length > 0 && (
               <Button
                 size="icon"
                 variant="ghost"

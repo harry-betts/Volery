@@ -204,8 +204,8 @@ let state: State = {
   enrolPending: [],
   toasts: [],
   removed: false,
-  notes: JSON.parse(localStorage.getItem("volery-notes") ?? "{}"),
-  noteAt: JSON.parse(localStorage.getItem("volery-notes-at") ?? "{}"),
+  notes: {},
+  noteAt: {},
   seen: loadSeen(),
 };
 
@@ -284,10 +284,36 @@ function unshownInput(args: unknown, summary: string): string | undefined {
   return JSON.stringify(raw, null, 2);
 }
 
+/** Notes are kept encrypted with the browser's keys (not in plain localStorage). */
 function saveNotes(notes: Record<string, string>, noteAt: Record<string, number>) {
-  localStorage.setItem("volery-notes", JSON.stringify(notes));
-  localStorage.setItem("volery-notes-at", JSON.stringify(noteAt));
+  void core.writeNotes(JSON.stringify({ notes, noteAt })).catch(() => {});
 }
+
+/** Loads the saved notes (and moves ones an older version left in localStorage). */
+async function loadSavedNotes() {
+  const legacy = {
+    notes: JSON.parse(localStorage.getItem("volery-notes") ?? "{}") as Record<string, string>,
+    noteAt: JSON.parse(localStorage.getItem("volery-notes-at") ?? "{}") as Record<string, number>,
+  };
+  let saved = { notes: {} as Record<string, string>, noteAt: {} as Record<string, number> };
+  try {
+    const { json } = await core.readNotes();
+    if (json) saved = JSON.parse(json);
+  } catch {
+    return;
+  }
+  setState((s) => {
+    const notes = { ...legacy.notes, ...saved.notes };
+    const noteAt = { ...legacy.noteAt, ...saved.noteAt };
+    // What was typed since startup wins.
+    for (const [d, text] of Object.entries(s.notes)) if ((s.noteAt[d] ?? 0) >= (noteAt[d] ?? 0)) ((notes[d] = text), (noteAt[d] = s.noteAt[d] ?? 0));
+    saveNotes(notes, noteAt);
+    return { notes, noteAt };
+  });
+  localStorage.removeItem("volery-notes");
+  localStorage.removeItem("volery-notes-at");
+}
+void loadSavedNotes();
 
 let notesTimer: ReturnType<typeof setTimeout> | null = null;
 /** Shares this browser's notes with your other browsers (debounced). */

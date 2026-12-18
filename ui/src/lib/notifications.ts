@@ -2,6 +2,7 @@
 // keeping the devices' copy of this browser's push subscription current.
 
 import { core, onCoreEvent } from "../core";
+import { shareKindsWithServiceWorker } from "./desktopNotifications";
 
 const supported = typeof navigator !== "undefined" && "serviceWorker" in navigator && typeof window !== "undefined" && "PushManager" in window;
 
@@ -108,6 +109,7 @@ export async function enablePush(serverKey: string): Promise<void> {
   }
   const j = sub.toJSON();
   if (!j.keys?.p256dh || !j.keys.auth) throw new Error("Couldn't turn on notifications. Try again.");
+  void shareKindsWithServiceWorker();
   await core.pushSubscribed({ endpoint: sub.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth });
 }
 

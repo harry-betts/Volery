@@ -290,7 +290,7 @@ VOLERY_DB=/var/lib/volery/volery.db volery-server accounts
 VOLERY_DB=/var/lib/volery/volery.db volery-server delete-account <id>
 ```
 
-Stop the server before deleting an account, or restart it straight after: a running server keeps that account's connections open until then.
+You can run this while the server is up: it closes that account's open connections within about 15 seconds.
 
 With Docker:
 

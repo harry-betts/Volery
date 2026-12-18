@@ -202,6 +202,8 @@ pub(crate) struct Daemon {
     /// RPC ids whose answer is encrypted to the asking browser alone.
     /// Scheduled checks that are due and waiting for a free chat, by id: since when.
     checks_due: HashMap<String, (u64, u64)>,
+    /// Whether people were told that this device's clock is far from the server's.
+    clock_warned: bool,
     /// Whether people were told that `schedules.json` can't be read.
     checks_file_warned: bool,
     pub(crate) private_replies: std::collections::HashSet<(Id, String)>,
@@ -315,6 +317,7 @@ impl Daemon {
             conn: None,
             checks_due: HashMap::new(),
             checks_file_warned: false,
+            clock_warned: false,
             private_replies: Default::default(),
             seen,
             flush_after: None,
@@ -795,7 +798,38 @@ impl Daemon {
         self.flush().await;
         self.publish_status().await;
         self.publish_sessions().await;
+        self.check_clock().await;
         Ok(rx)
+    }
+
+    /// Asks the server for the account's device list without signing in (a device that was
+    /// removed while off can't sign in), and acts on it if it shows this device was removed.
+    async fn look_for_removal(&mut self) {
+        let Ok((conn, _rx)) = Connection::connect(&self.state.server).await else { return };
+        if let Ok(volery_protocol::wire::Response::Roster { chain }) = conn.request(Request::GetRosterFor { account: self.account }).await {
+            self.adopt_chain(chain).await;
+        }
+    }
+
+    /// Compares this device's clock with the server's, and says so once if they're far apart:
+    /// a device with the wrong time has its messages refused as too old, or ignores new ones.
+    async fn check_clock(&mut self) {
+        let Some(conn) = self.conn.as_ref() else { return };
+        let Ok(volery_protocol::wire::Response::Info { time: Some(server), .. }) = conn.request(Request::Info).await else { return };
+        let off = server as i64 - volery_core::now_ms() as i64;
+        if off.unsigned_abs() > 10 * 60_000 {
+            if !self.clock_warned {
+                self.clock_warned = true;
+                let mins = off.abs() / 60_000;
+                let why = format!("This device's clock is about {mins} minutes {} the server's. Messages to and from it may be ignored until the time is fixed (turn on automatic time).", if off > 0 { "behind" } else { "ahead of" });
+                tracing::error!("{why}");
+                let url = format!("/device/{}/settings", hex(&self.me.id));
+                let title = format!("{}: clock is wrong", self.device_name());
+                self.notify(&title, &why, &url, "clockoff", true).await;
+            }
+        } else {
+            self.clock_warned = false;
+        }
     }
 
     async fn adopt_chain(&mut self, chain: Vec<SignedRoster>) {
@@ -919,6 +953,10 @@ impl Daemon {
                     // with the wrong database, or a hostile one, must not be able to delete its keys.
                     Err(e) if e.contains("revoked") || e.contains("unknown account") => {
                         let since = *refused_since.get_or_insert_with(tokio::time::Instant::now);
+                        // Removed while it was off? The account's signed device list says so, and
+                        // the server will hand that over without signing in; the same checks as
+                        // always decide whether to believe it.
+                        self.look_for_removal().await;
                         tracing::error!("the server says this device isn't part of the account ({e}). Its keys are kept and it will keep trying. If you removed it on purpose, run `voleryd leave` here; if not, check that the server is using the right database.");
                         // Nobody can watch or stop its agents meanwhile, so they don't keep running.
                         if since.elapsed() >= Duration::from_secs(600) && !self.sessions.is_empty() {

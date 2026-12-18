@@ -210,9 +210,13 @@ impl Db {
     }
 
     /// Replaces the account's backup blob. The backup id comes from the recovery
-    /// kit and never changes: returns false (nothing written) if it differs.
-    pub fn update_backup(&self, account: &Id, backup_id: &[u8], backup: &[u8]) -> DbResult<bool> {
-        let n = self.c().execute("UPDATE accounts SET backup = ?3 WHERE id = ?1 AND backup_id = ?2", params![account.to_vec(), backup_id, backup])?;
+    /// kit and changes only with a replaced kit: returns false (nothing written) if it differs.
+    pub fn update_backup(&self, account: &Id, backup_id: &[u8], backup: &[u8], replaces: Option<&[u8]>) -> DbResult<bool> {
+        // A replaced recovery key brings a new id; sending it again after it took is fine.
+        let n = match replaces {
+            Some(old) => self.c().execute("UPDATE accounts SET backup = ?3, backup_id = ?2 WHERE id = ?1 AND (backup_id = ?4 OR backup_id = ?2)", params![account.to_vec(), backup_id, backup, old])?,
+            None => self.c().execute("UPDATE accounts SET backup = ?3 WHERE id = ?1 AND backup_id = ?2", params![account.to_vec(), backup_id, backup])?,
+        };
         Ok(n == 1)
     }
 

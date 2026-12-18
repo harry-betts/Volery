@@ -168,7 +168,9 @@ export function Onboarding() {
           </Button>
         }
       >
-        <AuthTitle sub="If you lose this key and every browser and app you're signed in on, you lose your account. It can't be reset.">Save your recovery key</AuthTitle>
+        <AuthTitle sub="If you lose this key and every browser and app you're signed in on, you lose your account. Keep it safe; you can replace it later in Settings.">
+          Save your recovery key
+        </AuthTitle>
         <div className="mt-6 rounded-xl border border-border bg-surface p-5 phone:px-4">
           <code className="block select-all text-center text-[17px] leading-[1.9] tracking-[0.06em] text-fg phone:text-[16px] phone:tracking-[0.04em]">{created.kit}</code>
         </div>

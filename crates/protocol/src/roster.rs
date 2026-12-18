@@ -275,8 +275,14 @@ impl SignedRoster {
         // The recovery entry is the account's: it comes with the genesis and
         // only the kit can retire it. Otherwise an admin browser could swap in
         // a recovery key it holds, read every later backup and sign itself back in.
-        if r.entries.iter().any(|e| e.role == Role::Recovery && !prev.entries.iter().any(|old| old.id == e.id)) {
+        // The one way to get a new one: the current kit retires itself in the same version
+        // and names its successor (a replaced kit). An admin browser can't.
+        let retired_by_itself = prev.live(Role::Recovery).any(|old| self.signer == old.id && r.entries.iter().any(|e| e.id == old.id && e.revoked));
+        if r.entries.iter().any(|e| e.role == Role::Recovery && !prev.entries.iter().any(|old| old.id == e.id)) && !retired_by_itself {
             return Err(Error::Invalid("a recovery key can't be added after the account was created"));
+        }
+        if r.live(Role::Recovery).count() > 1 {
+            return Err(Error::Invalid("an account has one recovery key"));
         }
         for old in prev.live(Role::Recovery) {
             if r.entries.iter().any(|e| e.id == old.id && e.revoked) && self.signer != old.id {

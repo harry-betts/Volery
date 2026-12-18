@@ -114,7 +114,7 @@ async fn main() -> state::anyhow_like::Result<()> {
             if !existing()?.delete_account(&id)? {
                 return Err("there's no account with that id".into());
             }
-            println!("Deleted the account and everything stored for it. Restart the server if it was running.");
+            println!("Deleted the account and everything stored for it. A running server drops its connections within a minute.");
             if existing()?.accounts()?.is_empty() && std::env::var("VOLERY_SIGNUP").map_or(true, |v| v == "first") {
                 println!("warning: that was the last account, and VOLERY_SIGNUP is \"first\": the next person to open this server can create an account on it.");
             }
@@ -166,6 +166,16 @@ async fn main() -> state::anyhow_like::Result<()> {
             {
                 tracing::info!(sessions = n, "retention: deleted expired sessions");
             }
+        }
+    });
+    // `delete-account` runs in another process: connections of a deleted account end within seconds.
+    let watcher = st.clone();
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            t.tick().await;
+            let st = watcher.clone();
+            let _ = tokio::task::spawn_blocking(move || st.drop_deleted_accounts()).await;
         }
     });
     let listener = tokio::net::TcpListener::bind(listen).await?;

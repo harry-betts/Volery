@@ -85,6 +85,10 @@ export function saveRecoveryKit(text: string): Promise<boolean> {
   return tauri!.invoke<boolean>("save_recovery_kit", { text });
 }
 
+export function saveTextFile(name: string, text: string): Promise<boolean> {
+  return tauri!.invoke<boolean>("save_text_file", { name, text });
+}
+
 export function nativeNotify(title: string, body: string, path: string): Promise<void> {
   return tauri!.invoke("notify", { title, body, path });
 }

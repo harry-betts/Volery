@@ -33,6 +33,18 @@ export function notificationKindOn(kind: NotificationKind) {
 export function setNotificationKind(kind: NotificationKind, on: boolean) {
   if (on) localStorage.removeItem(`${KEY}:${kind}`);
   else localStorage.setItem(`${KEY}:${kind}`, "off");
+  void shareKindsWithServiceWorker();
+}
+
+/** Web notifications arrive in the service worker, which can't read localStorage: tell it what's off. */
+export async function shareKindsWithServiceWorker() {
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration("/sw.js");
+    const off = NOTIFICATION_KINDS.filter((k) => !notificationKindOn(k.id)).map((k) => k.id);
+    (reg?.active ?? reg?.waiting)?.postMessage({ type: "volery-notification-kinds", off });
+  } catch {
+    // No service worker: nothing to tell.
+  }
 }
 
 /** After connecting, devices report what was already going on: not news. */

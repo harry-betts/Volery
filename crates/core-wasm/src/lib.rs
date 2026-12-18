@@ -88,6 +88,9 @@ struct Stored {
     /// The other browsers and the recovery backup still need the current keyring.
     #[serde(default)]
     handoff: bool,
+    /// The backup's id before the recovery key was replaced, until the server has the new one.
+    #[serde(default, with = "serde_bytes")]
+    backup_replaces: Vec<u8>,
 }
 
 /// One browser profile's view of the account.
@@ -116,6 +119,8 @@ pub struct Client {
     /// Bumped whenever `handoff` is set: a handoff that started before a newer
     /// rotation doesn't clear the flag for it (see `handoffDone`).
     handoff_seq: u32,
+    /// See [`Stored`].
+    backup_replaces: Vec<u8>,
     /// Set right after account creation until the server confirms.
     genesis: Option<(Vec<u8>, Vec<u8>, SignedRoster)>,
     recovery_kit: Option<String>,
@@ -196,6 +201,7 @@ impl Client {
             roster_mark: Some((a.roster.version, a.signed.digest())),
             handoff: false,
             handoff_seq: 0,
+            backup_replaces: vec![],
         })
     }
 
@@ -222,6 +228,7 @@ impl Client {
             roster_mark,
             handoff: s.handoff,
             handoff_seq: 0,
+            backup_replaces: s.backup_replaces,
             genesis: None,
             recovery_kit: None,
         })
@@ -238,6 +245,7 @@ impl Client {
             pending_keyring: self.pending_keyring.as_ref().map(|k| k.export()).unwrap_or_default(),
             pending_version: self.pending_version,
             handoff: self.handoff,
+            backup_replaces: self.backup_replaces.clone(),
         })
     }
 
@@ -425,6 +433,7 @@ impl Client {
         if self.pending_keyring.is_some() && r.version < self.pending_version {
             self.pending_keyring = None;
             self.pending = None;
+            self.backup_replaces.clear();
         }
     }
 
@@ -464,6 +473,7 @@ impl Client {
             return false;
         }
         self.handoff = false;
+        self.backup_replaces.clear();
         true
     }
 
@@ -595,6 +605,7 @@ impl Client {
             && self.pending_keyring.as_ref().is_some_and(|k| k.akk_pk.as_bytes().as_slice() == r.akk_pk.as_slice())
         {
             self.pending_keyring = None;
+            self.backup_replaces.clear();
         }
     }
 
@@ -630,6 +641,24 @@ impl Client {
         self.pending = Some((r, s));
         self.pending_keyring = Some(kr);
         Ok(())
+    }
+
+    /// Replacing the recovery key, step 1 (like `prepareRemoveBrowser`): the current kit
+    /// retires itself and names a new one, and the account keys rotate. Returns the new
+    /// kit's text: show it, make sure it's saved, then `framePendingRoster` and `commitRoster`.
+    #[wasm_bindgen(js_name = prepareReplaceRecovery)]
+    pub fn prepare_replace_recovery(&mut self, old_kit: &str) -> Result<String, JsError> {
+        self.check_no_unsettled_removal()?;
+        let (prev, prev_s) = (self.roster.as_ref().ok_or_else(no_list)?, self.chain.last().ok_or_else(no_list)?);
+        if !prev.is_admin(&self.me.id) {
+            return Err(JsError::new("Only an admin browser can replace the recovery key."));
+        }
+        let (r, s, kr, kit) = account::replace_recovery(old_kit, &self.keyring, prev_s, prev).map_err(js)?;
+        self.backup_replaces = self.keyring.backup_id.clone();
+        self.pending_version = r.version;
+        self.pending = Some((r, s));
+        self.pending_keyring = Some(kr);
+        Ok(kit.to_string())
     }
 
     /// Publishes the roster prepared by `prepareRemoveBrowser`.
@@ -802,7 +831,8 @@ impl Client {
     #[wasm_bindgen(js_name = frameUpdateBackup)]
     pub fn frame_update_backup(&self, rid: u32) -> Result<Vec<u8>, JsError> {
         let roster = self.roster.as_ref().ok_or_else(no_list)?;
-        Ok(frame(rid, Request::UpdateBackup { backup_id: self.keyring.backup_id.clone(), backup: account::seal_backup(&self.keyring, roster).map_err(js)? }))
+        let replaces = (!self.backup_replaces.is_empty()).then(|| self.backup_replaces.clone());
+        Ok(frame(rid, Request::UpdateBackup { backup_id: self.keyring.backup_id.clone(), backup: account::seal_backup(&self.keyring, roster).map_err(js)?, replaces }))
     }
 
     /// After a key rotation: the new keyring for the other (remaining) browsers,
@@ -1060,6 +1090,7 @@ impl LinkRequest {
             roster_mark: None,
             handoff: false,
             handoff_seq: 0,
+            backup_replaces: vec![],
             genesis: None,
             recovery_kit: None,
         })
@@ -1092,6 +1123,7 @@ pub fn recover_client(kit: &str, backup: &[u8]) -> Result<Client, JsError> {
         roster_mark: None,
         handoff: false,
         handoff_seq: 0,
+        backup_replaces: vec![],
         genesis: None,
         recovery_kit: None,
     })

@@ -65,6 +65,19 @@ async fn save_recovery_kit(app: AppHandle, text: String) -> Result<bool, String>
     Ok(true)
 }
 
+/// Asks where to save a text file (an exported chat) and writes it there. False if cancelled.
+#[tauri::command]
+async fn save_text_file(app: AppHandle, name: String, text: String) -> Result<bool, String> {
+    // Only a plain file name: the person picks the folder.
+    let name: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | '\0')).take(100).collect();
+    let Some(file) = app.dialog().file().set_file_name(&name).add_filter("Markdown", &["md"]).blocking_save_file() else {
+        return Ok(false);
+    };
+    let path = file.into_path().map_err(|e| e.to_string())?;
+    std::fs::write(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Links that may be handed to the system browser.
 fn open_outside(app: &AppHandle, url: &tauri::Url) {
     if matches!(url.scheme(), "https" | "http" | "mailto") {
@@ -92,7 +105,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![notify, save_recovery_kit, update::update_check, update::update_install])
+        .invoke_handler(tauri::generate_handler![notify, save_recovery_kit, save_text_file, update::update_check, update::update_install])
         .setup(|app| {
             // For testing updates from a terminal: install and exit, no window.
             #[cfg(debug_assertions)]

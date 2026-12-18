@@ -247,7 +247,7 @@ async fn link_recover_and_rotate() {
     // ---- the second browser removes the first; keys rotate -------------------------
     let (r3, s3, rotated) = remove_client(&second, &k2, &s2, &r2, &acct.identity.id).unwrap();
     b.request(Request::PublishRoster { roster: s3.clone() }).await.unwrap();
-    b.request(Request::UpdateBackup { backup_id: rotated.backup_id.clone(), backup: account::seal_backup(&rotated, &r3).unwrap() }).await.unwrap();
+    b.request(Request::UpdateBackup { backup_id: rotated.backup_id.clone(), backup: account::seal_backup(&rotated, &r3).unwrap(), replaces: None }).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(a.request(Request::Presence).await.is_err(), "removed browser still connected");
     // The removed browser can't sign rosters any more, even unauthenticated.
@@ -702,9 +702,9 @@ async fn session_index_says_when_more_remain() {
 async fn backup_is_protected() {
     let server = start_server().await;
     let f = fixture(&server, 0).await;
-    let e = f.client.request(Request::UpdateBackup { backup_id: vec![7; 32], backup: f.acct.backup.clone() }).await.unwrap_err();
+    let e = f.client.request(Request::UpdateBackup { backup_id: vec![7; 32], backup: f.acct.backup.clone(), replaces: None }).await.unwrap_err();
     assert!(e.to_string().contains("invalid"), "{e}");
-    f.client.request(Request::UpdateBackup { backup_id: f.acct.backup_id.clone(), backup: f.acct.backup.clone() }).await.unwrap();
+    f.client.request(Request::UpdateBackup { backup_id: f.acct.backup_id.clone(), backup: f.acct.backup.clone(), replaces: None }).await.unwrap();
     let teammate = Identity::generate().unwrap();
     let mut e = account::entry_for(&f.acct.keyring, Role::Client, teammate.id, teammate.sig_pk(), teammate.kem_pk_bytes(), "teammate").unwrap();
     e.admin = false;
@@ -712,8 +712,34 @@ async fn backup_is_protected() {
     f.client.request(Request::PublishRoster { roster: s2 }).await.unwrap();
     let (m, _) = Connection::connect(&server).await.unwrap();
     m.authenticate(f.acct.keyring.account, &teammate).await.unwrap();
-    let e = m.request(Request::UpdateBackup { backup_id: f.acct.backup_id.clone(), backup: vec![1; 100] }).await.unwrap_err();
+    let e = m.request(Request::UpdateBackup { backup_id: f.acct.backup_id.clone(), backup: vec![1; 100], replaces: None }).await.unwrap_err();
     assert!(e.to_string().contains("forbidden"), "{e}");
+}
+
+/// Replacing the recovery key moves the backup to the new kit's id; the old kit finds nothing.
+#[tokio::test]
+async fn replaced_recovery_key_moves_the_backup() {
+    let server = start_server().await;
+    let f = fixture(&server, 0).await;
+    let (r2, s2, kr, new_kit) = account::replace_recovery(&f.acct.recovery_kit, &f.acct.keyring, &f.signed, &f.roster).unwrap();
+    // The server applies the same rule as everyone: this roster is accepted.
+    f.client.request(Request::PublishRoster { roster: s2 }).await.unwrap();
+    let backup = account::seal_backup(&kr, &r2).unwrap();
+    // The id changes only for a request that names the old one.
+    let e = f.client.request(Request::UpdateBackup { backup_id: kr.backup_id.clone(), backup: backup.clone(), replaces: None }).await.unwrap_err();
+    assert!(e.to_string().contains("invalid"), "{e}");
+    let e = f.client.request(Request::UpdateBackup { backup_id: kr.backup_id.clone(), backup: backup.clone(), replaces: Some(vec![9; 32]) }).await.unwrap_err();
+    assert!(e.to_string().contains("invalid"), "{e}");
+    f.client.request(Request::UpdateBackup { backup_id: kr.backup_id.clone(), backup: backup.clone(), replaces: Some(f.acct.backup_id.clone()) }).await.unwrap();
+    // Sending it again (a retried handoff) is fine.
+    f.client.request(Request::UpdateBackup { backup_id: kr.backup_id.clone(), backup: backup.clone(), replaces: Some(f.acct.backup_id.clone()) }).await.unwrap();
+    let (anon, _) = Connection::connect(&server).await.unwrap();
+    let got = match anon.request(Request::FetchBackup { backup_id: account::backup_id_from_kit(&new_kit).unwrap() }).await.unwrap() {
+        volery_protocol::wire::Response::Backup { backup, .. } => backup,
+        r => panic!("{r:?}"),
+    };
+    assert!(account::open_backup(&new_kit, &got).is_ok());
+    assert!(anon.request(Request::FetchBackup { backup_id: f.acct.backup_id.clone() }).await.is_err());
 }
 
 /// Sign-up tokens: wrong guesses are limited server-wide, across connections.
