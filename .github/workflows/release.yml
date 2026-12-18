@@ -289,7 +289,9 @@ jobs:
           docker buildx imagetools create -t "$IMAGE:${{ needs.version.outputs.version }}" -t "$IMAGE:latest" $(printf "$IMAGE@sha256:%s " *)
           docker buildx imagetools inspect "$IMAGE:${{ needs.version.outputs.version }}"
 
-  # The desktop app (desktop/), not code-signed. Built alongside everything
+  # The desktop app (desktop/). Code-signed (and, on macOS, notarized) when the
+  # repository has the signing secrets listed in docs/releasing.md, and not
+  # otherwise; the workflow works either way. Built alongside everything
   # else as soon as the web app is ready. Each one is added to the release by
   # desktop-release as it finishes: the release never waits for them, and one
   # failing doesn't hold back the others.
@@ -322,11 +324,53 @@ jobs:
         with:
           name: bin-ui
           path: built
+      # Signing is only set up when the secrets exist; Tauri signs by itself
+      # from these variables (macOS) or from the config below (Windows).
+      - name: Code signing (macOS)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ] || [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+            echo "No Apple signing secrets: the macOS app is built unsigned."
+            exit 0
+          fi
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          # Notarization needs all three; without them the app is signed but not notarized.
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            for v in APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          else
+            echo "No notarization secrets: the macOS app is signed but not notarized."
+          fi
+      - name: Code signing (Windows)
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ -z "$WINDOWS_CERTIFICATE" ]; then
+            echo "No Windows signing secrets: the installer is built unsigned."
+            exit 0
+          fi
+          printf '%s' "$WINDOWS_CERTIFICATE" | base64 -d > "$RUNNER_TEMP/signing.pfx"
+          thumb=$(CERT_PATH="$(cygpath -w "$RUNNER_TEMP/signing.pfx")" powershell -NoProfile -Command '$p = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force; (Import-PfxCertificate -FilePath $env:CERT_PATH -CertStoreLocation Cert:\CurrentUser\My -Password $p).Thumbprint' | tr -d '\r')
+          rm -f "$RUNNER_TEMP/signing.pfx"
+          [ -n "$thumb" ] || { echo "importing the signing certificate failed" >&2; exit 1; }
+          echo "WINDOWS_CERT_THUMBPRINT=$thumb" >> "$GITHUB_ENV"
       - name: Build
         working-directory: desktop
         run: |
           mkdir -p ../ui/dist && tar -xzf ../built/volery-ui.tar.gz -C ../ui/dist
-          npx -y @tauri-apps/cli@2.13.1 build --bundles ${{ matrix.bundles }} --config '{"build":{"beforeBuildCommand":null}}'
+          cfg='"build":{"beforeBuildCommand":null}'
+          if [ -n "${WINDOWS_CERT_THUMBPRINT:-}" ]; then
+            cfg="$cfg"',"bundle":{"windows":{"certificateThumbprint":"'"$WINDOWS_CERT_THUMBPRINT"'","digestAlgorithm":"sha256","timestampUrl":"http://timestamp.digicert.com"}}'
+          fi
+          npx -y @tauri-apps/cli@2.13.1 build --bundles ${{ matrix.bundles }} --config "{$cfg}"
           mkdir -p ../out
           find target/release/bundle -type f -name 'Volery*' \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-setup.exe' \) -exec cp {} ../out/ \;
           # What the macOS app downloads to update itself. (On Linux and Windows

@@ -181,7 +181,7 @@ async fn main() -> state::anyhow_like::Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await?;
     tracing::info!("listening on http://{listen}");
     let closing = st.clone();
-    axum::serve(listener, app(st).into_make_service_with_connect_info::<SocketAddr>())
+    axum::serve(volery_server::gate::GatedListener(listener), app(st).into_make_service_with_connect_info::<volery_server::gate::Peer>())
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             // Clients get a close frame and reconnect to the next instance.

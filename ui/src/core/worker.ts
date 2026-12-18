@@ -8,7 +8,7 @@
 import init, { Client, LinkRequest, decodeServerFrame, frameFetchBackup, recoverClient } from "./pkg/volery_core_wasm.js";
 import type { Payload } from "../generated/Payload";
 import type { TaskSpec } from "../generated/TaskSpec";
-import type { CoreEvent, RpcMethods, SessionMeta, WorkerEvent } from "./types";
+import type { CoreEvent, RosterView, RpcMethods, SessionMeta, WorkerEvent } from "./types";
 import { STORAGE_UNREADABLE } from "./types";
 
 const ready = init();
@@ -615,6 +615,21 @@ function adoptChain(c: Client, chain: Uint8Array[]) {
   }
 }
 
+/** Whether the account's signed device list (fetched without signing in) shows this browser removed. */
+async function removalConfirmed(): Promise<boolean> {
+  try {
+    const c = client;
+    if (!c) return false;
+    const r = await anonRequest((id) => c.frameGetRosterFor(id));
+    const roster = adoptChain(c, r.chain as Uint8Array[]) as RosterView;
+    emit({ type: "roster", roster });
+    await saveClient();
+    return roster.endpoints.some((x) => x.isMe && x.revoked);
+  } catch {
+    return false;
+  }
+}
+
 /** Fetches and adopts the server's roster chain. `settle` (on a new
  * connection, holding the roster lock): a removal whose publish was cut off
  * and that the server doesn't have never happened. */
@@ -779,9 +794,13 @@ async function connect() {
     emit({ type: "connection", state: "offline", error: message });
     // Only the server refusing our own identity means we were removed.
     if (step === "auth" && e instanceof ServerError && e.code === "unauthorized" && /revoked/.test(e.message)) {
-      emit({ type: "removed" });
-      wantConnection = false;
-      return;
+      // The server's word isn't enough to wipe keys: the account's signed list has to show it too.
+      if (await removalConfirmed()) {
+        emit({ type: "removed" });
+        wantConnection = false;
+        return;
+      }
+      emit({ type: "connection", state: "offline", error: "The server says this browser was removed, but the account's signed device list doesn't show it. Trying again." });
     }
     scheduleReconnect();
   }

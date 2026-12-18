@@ -218,7 +218,7 @@ jobs:
       - run: npm --prefix ui run wasm
       - run: npm --prefix ui run build
       - name: Tests (web app)
-        run: node --test ui/src/components/uiLogic.test.mjs ui/src/lib/highlight.test.mjs
+        run: node --test ui/src/components/uiLogic.test.mjs ui/src/lib/highlight.test.mjs ui/src/lib/importCycles.test.mjs
 
   desktop:
     name: Desktop app (compiles)

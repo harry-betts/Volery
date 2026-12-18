@@ -27,7 +27,7 @@ For Apple Silicon. On an Intel Mac, use the website.
 
 1. Download `Volery_*_aarch64.dmg` from the [latest release](https://github.com/harry-betts/Volery/releases/latest).
 2. Open it and drag **Volery** to **Applications**.
-3. The app isn't code-signed, so macOS blocks it the first time. Allow it in **System Settings → Privacy & Security → Open Anyway**. If macOS says the app is damaged, run:
+3. Unless the release says it is signed (see [releasing.md](releasing.md)), the app isn't code-signed, so macOS blocks it the first time. Allow it in **System Settings → Privacy & Security → Open Anyway**. If macOS says the app is damaged, run:
 
    ```bash
    xattr -cr /Applications/Volery.app
@@ -38,7 +38,7 @@ For Apple Silicon. On an Intel Mac, use the website.
 For x64.
 
 1. Download `Volery_*_x64-setup.exe` from the [latest release](https://github.com/harry-betts/Volery/releases/latest) and run it.
-2. The installer isn't code-signed. If SmartScreen stops it, choose **More info → Run anyway**.
+2. Unless the release says it is signed, the installer isn't code-signed. If SmartScreen stops it, choose **More info → Run anyway**.
 
 ## iPhone and iPad
 

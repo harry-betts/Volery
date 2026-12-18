@@ -3,6 +3,7 @@
 
 pub mod conn;
 pub mod db;
+pub mod gate;
 pub mod state;
 
 use std::{
@@ -68,10 +69,16 @@ pub fn source_key(peer: Option<SocketAddr>, headers: &HeaderMap) -> Option<Strin
 pub fn api(st: state::Shared) -> Router {
     async fn ws(upgrade: WebSocketUpgrade, headers: HeaderMap, ext: Extensions, State(st): State<state::Shared>) -> impl IntoResponse {
         // Served with connection info (the binary does), the client's network limits its anonymous requests.
-        let source = source_key(ext.get::<ConnectInfo<SocketAddr>>().map(|c| c.0), &headers);
+        let peer = ext.get::<ConnectInfo<gate::Peer>>().map(|c| c.0.clone());
+        let source = source_key(peer.as_ref().map(|p| p.addr), &headers);
+        // From here on, a connection that doesn't sign in may only send so many bytes.
+        let gate = peer.map(|p| p.gate);
+        if let Some(g) = &gate {
+            g.arm();
+        }
         // Larger than an envelope may be, so oversized ones get a `too_large` reply.
         let max = volery_protocol::wire::MAX_MESSAGE;
-        upgrade.max_message_size(max).max_frame_size(max).on_upgrade(move |s| conn::handle_from(s, st, source))
+        upgrade.max_message_size(max).max_frame_size(max).on_upgrade(move |s| conn::handle_from(s, st, source, gate))
     }
     // Healthy when the database answers.
     async fn health(State(st): State<state::Shared>) -> impl IntoResponse {

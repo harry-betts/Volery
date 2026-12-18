@@ -181,7 +181,7 @@ fn write_timeout(len: usize) -> Duration {
 }
 
 pub async fn handle(socket: WebSocket, st: Shared) {
-    handle_from(socket, st, None).await
+    handle_from(socket, st, None, None).await
 }
 
 /// The largest status one browser or device may keep on the server, per name.
@@ -235,7 +235,7 @@ impl Drop for AnonSlot {
 
 /// [`handle`] for a connection from `source` (the client's address, used to
 /// limit anonymous requests that are kept server-wide).
-pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) {
+pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>, gate: Option<Arc<crate::gate::Gate>>) {
     let (mut sink, mut stream) = socket.split();
     // Pushes from other connections (bounded: a client too slow for them is cut off)…
     let (tx, mut rx) = mpsc::channel::<ServerFrame>(OUTBOX);
@@ -313,7 +313,7 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
 
     // Not for this machine or a private network: a reverse proxy there that names
     // no client would put everyone under one limit.
-    let mut anon = match source.as_deref().filter(|s| !is_local_source(s)) {
+    let mut anon_slot = match source.as_deref().filter(|s| !is_local_source(s)) {
         Some(s) => match AnonSlot::take(s) {
             Some(slot) => Some(slot),
             None => {
@@ -374,8 +374,11 @@ pub async fn handle_from(socket: WebSocket, st: Shared, source: Option<String>) 
                     Err(err("rate_limited", "Too many requests in a short time. Wait a moment, then try again."))
                 };
                 drop(bytes);
-                if anon.is_some() && matches!(c.auth, Auth::Done { .. }) {
-                    anon = None;
+                if matches!(c.auth, Auth::Done { .. }) {
+                    drop(anon_slot.take());
+                    if let Some(g) = &gate {
+                        g.disarm();
+                    }
                 }
                 // Waiting here (not dropping) applies backpressure to this client
                 // only; a kick (revocation, too slow, shutdown) still ends it.

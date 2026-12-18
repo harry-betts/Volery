@@ -34,7 +34,9 @@ async fn start_server_state(config: Config) -> (String, volery_server::state::Sh
     let handle = st.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, volery_server::api(st)).await.unwrap() });
+    tokio::spawn(async move {
+        axum::serve(volery_server::gate::GatedListener(listener), volery_server::api(st).into_make_service_with_connect_info::<volery_server::gate::Peer>()).await.unwrap()
+    });
     (format!("http://{addr}"), handle)
 }
 
@@ -446,6 +448,23 @@ async fn oversized_message_gets_an_error_reply() {
     assert!(f.client.request(Request::Presence).await.is_ok(), "connection dropped after an oversized message");
 }
 
+/// Before signing in a connection may only send so much, whatever the WebSocket layer would allow;
+/// after signing in the same connection sends large messages freely.
+#[tokio::test]
+async fn strangers_cannot_make_the_server_buffer_big_messages() {
+    let server = start_server().await;
+    let (anon, _rx) = Connection::connect(&server).await.unwrap();
+    let big = Request::UpdateBackup { backup_id: vec![0; 3 * 1024 * 1024], backup: vec![], replaces: None };
+    assert!(anon.request(big).await.is_err(), "a 3 MB message before sign-in was accepted");
+    assert!(anon.request(Request::Presence).await.is_err(), "the connection should have been cut");
+    // Signed in, the same size goes through (and is answered, if only with a refusal).
+    let f = fixture(&server, 0).await;
+    let big = Request::UpdateBackup { backup_id: vec![0; 3 * 1024 * 1024], backup: vec![], replaces: None };
+    let r = f.client.request(big).await;
+    assert!(!matches!(&r, Err(e) if e.to_string().contains("closed") || e.to_string().contains("connection")), "{r:?}");
+    assert!(f.client.request(Request::Presence).await.is_ok(), "signed-in connection was cut");
+}
+
 /// A connection is one endpoint: saying hello again after logging in is refused.
 #[tokio::test]
 async fn no_second_hello() {
@@ -581,8 +600,8 @@ async fn link_offers_are_limited_per_network() {
     let st = AppState::new(volery_server::db::Db::open(&path).unwrap(), Config::new("test", Signup::First)).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let app = volery_server::api(st).into_make_service_with_connect_info::<std::net::SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let app = volery_server::api(st).into_make_service_with_connect_info::<volery_server::gate::Peer>();
+    tokio::spawn(async move { axum::serve(volery_server::gate::GatedListener(listener), app).await.unwrap() });
     let server = format!("http://{addr}");
     let offer = |conn: Connection| async move {
         let who = Identity::generate().unwrap();
