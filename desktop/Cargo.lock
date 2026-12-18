@@ -4710,7 +4710,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "volery-crypto"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -4729,7 +4729,7 @@ dependencies = [
 
 [[package]]
 name = "volery-desktop"
-version = "0.1.18"
+version = "0.1.19"
 dependencies = [
  "hex",
  "notify-rust",

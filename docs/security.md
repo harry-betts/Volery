@@ -175,7 +175,7 @@ The same Rust code runs on machines, on the server and, as WebAssembly, in the b
 
 ### Server limits
 
-- Connections are rate-limited from before sign-in and capped per browser or machine. Clients that can't keep up are disconnected.
+- A connection that hasn't signed in may send only about 2 MB in all (counted beneath the WebSocket layer, so the server never holds a larger message for a stranger), and each network address may have only a few of them waiting. Connections are rate-limited from before sign-in and capped per browser or machine. Clients that can't keep up are disconnected.
 - `VOLERY_QUOTA_MB` sets an optional storage quota per account.
 - Behind a reverse proxy on the same machine (or on a private address, with `VOLERY_TRUSTED_PROXY=1`), the server uses the last `X-Forwarded-For` entry and ignores earlier ones, which the client controls. For public servers, also rate-limit new connections per IP at the proxy.
 
