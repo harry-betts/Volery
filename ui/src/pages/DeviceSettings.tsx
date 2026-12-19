@@ -846,7 +846,7 @@ function PolicyEditor({ id, name, online, admin }: { id: string; name: string; o
           <FolderList device={id} online={online} value={p.allowed_cwds} onChange={(v) => edit({ allowed_cwds: v })} />
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Max chats at once">
-              <NumberInput min={1} max={32} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
+              <NumberInput min={1} max={1000} value={p.max_sessions} onChange={(n) => edit({ max_sessions: n })} />
             </Field>
             <Field label="Deny unanswered requests after (minutes)">
               <NumberInput min={1} max={1440} value={Math.max(1, Math.round(p.approval_timeout_secs / 60))} onChange={(n) => edit({ approval_timeout_secs: n * 60 })} />

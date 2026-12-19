@@ -10,8 +10,9 @@ import { installUpdate, useDesktopUpdate } from "../lib/desktopUpdate";
 import { checkForUpdates, checkIfStale, useAppUpdate } from "../lib/appUpdate";
 import { versionStatus } from "../components/uiLogic";
 import { disablePush, enablePush } from "../lib/notifications";
+import { NumberInput } from "../components/NumberInput";
 import { ISSUES_URL, RELEASES_URL, REPO_URL } from "../lib/project";
-import { toast, useStore } from "../lib/store";
+import { liveDevices, toast, useStore } from "../lib/store";
 import { setTheme, useTheme } from "../lib/theme";
 
 const RETENTION = [
@@ -295,6 +296,59 @@ function HistoryCard({ admin }: { admin: boolean }) {
           ))}
         </select>
       </Field>
+      {!admin && <p className="mt-2 text-[12.5px] text-muted">Only admin browsers can change this.</p>}
+    </Card>
+  );
+}
+
+/** One limit on chats at once for every device (each device can still be set on its own page). */
+function ChatLimitCard({ admin }: { admin: boolean }) {
+  const devices = useStore((s) => liveDevices(s).map((d) => ({ id: d.id, name: d.name, policy: s.info[d.id]?.policy })));
+  const known = devices.filter((d) => d.policy);
+  const limits = [...new Set(known.map((d) => d.policy!.max_sessions))];
+  const [value, setValue] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const shown = value ?? (limits.length === 1 ? limits[0] : 4);
+  const pending = known.filter((d) => d.policy!.max_sessions !== shown);
+  const apply = async () => {
+    setBusy(true);
+    const failed: string[] = [];
+    for (const d of pending) {
+      try {
+        await core.sendPolicy(d.id, { ...d.policy!, max_sessions: shown });
+      } catch {
+        failed.push(d.name);
+      }
+    }
+    setBusy(false);
+    if (failed.length) toast(`Couldn't reach ${failed.join(", ")}. Try again.`, "error");
+    else toast(`Every device now runs up to ${shown} ${shown === 1 ? "chat" : "chats"} at once.`);
+    setValue(null);
+  };
+  return (
+    <Card title="Chats at once" icon={Info}>
+      <p className="mb-3 text-[14px] leading-relaxed text-muted">
+        How many chats may run at the same time on each device. A device's own page can still set a different number for it.
+      </p>
+      <Field label="On every device">
+        <NumberInput min={1} max={1000} value={shown} onChange={setValue} disabled={!admin || known.length === 0 || busy} />
+      </Field>
+      {known.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
+          {limits.length > 1 ? `Devices differ now (${limits.sort((a, b) => a - b).join(", ")}).` : pending.length ? "" : "All devices use this."}
+          {admin && pending.length > 0 && (
+            <Button size="sm" disabled={busy} onClick={() => void apply()}>
+              {busy
+                ? "Applying…"
+                : pending.length === known.length
+                  ? known.length === 1
+                    ? "Apply"
+                    : "Apply to all devices"
+                  : `Apply to ${pending.length} ${pending.length === 1 ? "device" : "devices"}`}
+            </Button>
+          )}
+        </div>
+      )}
       {!admin && <p className="mt-2 text-[12.5px] text-muted">Only admin browsers can change this.</p>}
     </Card>
   );
@@ -875,6 +929,7 @@ export function Settings() {
       {/* iOS suspends the app in the background and a web view has no push: nothing to turn on. */}
       {isIOS ? null : isDesktop ? <DesktopNotificationsCard /> : <NotificationsCard />}
 
+      <ChatLimitCard admin={admin} />
       <HistoryCard admin={admin} />
 
       {version.kind !== "newer" && <VersionCard status={version} />}
