@@ -4,13 +4,27 @@ import { core } from "../core";
 
 import clsx from "clsx";
 import { useMemo, useEffect } from "react";
-import { CheckCheck, ChevronRight, Inbox as InboxIcon, Layers, SquarePen } from "lucide-react";
+import { CheckCheck, ChevronRight, Inbox as InboxIcon, Layers, SquarePen, X } from "lucide-react";
 import { Link } from "react-router";
 import { attention, problemHint, problemLink } from "../lib/health";
 import { PermissionCard } from "../components/Chat";
 import { useNewChat } from "../components/NewChat";
 import { Button, Empty, PageHeader, StatusDot } from "../components/ui";
-import { type SessionState, type State, endpointName, isChat, isUnread, liveDevices, lastAgentText, markSeen, pendingApprovals, timeAgo, useStore } from "../lib/store";
+import {
+  type SessionState,
+  type State,
+  clearFromInbox,
+  endpointName,
+  isChat,
+  isCleared,
+  isUnread,
+  liveDevices,
+  lastAgentText,
+  markSeen,
+  pendingApprovals,
+  timeAgo,
+  useStore,
+} from "../lib/store";
 
 const RECENT_DAYS = 7;
 
@@ -38,7 +52,7 @@ function groups(s: State) {
   const running: SessionState[] = [];
   const finished: SessionState[] = [];
   for (const x of all) {
-    if (waitingIds.has(x.id)) continue;
+    if (waitingIds.has(x.id) || isCleared(s, x)) continue;
     if (x.status === "working" || (x.task && laneCounts(s, x.id)[1] > 0)) running.push(x);
     else if (x.status === "idle" && isUnread(s, x)) reply.push(x);
     else if (x.lastActivity > recentCut) finished.push(x);
@@ -46,37 +60,50 @@ function groups(s: State) {
   return { reply, running, finished: finished.slice(0, 30) };
 }
 
-function Row({ x }: { x: SessionState }) {
+function Row({ x, clearable }: { x: SessionState; clearable?: boolean }) {
   const device = useStore((s) => endpointName(s, x.device));
   const unread = useStore((s) => isUnread(s, x));
   const [lanes, working] = useStore((s) => (x.task ? laneCounts(s, x.id) : [0, 0]));
   const preview = working > 0 ? `${working} of ${lanes} device chat${lanes === 1 ? "" : "s"} working` : lastAgentText(x).replace(/\s+/g, " ").trim();
   return (
-    <Link
-      to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`}
-      className="flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2 active:bg-surface-3 phone:py-3"
-    >
-      <span className="pt-1.5">
-        <StatusDot online={x.status !== "ended"} busy={x.status === "working" || working > 0} />
-      </span>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-baseline gap-2">
-          <span className={clsx("min-w-0 flex-1 truncate text-[14.5px] phone:text-[16px]", unread ? "font-semibold text-fg" : "text-fg-soft")}>{x.title || "Untitled chat"}</span>
-          <span className="shrink-0 text-[12.5px] tabular-nums text-muted">{timeAgo(x.lastActivity)}</span>
+    <div className="group relative">
+      <Link
+        to={x.task ? `/tasks/${x.id}` : `/device/${x.device}/s/${x.id}`}
+        className={clsx("flex items-start gap-3 rounded-xl px-3 py-2.5 transition-colors hover:bg-surface-2 active:bg-surface-3 phone:py-3", clearable && "pr-11")}
+      >
+        <span className="pt-1.5">
+          <StatusDot online={x.status !== "ended"} busy={x.status === "working" || working > 0} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-baseline gap-2">
+            <span className={clsx("min-w-0 flex-1 truncate text-[14.5px] phone:text-[16px]", unread ? "font-semibold text-fg" : "text-fg-soft")}>{x.title || "Untitled chat"}</span>
+            <span className="shrink-0 text-[12.5px] tabular-nums text-muted">{timeAgo(x.lastActivity)}</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-[13px] text-muted phone:text-[14px]">
+            {x.task && <Layers className="size-3.5 shrink-0 text-accent" />}
+            <span className="shrink-0">{x.task ? `${x.task.devices.length} device${x.task.devices.length === 1 ? "" : "s"}` : device}</span>
+            {preview && (
+              <>
+                <span>·</span>
+                <span className="truncate">{preview}</span>
+              </>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-1.5 text-[13px] text-muted phone:text-[14px]">
-          {x.task && <Layers className="size-3.5 shrink-0 text-accent" />}
-          <span className="shrink-0">{x.task ? `${x.task.devices.length} device${x.task.devices.length === 1 ? "" : "s"}` : device}</span>
-          {preview && (
-            <>
-              <span>·</span>
-              <span className="truncate">{preview}</span>
-            </>
-          )}
-        </div>
-      </div>
-      {unread && <span className="mt-2 size-2 shrink-0 rounded-full bg-accent" aria-label="Unread" />}
-    </Link>
+        {unread && <span className="mt-2 size-2 shrink-0 rounded-full bg-accent" aria-label="Unread" />}
+      </Link>
+      {clearable && (
+        <button
+          type="button"
+          onClick={() => clearFromInbox([x.id])}
+          className="absolute right-2 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-muted opacity-0 transition-opacity hover:bg-surface-3 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-70"
+          aria-label={`Clear “${x.title || "Untitled chat"}” from the inbox`}
+          title="Clear from the inbox"
+        >
+          <X className="size-4" />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -129,11 +156,18 @@ export function Inbox() {
       <PageHeader
         title="Inbox"
         actions={
-          reply.length > 0 && (
-            <Button size="sm" variant="ghost" onClick={() => reply.forEach((x) => markSeen(x.id, x.lastActivity))}>
-              <CheckCheck className="size-4" /> Mark all read
-            </Button>
-          )
+          <>
+            {reply.length > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => reply.forEach((x) => markSeen(x.id, x.lastActivity))}>
+                <CheckCheck className="size-4" /> Mark all read
+              </Button>
+            )}
+            {reply.length + finished.length > 0 && (
+              <Button size="sm" variant="ghost" onClick={() => clearFromInbox([...reply, ...finished].map((x) => x.id))}>
+                <X className="size-4" /> Clear inbox
+              </Button>
+            )}
+          </>
         }
       />
       {empty ? (
@@ -187,7 +221,7 @@ export function Inbox() {
           </Section>
           <Section title="Waiting for your reply" count={reply.length}>
             {reply.map((x) => (
-              <Row key={x.id} x={x} />
+              <Row key={x.id} x={x} clearable />
             ))}
           </Section>
           <Section title="Running" count={running.length}>
@@ -197,7 +231,7 @@ export function Inbox() {
           </Section>
           <Section title={`Recently finished`} count={finished.length}>
             {finished.map((x) => (
-              <Row key={x.id} x={x} />
+              <Row key={x.id} x={x} clearable />
             ))}
           </Section>
         </div>

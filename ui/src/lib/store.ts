@@ -181,8 +181,39 @@ function saveSeen(seen: Record<string, number>): Record<string, number> {
   const ids = Object.keys(seen);
   const kept = ids.length > 500 ? Object.fromEntries(ids.slice(ids.length - 500).map((id) => [id, seen[id]])) : seen;
   localStorage.setItem(SEEN_KEY, JSON.stringify(kept));
+  shareSeen(kept);
   return kept;
 }
+
+// What you've read and cleared is shared with your other browsers and apps as notes
+// (`seen:<chat>` / `cleared:<chat>` = how many records), so reading on your phone reads
+// it on your desktop. Counts only grow: the larger one wins.
+const SEEN_NOTE = "seen:";
+const CLEARED_NOTE = "cleared:";
+const sharedSeen = new Map<string, number>();
+function shareSeen(seen: Record<string, number>) {
+  const changed = Object.entries(seen).filter(([id, n]) => n > 0 && (sharedSeen.get(id) ?? 0) < n);
+  if (!changed.length) return;
+  for (const [id, n] of changed) sharedSeen.set(id, n);
+  // After the state update that's saving them.
+  queueMicrotask(() => {
+    for (const [id, n] of changed) setNote(SEEN_NOTE + id, String(n));
+  });
+}
+/** `seen` with whatever your other browsers have read. */
+function mergeSeen(seen: Record<string, number>, notes: Record<string, string>): Record<string, number> {
+  let out = seen;
+  for (const [k, v] of Object.entries(notes)) {
+    if (!k.startsWith(SEEN_NOTE)) continue;
+    const id = k.slice(SEEN_NOTE.length);
+    const n = Number(v);
+    if (!(n > 0) || out[id] === SEEN_LEGACY) continue;
+    sharedSeen.set(id, Math.max(sharedSeen.get(id) ?? 0, n));
+    if ((out[id] ?? 0) < n) out = withSeen(out, id, n);
+  }
+  return out === seen ? seen : saveSeen(out);
+}
+const isCount = (k: string) => k.startsWith(SEEN_NOTE) || k.startsWith(CLEARED_NOTE);
 
 /** `seen` with `id` set to `n` (moved to the end, so trimming drops the stalest). */
 function withSeen(seen: Record<string, number>, id: string, n: number): Record<string, number> {
@@ -333,7 +364,7 @@ async function loadSavedNotes() {
     // What was typed since startup wins.
     for (const [d, text] of Object.entries(s.notes)) if ((s.noteAt[d] ?? 0) >= (noteAt[d] ?? 0)) ((notes[d] = text), (noteAt[d] = s.noteAt[d] ?? 0));
     saveNotes(notes, noteAt);
-    return { notes, noteAt, sessions: withGivenNames(s.sessions, notes) };
+    return { notes, noteAt, sessions: withGivenNames(s.sessions, notes), seen: mergeSeen(s.seen, notes) };
   });
   localStorage.removeItem("volery-notes");
   localStorage.removeItem("volery-notes-at");
@@ -346,7 +377,11 @@ function publishNotes() {
   if (notesTimer) clearTimeout(notesTimer);
   notesTimer = setTimeout(() => {
     const s = getState();
-    const notes = Object.entries(s.notes).map(([device, text]) => ({ device, text, at: s.noteAt[device] ?? 0 }));
+    const all = Object.entries(s.notes).map(([device, text]) => ({ device, text, at: s.noteAt[device] ?? 0 }));
+    // Read and cleared marks of the newest 1000 chats are enough.
+    const marks = all.filter((n) => isCount(n.device)).sort((a, b) => b.at - a.at);
+    const drop = new Set(marks.slice(1000).map((n) => n.device));
+    const notes = all.filter((n) => !drop.has(n.device));
     void core.publishNotes(notes).catch(() => {});
   }, 1200);
 }
@@ -415,6 +450,21 @@ export function timeAgo(ms: number) {
 /** Terminals are sessions too, but not chats. */
 export function isChat(x: SessionState) {
   return x.agent !== "terminal";
+}
+
+/** Taken out of the inbox (until it has something new). */
+export function isCleared(s: State, x: SessionState) {
+  return x.count > 0 && (Number(s.notes[CLEARED_NOTE + x.id]) || 0) >= x.count;
+}
+
+/** Clears chats from the inbox, in all your browsers, and marks them read. They come back when they have something new. */
+export function clearFromInbox(ids: string[]) {
+  for (const id of ids) {
+    const x = state.sessions[id];
+    if (!x) continue;
+    markSeen(id);
+    setNote(CLEARED_NOTE + id, String(x.count));
+  }
 }
 
 /** Has records this browser hasn't shown. Not for terminals or the orchestrator's own chats. */
@@ -668,7 +718,14 @@ function onSlot(ev: CoreEvent) {
       const notes = { ...s.notes };
       const noteAt = { ...s.noteAt };
       for (const n of p.notes) {
-        if (n.at > (noteAt[n.device] ?? 0)) {
+        if (isCount(n.device)) {
+          // Read and cleared counts only grow.
+          if (Number(n.text) > (Number(notes[n.device]) || 0)) {
+            notes[n.device] = n.text;
+            noteAt[n.device] = Math.max(n.at, noteAt[n.device] ?? 0);
+            changed = true;
+          }
+        } else if (n.at > (noteAt[n.device] ?? 0)) {
           notes[n.device] = n.text;
           noteAt[n.device] = n.at;
           changed = true;
@@ -676,7 +733,7 @@ function onSlot(ev: CoreEvent) {
       }
       if (!changed) return {};
       saveNotes(notes, noteAt);
-      return { notes, noteAt, sessions: withGivenNames(s.sessions, notes) };
+      return { notes, noteAt, sessions: withGivenNames(s.sessions, notes), seen: mergeSeen(s.seen, notes) };
     });
     return;
   }
