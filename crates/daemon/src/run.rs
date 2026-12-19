@@ -922,6 +922,11 @@ impl Daemon {
                         }
                     }
                 });
+                // What this device can do depends on the supervisor's version (read-only chats):
+                // tell the browsers now, not at the next minute's status.
+                if self.conn.is_some() {
+                    self.publish_status().await;
+                }
             }
             Err(e) => {
                 tracing::error!("session supervisor unavailable: {e}");
