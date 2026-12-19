@@ -758,7 +758,13 @@ impl Daemon {
             policy: self.policy(),
             health: config::health(),
             // Not while the previous version's sessiond still runs the agents: it would ignore read-only.
-            capabilities: CAPABILITIES.iter().filter(|c| **c != "read_only" || sessiond::enforces_read_only()).map(|c| c.to_string()).collect(),
+            capabilities: CAPABILITIES
+                .iter()
+                .filter(|c| **c != "read_only" || sessiond::enforces_read_only())
+                .map(|c| c.to_string())
+                // The previous version's chats are still running (the update finishes when nothing is running).
+                .chain(sessiond::outdated().then(|| "chats_outdated".to_string()))
+                .collect(),
         };
         self.slot("status", p).await;
     }

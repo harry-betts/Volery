@@ -39,10 +39,8 @@ import { useCollapsed } from "../lib/collapsed";
 import { type AgentPicks, loadNewChatPrefs, saveNewChatPrefs } from "../lib/newChatPrefs";
 import { DeviceSettings } from "./DeviceSettings";
 import type { NewTaskSeed } from "./Tasks";
-import { Suggestions } from "../components/Suggestions";
 import { ReadOnlyToggle } from "../components/ReadOnlyToggle";
 import { DeviceActivity } from "./DeviceActivity";
-import { DEVICE_PROMPTS } from "../lib/prompts";
 
 function agentName(info: { agents: { id: string; name: string }[] } | undefined, id: string) {
   return info?.agents.find((a) => a.id === id)?.name ?? (id === "mock" ? "Mock agent" : id || "Agent");
@@ -329,7 +327,7 @@ function NewChat({ device }: { device: string }) {
   // Read once: the history entry keeps it, and Back or a reload would fill the box
   // again with a message that was already sent.
   const [seed] = useState(() => (location.state as NewChatSeed | null) ?? {});
-  const [fill, setFill] = useState<{ text: string; images?: Attachment[]; n: number } | null>(() => {
+  const [fill] = useState<{ text: string; images?: Attachment[]; n: number } | null>(() => {
     const images = seedImages;
     seedImages = [];
     return seed.text || images.length ? { text: seed.text ?? "", images, n: 0 } : null;
@@ -342,13 +340,6 @@ function NewChat({ device }: { device: string }) {
     draftReadOnly.delete(device);
     if (to === ALL) navigate("/tasks/new", { state: { text: draft.current, readOnly } satisfies NewTaskSeed });
     else navigate(newChatPath(to), { state: { text: draft.current, readOnly } satisfies NewChatSeed });
-  };
-  const suggest = (suggestion: string) => {
-    // What's already typed stays.
-    const typed = draft.current.trim();
-    const text = typed && !DEVICE_PROMPTS.includes(typed) ? `${typed}\n\n${suggestion}` : suggestion;
-    draft.current = text;
-    setFill((f) => ({ text, n: (f?.n ?? 0) + 1 }));
   };
   // Starts as the last chat on this device was started.
   const [last] = useState(() => loadNewChatPrefs(device));
@@ -364,7 +355,11 @@ function NewChat({ device }: { device: string }) {
   // set to read-only is held back rather than sent without it.
   const canReadOnly = !info || !!info.capabilities?.includes("read_only");
   const readOnly = readOnlyChosen;
-  const noReadOnly = `${name} can't hold a chat to read-only right now (it's updating, or its Volery is too old).`;
+  // Updated, but still running the previous version's chats: it finishes once no terminal or chat is busy.
+  const finishingUpdate = !!info?.capabilities?.includes("chats_outdated");
+  const noReadOnly = finishingUpdate
+    ? `${name} is finishing an update and can't hold a chat to read-only until then. That happens when nothing there is running; Device settings can do it now (it closes open terminals).`
+    : `${name} can't hold a chat to read-only: its Volery is too old. Update it.`;
   const [picking, setPicking] = useState(false);
   const navigate = useNavigate();
   const phone = usePhone();
@@ -641,11 +636,6 @@ function NewChat({ device }: { device: string }) {
                   <span className="truncate">{more ? "Fewer options" : changed.length ? `More options · ${changed.join(", ")}` : "More options"}</span>
                 </button>
               </section>
-            </div>
-          )}
-          {agents.length > 0 && (
-            <div className="mt-6">
-              <Suggestions items={DEVICE_PROMPTS} onPick={suggest} />
             </div>
           )}
           {picking && (

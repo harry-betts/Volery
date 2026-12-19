@@ -11,9 +11,7 @@ import { Badge, Button, Empty, Field, Modal, PageHeader, StatusDot, inputClass }
 import { core } from "../core";
 import type { TaskSpec } from "../generated/TaskSpec";
 import { type SessionState, forgetSession, getState, liveDevices, pendingApprovals, toast, useStore } from "../lib/store";
-import { Suggestions } from "../components/Suggestions";
 import { ReadOnlyToggle } from "../components/ReadOnlyToggle";
-import { FLEET_PROMPTS } from "../lib/prompts";
 import { useCollapsed } from "../lib/collapsed";
 import { SessionView } from "./DevicePage";
 
@@ -179,7 +177,7 @@ export function NewTask() {
   const location = useLocation();
   // Read once, then dropped from the history entry (Back or a reload mustn't refill a sent message).
   const [seed] = useState(() => (location.state as NewTaskSeed | null) ?? {});
-  const [fill, setFill] = useState<{ text: string; n: number } | null>(() => (seed.text ? { text: seed.text, n: 0 } : null));
+  const [fill] = useState<{ text: string; n: number } | null>(() => (seed.text ? { text: seed.text, n: 0 } : null));
   const devices = useStore(liveDevices);
   const admin = useStore((s) => s.roster?.iAmAdmin ?? false);
   // Devices that may host tasks; default to an online one that's least busy.
@@ -396,7 +394,6 @@ export function NewTask() {
             </div>
           )}
         </div>
-        <Suggestions items={FLEET_PROMPTS} onPick={(t) => setFill((f) => ({ text: t, n: (f?.n ?? 0) + 1 }))} />
         <Composer
           draftKey="new-task"
           fill={fill}

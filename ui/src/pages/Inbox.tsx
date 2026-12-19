@@ -5,11 +5,7 @@ import { core } from "../core";
 import clsx from "clsx";
 import { useMemo, useEffect } from "react";
 import { CheckCheck, ChevronRight, Inbox as InboxIcon, Layers, SquarePen } from "lucide-react";
-import { Link, useNavigate } from "react-router";
-import { Suggestions } from "../components/Suggestions";
-import { DEVICE_PROMPTS, FLEET_PROMPTS } from "../lib/prompts";
-import { newChatPath } from "../lib/ios";
-import type { NewTaskSeed } from "./Tasks";
+import { Link } from "react-router";
 import { attention, problemHint, problemLink } from "../lib/health";
 import { PermissionCard } from "../components/Chat";
 import { useNewChat } from "../components/NewChat";
@@ -114,11 +110,6 @@ export function Inbox() {
   const [reply, running, finished] = g;
   const hasDevices = useStore((s) => (s.roster?.endpoints ?? []).some((e) => e.role === "device" && !e.revoked));
   const devices = useStore(liveDevices);
-  const deviceCount = devices.length;
-  const navigate = useNavigate();
-  /** A suggestion: to all devices when there are several, else to the one. */
-  const ask = (text: string) =>
-    deviceCount > 1 ? navigate("/tasks/new", { state: { text } satisfies NewTaskSeed }) : devices[0] && navigate(newChatPath(devices[0].id), { state: { text } });
   const infos = useStore((s) => s.info);
   const onlineSet = useStore((s) => s.online);
   const problems = useMemo(
@@ -163,11 +154,6 @@ export function Inbox() {
           {hasDevices ? "Chats that need you, are running or finished lately show up here." : "Add a computer or server, then look after it with the AI agents on it from here."}
         </Empty>
       ) : null}
-      {empty && hasDevices && (
-        <div className="mt-6">
-          <Suggestions items={deviceCount > 1 ? FLEET_PROMPTS : DEVICE_PROMPTS} onPick={ask} />
-        </div>
-      )}
       {empty ? null : (
         <div className="flex flex-col gap-8">
           <Section title="Needs attention" count={problems.length}>
