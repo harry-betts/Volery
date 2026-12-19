@@ -733,6 +733,7 @@ pub async fn run(pool: Arc<Pool>, start: StartSpec, mut cmd_rx: mpsc::UnboundedR
     let (st, mut controls, preferred) = match started {
         Some(Ok(x)) => x,
         Some(Err(e)) => {
+            let e = crate::config::heal_npx_cache(e);
             let _ = ev.send(if start.resume.is_some() { SessEvent::Ended { reason: format!("couldn't continue after a restart: {e}") } } else { SessEvent::Failed { error: e } });
             pool.release(&agent, None).await;
             return;

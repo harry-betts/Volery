@@ -511,6 +511,27 @@ fn installed(argv: &[&str]) -> Option<Vec<String>> {
     Some(std::iter::once(prog).chain(args.iter().map(|a| a.to_string())).collect())
 }
 
+/// npx can leave a half-written cache folder (`~/.npm/_npx/<hash>` without its
+/// `package.json`), after which every start of that agent fails the same way.
+/// When `error` says so, removes that one folder (npx makes it again) and tells
+/// the person to try again.
+pub fn heal_npx_cache(error: String) -> String {
+    let Some(at) = error.find("_npx") else { return error };
+    if !error.contains("ENOENT") || !error.contains("package.json") {
+        return error;
+    }
+    let tail = &error[at..];
+    let hash: String = tail.trim_start_matches("_npx").trim_start_matches(['/', '\\']).chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+    if hash.is_empty() {
+        return error;
+    }
+    let dir = user_home().join(".npm").join("_npx").join(&hash);
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => format!("{error}\n\nnpm's download cache for this agent was damaged. Volery cleared it: start the chat again."),
+        Err(_) => error,
+    }
+}
+
 /// Runs a pinned npm package with whichever runner is installed.
 fn npm_runner(package: &str) -> Option<Vec<String>> {
     [&["npx", "-y", package][..], &["bunx", package], &["pnpm", "dlx", package]].into_iter().find_map(installed)
@@ -1144,6 +1165,13 @@ pub fn resolve_cwd(requested: &str, allowed: &[String]) -> Result<PathBuf, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn other_errors_are_left_alone_by_the_npx_cache_repair() {
+        for e in ["connection refused", "ENOENT: no such file /x/_npx/abc/package.json.bak is fine but no hash: _npx", "npm error ENOENT package.json somewhere else"] {
+            assert_eq!(super::heal_npx_cache(e.to_owned()), e);
+        }
+    }
+
     #[test]
     fn df_lists_real_disks_once() {
         let out = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda2 100000000 40000000 60000000 40% /\ntmpfs 8000000 0 8000000 0% /dev/shm\n/dev/sda1 500000 100000 400000 20% /boot\n/dev/sdb1 4000000000 3900000000 100000000 98% /mnt/big disk\n/dev/sda2 100000000 40000000 60000000 40% /home\n/dev/loop3 100 100 0 100% /snap/core\n";
