@@ -12,6 +12,8 @@ For x86_64. Download from the [latest release](https://github.com/harry-betts/Vo
 - **Fedora**: `sudo dnf install ./Volery-*.x86_64.rpm`
 - **Anything else**: `chmod +x Volery_*_amd64.AppImage` and run it.
 
+To install the AppImage as an app that updates itself, run `scripts/install-desktop.sh --release` from a checkout (it puts it in `~/Applications` and adds a launcher). The `.deb` and `.rpm` belong to your package manager, and a copy built from a checkout updates by running the script again; only the AppImage can update itself from Settings.
+
 Or build and install it from a checkout. You need Rust, Node, `wasm-bindgen` and WebKitGTK 4.1 with its headers (Arch: `webkit2gtk-4.1`; Debian or Ubuntu: `libwebkit2gtk-4.1-dev`; Fedora: `webkit2gtk4.1-devel`).
 
 ```bash

@@ -177,6 +177,15 @@ function VersionCard({ status }: { status: ReturnType<typeof versionStatus> }) {
           <p className="mt-2 text-[13.5px] text-muted">Its download isn't ready yet. Check again in a few minutes.</p>
         ) : isIOS ? (
           <p className="mt-2 text-[13.5px] text-muted">Install it the same way you installed this app.</p>
+        ) : isDesktop ? (
+          <p className="mt-2 text-[13.5px] leading-relaxed text-muted">
+            This copy can't update itself: it was built from source or installed from a package (on Linux, only the AppImage updates itself). To switch, run{" "}
+            <code className="text-fg-soft">scripts/install-desktop.sh --release</code> from the Volery folder, or{" "}
+            <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="text-accent hover:underline">
+              download {newer}
+            </a>
+            .
+          </p>
         ) : (
           <a
             href={RELEASES_URL}
