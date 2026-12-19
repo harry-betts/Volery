@@ -21,6 +21,7 @@ import {
   Eye,
   ScrollText,
   CalendarClock,
+  Pencil,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -34,7 +35,7 @@ import { TerminalView } from "../components/TerminalView";
 import { WorkspacePanel, useSessionWorkspace } from "../components/Workspace";
 import { Badge, Button, Field, Modal, Spinner, StatusDot, inputClass } from "../components/ui";
 import { core } from "../core";
-import { type SessionState, forgetSession, isUnread, liveDevices, lastAgentText, markSeen, pendingApprovals, timeAgo, toast, useStore } from "../lib/store";
+import { type SessionState, forgetSession, isUnread, liveDevices, lastAgentText, markSeen, pendingApprovals, renameChat, timeAgo, toast, useStore } from "../lib/store";
 import { useCollapsed } from "../lib/collapsed";
 import { type AgentPicks, loadNewChatPrefs, saveNewChatPrefs } from "../lib/newChatPrefs";
 import { DeviceSettings } from "./DeviceSettings";
@@ -736,6 +737,53 @@ function saveChat(session: SessionState, who: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** A chat's name: click to rename it (in all your browsers). Empty goes back to the automatic name. */
+function ChatName({ session }: { session: SessionState }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const cancelled = useRef(false);
+  const done = () => {
+    setEditing(false);
+    if (!cancelled.current && text.trim() !== session.title) renameChat(session.id, text);
+  };
+  if (editing)
+    return (
+      <input
+        autoFocus
+        aria-label="Chat name"
+        className="h-8 min-w-0 flex-1 rounded-md border border-border-strong bg-surface-2 px-2 text-[15px] font-semibold outline-none focus:border-accent"
+        value={text}
+        maxLength={120}
+        placeholder={session.autoTitle || "Chat"}
+        onChange={(e) => setText(e.target.value)}
+        onFocus={(e) => e.target.select()}
+        onBlur={done}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          else if (e.key === "Escape") {
+            cancelled.current = true;
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    );
+  return (
+    <button
+      type="button"
+      className="group flex min-w-0 items-center gap-1.5 rounded-md text-left hover:text-accent"
+      title="Rename this chat"
+      onClick={() => {
+        cancelled.current = false;
+        setText(session.title);
+        setEditing(true);
+      }}
+    >
+      <span className="truncate">{session.title || "Chat"}</span>
+      <Pencil className="size-3.5 shrink-0 text-muted opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 phone:opacity-60" />
+    </button>
+  );
+}
+
 export function SessionView({ session, compactHeader, embedded }: { session: SessionState; compactHeader?: boolean; embedded?: boolean }) {
   const info = useStore((s) => s.info[session.device]);
   const deviceName = useStore((s) => s.roster?.endpoints.find((e) => e.id === session.device)?.name ?? "device");
@@ -813,7 +861,7 @@ export function SessionView({ session, compactHeader, embedded }: { session: Ses
             <StatusDot online={!ended} busy={session.status === "working"} />
             <div className="min-w-0 flex-1 phone:pl-1.5">
               <h1 className="flex items-center gap-2 text-[15px] font-semibold">
-                <span className="truncate">{session.title || "Chat"}</span>
+                <ChatName session={session} />
                 {session.readOnly && !readOnlyUnknown && (
                   <Badge>
                     <Eye className="size-3" /> Read-only

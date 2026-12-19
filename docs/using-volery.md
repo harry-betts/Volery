@@ -88,9 +88,9 @@ Replies, code blocks and output have a **Copy** button on hover. **Show earlier 
 
 A chat that changed something ends with **What this chat changed**: the files edited, deleted or moved and the commands run.
 
-### See what agents did on a device
+### See what agents changed on a device
 
-Open the device and choose **Activity**: every command an agent ran there, every file it changed, and every approval decision, by day, with a link to the chat. Filter by **Changes** (files), **Commands** or **Approvals**. The device keeps the newest 2,000 entries itself, so this covers chats and tasks nobody opened.
+Open the device and choose **Changes**: the files agents edited, deleted or moved there, and anything that failed or was refused, by day, with a link to the chat. **Everything** also lists every command they ran. The device keeps the newest 2,000 entries itself, so this covers chats and tasks nobody opened.
 
 ## Check on your devices
 
@@ -114,6 +114,7 @@ The device runs the check itself, even with no browser open. A problem sends a n
 
 A device's chats are listed on the left of its page. **New chat** starts another.
 
+- Click a chat's name at the top to **rename** it; the new name shows in all your browsers. Clear it to go back to the automatic name.
 - **End chat** stops the agent and keeps the history. **New chat in this folder** starts again in the same place.
 - **Delete** (the bin icon in the list, or in an ended chat) removes the history from the server for all your browsers. **This can't be undone.** A running chat is ended first. Admin browsers only.
 

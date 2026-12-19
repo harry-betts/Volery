@@ -97,7 +97,10 @@ export interface SessionState {
   id: string;
   device: string;
   agent: string;
+  /** What it's called: the name someone gave it, else `autoTitle`. */
   title: string;
+  /** The title it was opened with (or its first line). */
+  autoTitle: string;
   cwd: string;
   status: "working" | "idle" | "ended";
   /** Records, in order. */
@@ -285,6 +288,28 @@ function unshownInput(args: unknown, summary: string): string | undefined {
 }
 
 /** Notes are kept encrypted with the browser's keys (not in plain localStorage). */
+// A chat someone renamed is a note keyed `chat:<id>` (so it syncs and is kept encrypted like the
+// device notes, and older browsers pass it along untouched). An empty one means "named by Volery".
+const CHAT_NAME = "chat:";
+const givenName = (notes: Record<string, string>, session: string) => notes[CHAT_NAME + session]?.trim() ?? "";
+
+/** The sessions with their names from `notes`. */
+function withGivenNames(sessions: Record<string, SessionState>, notes: Record<string, string>): Record<string, SessionState> {
+  let out = sessions;
+  for (const x of Object.values(sessions)) {
+    const title = givenName(notes, x.id) || x.autoTitle;
+    if (title && title !== x.title) out = { ...out, [x.id]: { ...x, title } };
+  }
+  return out;
+}
+
+/** Renames a chat in all your browsers. An empty (or the original) name goes back to the automatic one. */
+export function renameChat(session: string, name: string) {
+  const clean = name.replace(/\s+/g, " ").trim().slice(0, 120);
+  const x = state.sessions[session];
+  setNote(CHAT_NAME + session, x && clean === x.autoTitle ? "" : clean);
+}
+
 function saveNotes(notes: Record<string, string>, noteAt: Record<string, number>) {
   void core.writeNotes(JSON.stringify({ notes, noteAt })).catch(() => {});
 }
@@ -308,7 +333,7 @@ async function loadSavedNotes() {
     // What was typed since startup wins.
     for (const [d, text] of Object.entries(s.notes)) if ((s.noteAt[d] ?? 0) >= (noteAt[d] ?? 0)) ((notes[d] = text), (noteAt[d] = s.noteAt[d] ?? 0));
     saveNotes(notes, noteAt);
-    return { notes, noteAt };
+    return { notes, noteAt, sessions: withGivenNames(s.sessions, notes) };
   });
   localStorage.removeItem("volery-notes");
   localStorage.removeItem("volery-notes-at");
@@ -331,7 +356,7 @@ export function setNote(device: string, text: string) {
     const notes = { ...s.notes, [device]: text };
     const noteAt = { ...s.noteAt, [device]: Date.now() };
     saveNotes(notes, noteAt);
-    return { notes, noteAt };
+    return { notes, noteAt, sessions: withGivenNames(s.sessions, notes) };
   });
   publishNotes();
 }
@@ -611,6 +636,7 @@ function newSession(id: string, ev: CoreEvent): SessionState {
     device: ev.device ?? "",
     agent: "",
     title: "",
+    autoTitle: "",
     cwd: "",
     status: "idle",
     items: [],
@@ -650,7 +676,7 @@ function onSlot(ev: CoreEvent) {
       }
       if (!changed) return {};
       saveNotes(notes, noteAt);
-      return { notes, noteAt };
+      return { notes, noteAt, sessions: withGivenNames(s.sessions, notes) };
     });
     return;
   }
@@ -720,7 +746,8 @@ function onSessionEnvelope(ev: CoreEvent) {
       case "session_open":
         sess.agent = p.agent;
         sess.cwd = p.cwd;
-        sess.title = p.title || p.prompt.split("\n")[0].slice(0, 80);
+        sess.autoTitle = p.title || p.prompt.split("\n")[0].slice(0, 80);
+        sess.title = givenName(s.notes, sid) || sess.autoTitle;
         sess.task = p.task;
         sess.origin = p.origin;
         sess.readOnly = !!p.read_only;
