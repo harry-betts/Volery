@@ -1007,6 +1007,22 @@ export function Composer({
   const ref = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
 
+  // Typing anywhere on the page (nothing else being typed into) goes to the message box.
+  useEffect(() => {
+    if (disabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      const ta = ref.current;
+      if (!ta || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+      const a = document.activeElement as HTMLElement | null;
+      if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return;
+      if (e.key === " " && a && /^(BUTTON|A|SUMMARY)$/.test(a.tagName)) return; // space presses the focused button
+      if (document.querySelector("[role=dialog]") || !ta.offsetParent) return; // a dialog is open, or the box isn't showing
+      ta.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [disabled]);
+
   const fillN = fill?.n;
   useEffect(() => {
     if (fillN === undefined || !fill) return;
