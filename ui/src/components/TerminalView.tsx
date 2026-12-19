@@ -328,9 +328,11 @@ export function TerminalView({
       pending += d;
       if (!timer) timer = setTimeout(flush, Math.max(4, 25 - (performance.now() - sentAt)));
     });
-    const sendSize = () => void core.sendInSession(sid, { type: "terminal_resize", cols: term.cols, rows: term.rows }).catch(() => {});
-    const onResize = term.onResize(sendSize);
-    sendSize();
+    // The first size says the terminal was just opened: the device answers with its current screen.
+    const sendSize = (attach = false) =>
+      void core.sendInSession(sid, { type: "terminal_resize", cols: term.cols, rows: term.rows, ...(attach ? { attach: true } : {}) }).catch(() => {});
+    const onResize = term.onResize(() => sendSize());
+    sendSize(true);
     const ro = new ResizeObserver(() => fit.fit());
     ro.observe(host.current);
 
@@ -351,6 +353,7 @@ export function TerminalView({
       if (ev.session !== sid) return;
       const p = ev.payload;
       // History has a snapshot every so often: each replaces the last, until output arrives live.
+      // (A device that doesn't send a replay still has the saved snapshots above.)
       if (p.type === "terminal_snapshot" && !sawLive) {
         // Cleared through the write queue: reset() would run before earlier snapshots are drawn.
         term.write("\x1bc");
@@ -360,7 +363,13 @@ export function TerminalView({
       } else if (p.type === "agent_update" && ev.kind === "live") {
         sawLive = true;
         for (const u of p.updates as { sessionUpdate?: string; data?: string }[])
-          if (u.sessionUpdate === "terminal_output" && u.data) {
+          if (u.sessionUpdate === "terminal_replay" && u.data) {
+            // The screen as the device has it right now: replaces whatever was drawn.
+            term.write("\x1bc");
+            const bytes = fromB64(u.data);
+            term.write(bytes);
+            output.current?.(dec.decode(bytes));
+          } else if (u.sessionUpdate === "terminal_output" && u.data) {
             const bytes = fromB64(u.data);
             term.write(bytes);
             output.current?.(dec.decode(bytes, { stream: true }));

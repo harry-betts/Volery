@@ -1,5 +1,7 @@
-// What agents did on a device: commands run, files changed, approval
-// decisions, newest first, from the device's own log (voleryd 0.1.17+).
+// What agents changed on a device: files edited, deleted or moved, and what
+// was refused, newest first, from the device's own log (voleryd 0.1.17+).
+// Every command they ran is in the log too, but it's behind "Everything":
+// nobody reads those day to day; the log is for when something went wrong.
 
 import clsx from "clsx";
 import { ArrowRightLeft, FilePen, ShieldCheck, ShieldX, SquareTerminal, Trash2 } from "lucide-react";
@@ -12,17 +14,16 @@ import { toast } from "../lib/store";
 type Entry = { at: number; session: string; chat: string; kind: "command" | "edit" | "delete" | "move" | "approval"; summary: string; status: string; detail?: string };
 
 const FILTERS = [
-  ["all", "Everything"],
   ["changes", "Changes"],
-  ["command", "Commands"],
-  ["approval", "Approvals"],
+  ["all", "Everything"],
 ] as const;
 type Filter = (typeof FILTERS)[number][0];
 
 const ICON = { command: SquareTerminal, edit: FilePen, delete: Trash2, move: ArrowRightLeft, approval: ShieldCheck };
 
+/** Changes: files touched, plus anything that failed or was turned down. */
 function matches(f: Filter, e: Entry) {
-  return f === "all" || (f === "changes" ? e.kind === "edit" || e.kind === "delete" || e.kind === "move" : e.kind === f);
+  return f === "all" || e.kind === "edit" || e.kind === "delete" || e.kind === "move" || e.status === "failed" || e.status === "denied";
 }
 
 function day(at: number) {
@@ -40,7 +41,7 @@ export function DeviceActivity({ id, online }: { id: string; online: boolean }) 
   const [failed, setFailed] = useState<string | null>(null);
   const [more, setMore] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilter] = useState<Filter>("changes");
 
   const load = useCallback(
     async (before?: number) => {
@@ -114,7 +115,9 @@ export function DeviceActivity({ id, online }: { id: string; online: boolean }) 
       </div>
       {days.length === 0 && (
         <p className="rounded-xl border border-dashed border-border-strong px-6 py-12 text-center text-[14.5px] text-muted">
-          {entries.length === 0 ? "Nothing yet. Commands agents run and files they change on this device show up here." : "Nothing of this kind yet."}
+          {entries.length === 0
+            ? "Nothing yet. Files agents edit, delete or move on this device show up here."
+            : "No files changed or refused yet. “Everything” also lists the commands agents ran."}
         </p>
       )}
       {days.map(([d, list]) => (

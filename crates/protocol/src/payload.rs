@@ -94,6 +94,11 @@ pub enum Payload {
         cols: u16,
         /// Rows.
         rows: u16,
+        /// Set by a browser that has just opened the terminal: the device answers with the
+        /// current screen (a `terminal_replay` update) so it never opens blank.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(as = "Option<bool>", optional)]
+        attach: bool,
     },
     /// Record (terminal sessions): recent output (base64) for redrawing the
     /// screen after a reload. Live output streams as `AgentUpdate`s.

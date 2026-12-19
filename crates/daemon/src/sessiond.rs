@@ -33,7 +33,13 @@ pub enum ToSessiond {
     SetMode { sid: String, mode_id: String },
     SetConfig { sid: String, config_id: String, value: serde_json::Value },
     TerminalInput { sid: String, data: Vec<u8> },
-    TerminalResize { sid: String, cols: u16, rows: u16 },
+    TerminalResize {
+        sid: String,
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        attach: bool,
+    },
     Cancel { sid: String },
     Close { sid: String },
     Permission { sid: String, ask_id: String, allow: bool },
@@ -307,7 +313,7 @@ async fn serve(stream: crate::ipc::Stream, shared: Arc<Mutex<Shared>>) {
             ToSessiond::SetMode { sid, mode_id } => send(&me, &sid, Cmd::SetMode(mode_id)),
             ToSessiond::SetConfig { sid, config_id, value } => send(&me, &sid, Cmd::SetConfig(config_id, value)),
             ToSessiond::TerminalInput { sid, data } => send(&me, &sid, Cmd::TerminalInput(data)),
-            ToSessiond::TerminalResize { sid, cols, rows } => send(&me, &sid, Cmd::TerminalResize(cols, rows)),
+            ToSessiond::TerminalResize { sid, cols, rows, attach } => send(&me, &sid, Cmd::TerminalResize(cols, rows, attach)),
             ToSessiond::Cancel { sid } => send(&me, &sid, Cmd::Cancel),
             ToSessiond::Close { sid } => send(&me, &sid, Cmd::Close),
             ToSessiond::Permission { sid, ask_id, allow } => {

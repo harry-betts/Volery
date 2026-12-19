@@ -1019,7 +1019,7 @@ export function DevicePage() {
     // One screen at a time: the device's chats, then a chat, a new chat, its terminal or its settings.
     if (session) return <SessionView key={session.id} session={session} />;
     const home = !sid && !tab;
-    const title = tab === "terminal" ? "Terminal" : tab === "settings" ? "Device settings" : tab === "activity" ? "Activity" : tab === "new" ? "New chat" : null;
+    const title = tab === "terminal" ? "Terminal" : tab === "settings" ? "Device settings" : tab === "activity" ? "Changes" : tab === "new" ? "New chat" : null;
     return (
       <div className="flex h-full flex-col">
         <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border bg-surface pl-0.5 pr-1.5">
@@ -1036,7 +1036,7 @@ export function DevicePage() {
             )}
           </div>
           {home && (
-            <Link to={`/device/${id}/activity`} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label={`What agents did on ${device.name}`}>
+            <Link to={`/device/${id}/activity`} className="grid size-11 place-items-center rounded-lg text-fg-soft" aria-label={`What agents changed on ${device.name}`}>
               <ScrollText className="size-[22px]" />
             </Link>
           )}
@@ -1115,9 +1115,9 @@ export function DevicePage() {
         <Link
           to={tab === "activity" ? `/device/${id}` : `/device/${id}/activity`}
           className={clsx("flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[13.5px]", tab === "activity" ? "bg-surface-3 text-fg" : "text-fg-soft hover:bg-surface-2")}
-          title={`What agents did on ${device.name}`}
+          title={`What agents changed on ${device.name}`}
         >
-          <ScrollText className="size-4" /> <span className="hidden sm:inline">Activity</span>
+          <ScrollText className="size-4" /> <span className="hidden sm:inline">Changes</span>
         </Link>
         {admin && (
           <Link

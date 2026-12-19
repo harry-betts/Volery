@@ -61,7 +61,7 @@ pub enum Cmd {
     SetMode(String),
     SetConfig(String, Value),
     TerminalInput(Vec<u8>),
-    TerminalResize(u16, u16),
+    TerminalResize(u16, u16, bool),
     Cancel,
     Close,
     Permission { ask_id: String, allow: bool },

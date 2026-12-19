@@ -1479,7 +1479,7 @@ impl Daemon {
                     self.send_sessiond(ToSessiond::TerminalInput { sid: sh, data });
                 }
             }
-            Payload::TerminalResize { cols, rows } if role == Role::Client && self.roster.is_admin(&from) => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows }),
+            Payload::TerminalResize { cols, rows, attach } if role == Role::Client && self.roster.is_admin(&from) => self.send_sessiond(ToSessiond::TerminalResize { sid: sh, cols, rows, attach }),
             // Agent controls: from a person's browser only.
             // A read-only chat keeps its mode (another could let the agent change things without asking).
             Payload::SetMode { .. } if role == Role::Client && self.sessions.get(&sid).is_some_and(|l| l.read_only || l.task.as_ref().is_some_and(|t| t.spec.read_only == Some(true))) => {}

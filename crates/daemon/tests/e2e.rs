@@ -651,7 +651,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let tid = b.open(nas, "terminal", "", None).await;
-        b.say(tid, Payload::TerminalResize { cols: 120, rows: 40 }).await;
+        b.say(tid, Payload::TerminalResize { cols: 120, rows: 40, attach: false }).await;
         // Same text in sh and PowerShell; Enter is \r in a Windows console.
         let enter = if cfg!(windows) { "\r" } else { "\n" };
         b.say_live(tid, Payload::TerminalInput { data: b64.encode(format!("echo volery-$((40+2)){enter}")) }).await;
@@ -668,6 +668,22 @@ async fn devices_chat_permissions_policy_and_orchestration() {
                 }
             }
         }
+        // A browser that opens the terminal again gets the screen as it is, not a blank one.
+        b.say(tid, Payload::TerminalResize { cols: 120, rows: 40, attach: true }).await;
+        let mut replay = String::new();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while replay.is_empty() {
+            assert!(Instant::now() < deadline, "no replay when attaching");
+            let (_, _, p) = b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::AgentUpdate { .. })).await;
+            if let Payload::AgentUpdate { updates } = p {
+                for u in updates {
+                    if u["sessionUpdate"] == "terminal_replay" {
+                        replay = String::from_utf8_lossy(&b64.decode(u["data"].as_str().unwrap()).unwrap()).into_owned();
+                    }
+                }
+            }
+        }
+        assert!(replay.contains("volery-42"), "{replay:?}");
         b.say(tid, Payload::SessionClose).await;
         b.until(15, |(s, _, p)| *s == Some(tid) && matches!(p, Payload::SessionEnd { .. })).await;
     }

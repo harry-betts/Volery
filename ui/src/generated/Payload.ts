@@ -111,7 +111,12 @@ cols: number,
 /**
  * Rows.
  */
-rows: number, } | { "type": "terminal_snapshot", 
+rows: number, 
+/**
+ * Set by a browser that has just opened the terminal: the device answers with the
+ * current screen (a `terminal_replay` update) so it never opens blank.
+ */
+attach?: boolean, } | { "type": "terminal_snapshot", 
 /**
  * Up to 128 KB of the latest output, base64.
  */

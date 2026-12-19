@@ -106,7 +106,16 @@ pub async fn run(start: StartSpec, mut cmd_rx: mpsc::UnboundedReceiver<Cmd>, ev:
                         break "the terminal closed".to_owned();
                     }
                 }
-                Some(Cmd::TerminalResize(cols, rows)) => pty.resize(cols.clamp(2, 1000), rows.clamp(2, 500)),
+                Some(Cmd::TerminalResize(cols, rows, attach)) => {
+                    pty.resize(cols.clamp(2, 1000), rows.clamp(2, 500));
+                    if attach {
+                        // A browser just opened this terminal: give it the screen as it is now (not
+                        // a saved copy up to ten seconds old), and drop output it would see twice.
+                        pending.clear();
+                        send_at = None;
+                        let _ = ev.send(SessEvent::Live { updates: vec![json!({ "sessionUpdate": "terminal_replay", "data": B64.encode(&scrollback) })] });
+                    }
+                }
                 Some(Cmd::Close) | None => break "closed".to_owned(),
                 Some(_) => {}
             },
@@ -282,7 +291,7 @@ mod tests {
         // Far more than the PTY's input buffer, while nothing reads it.
         cmd_tx.send(Cmd::TerminalInput(vec![b'x'; 256 * 1024])).unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
-        cmd_tx.send(Cmd::TerminalResize(120, 40)).unwrap();
+        cmd_tx.send(Cmd::TerminalResize(120, 40, false)).unwrap();
         cmd_tx.send(Cmd::Close).unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(ev) = ev_rx.recv().await {
