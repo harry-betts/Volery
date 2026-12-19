@@ -418,6 +418,11 @@ export function NewTask() {
               max_sessions: limitSessions ? maxSessions : NO_CHAT_LIMIT,
               max_minutes: limitTime ? maxMinutes : NO_TIME_LIMIT_MINUTES,
               read_only: readOnly || undefined,
+              agent: chosenAgent,
+              start: (() => {
+                const config = changedSettings(plannerOptions, plannerPicked);
+                return config.length ? { mode: null, config } : undefined;
+              })(),
               grant: null, // signed by the core when the task is sent
             };
             // The first task: let the picked device host tasks, and give it a moment to hear so.

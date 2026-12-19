@@ -365,13 +365,14 @@ const KNOWN: &[Known] = &[
 
 // ---- asking before acting ---------------------------------------------------
 
-/// The mode new chats with this agent start in, for agents whose own default
-/// decides by itself whether an action is safe and so never asks the person.
-/// Volery is where approvals are answered (and the device's policy can still
-/// allow without asking), so these start in their asking mode.
+/// The mode new chats with this agent start in, where Volery picks one.
+/// Claude Code starts in its **Auto** mode (it decides routine permissions
+/// itself; the device's policy and Volery's approvals still apply to what it
+/// asks about), not Manual. An agent that doesn't offer the mode keeps its own
+/// default. Codex starts in its asking mode.
 pub fn ask_mode(agent: &str) -> Option<&'static str> {
     match agent {
-        "claude-code" => Some("default"),
+        "claude-code" => Some("auto"),
         "codex" => Some("workspace-write"),
         _ => None,
     }

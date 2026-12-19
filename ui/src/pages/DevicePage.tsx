@@ -134,7 +134,8 @@ function SessionList({
 }) {
   const sessions = useStore((s) =>
     Object.values(s.sessions)
-      .filter((x) => x.device === device && x.agent !== "terminal")
+      // A task's chats (its orchestrator and the chats it started) live in the task, not here.
+      .filter((x) => x.device === device && x.agent !== "terminal" && !x.task && !x.origin?.orchestrator_session)
       .sort((a, b) => b.lastActivity - a.lastActivity),
   );
   const more = useStore((s) => s.moreSessions);

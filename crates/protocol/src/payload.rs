@@ -434,7 +434,7 @@ pub struct TaskGrantBody {
 }
 
 /// A multi-device task, carried by its orchestrator session.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../ui/src/generated/")]
 pub struct TaskSpec {
     /// Task id (hex).
@@ -453,6 +453,15 @@ pub struct TaskSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub read_only: Option<bool>,
+    /// The agent and settings (mode, model, effort, …) picked in the task form.
+    /// Chats the task starts with that same agent begin with the same settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agent: Option<String>,
+    /// See `agent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub start: Option<StartChoices>,
 }
 
 /// A device the orchestrator may use.

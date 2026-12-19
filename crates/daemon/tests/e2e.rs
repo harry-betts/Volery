@@ -786,10 +786,14 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_minutes: 10,
         grant: Some(grant),
         read_only: None,
+        agent: Some("mock".into()),
+        start: Some(volery_protocol::payload::StartChoices { mode: None, config: vec![("model".into(), serde_json::json!("mock-large"))] }),
     };
     // The mock orchestrator really uses the fleet tools: it starts the task on the NAS.
     let osid = b.open(homelab, "mock", "run the docker cleanup", Some(task)).await;
     let (child, _, open) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid) && matches!(p, Payload::SessionOpen { .. })).await;
+    // The settings picked for the task reach its chats.
+    assert!(matches!(&open, Payload::SessionOpen { start: Some(s), .. } if s.config.iter().any(|(k, v)| k == "model" && v == "mock-large")), "child chat inherits the task's settings: {open:?}");
     let child = child.unwrap();
     match open {
         Payload::SessionOpen { origin: Some(o), .. } => assert!(o.grant.is_some(), "child carries the signed grant"),
@@ -820,6 +824,8 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_minutes: 10,
         grant: Some(grant),
         read_only: None,
+        agent: None,
+        start: None,
     };
     let osid5 = b.open(homelab, "mock", "check the uptime", Some(task)).await;
     let (quiet, _, _) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid5) && matches!(p, Payload::SessionOpen { origin: Some(o), .. } if o.task_id == "t5")).await;
@@ -854,6 +860,8 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_minutes: 10,
         grant: Some(grant),
         read_only: None,
+        agent: None,
+        start: None,
     };
     let osid2 = b.open(homelab, "volery-orchestrator", "check the disks on my NAS", Some(task)).await;
     b.until(60, is_turn_end(osid2)).await;
@@ -883,6 +891,8 @@ async fn devices_chat_permissions_policy_and_orchestration() {
         max_minutes: 10,
         grant: Some(grant),
         read_only: None,
+        agent: None,
+        start: None,
     };
     let osid3 = b.open(homelab, "mock", "run the docker cleanup", Some(task)).await;
     let (own, _, _) = b.until(30, |(s, f, p)| *f == homelab && *s != Some(osid3) && matches!(p, Payload::SessionOpen { origin: Some(o), .. } if o.task_id == "t4")).await;
@@ -911,7 +921,7 @@ async fn devices_chat_permissions_policy_and_orchestration() {
     }
 
     // A task without a grant is refused by the host.
-    let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None, read_only: None };
+    let bad = TaskSpec { task_id: "t2".into(), devices: vec![], max_sessions: 1, max_minutes: 1, grant: None, read_only: None, agent: None, start: None };
     let bsid = b.open(homelab, "mock", "x", Some(bad)).await;
     let (_, _, e) = b.until(20, |(s, _, p)| *s == Some(bsid) && matches!(p, Payload::Error { .. })).await;
     assert!(matches!(e, Payload::Error { message } if message.contains("grant")));

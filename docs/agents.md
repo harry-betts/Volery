@@ -153,7 +153,7 @@ The model starts on the newest main model of the agent's provider: for Anthropic
 
 Other settings start on the agent's own default, except that Volery starts some agents in a mode that asks you first:
 
-- **Claude Code** starts in **Manual**.
+- **Claude Code** starts in **Auto** (Claude decides routine permissions itself). Choose **Manual** under **More options** to be asked every time. Chats a task starts use the settings picked for the task.
 - **Codex** starts in **Workspace access**: it works freely inside the chat's folder and asks before going outside it or using the network.
 - **OpenCode** is told to ask before running commands or editing files, unless your OpenCode config already has permission rules.
 

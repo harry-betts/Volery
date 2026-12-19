@@ -259,7 +259,9 @@ impl Daemon {
                 return fail(format!("time limit reached: this task may run for {} minutes", spec.max_minutes));
             }
         }
-        let agent = args.get("agent").and_then(Value::as_str).map(str::to_owned).or_else(|| dev.agents.first().cloned());
+        // Without a choice, the agent picked for the task (when the device has it), else the device's first.
+        let planner = spec.agent.clone().filter(|a| dev.agents.contains(a));
+        let agent = args.get("agent").and_then(Value::as_str).map(str::to_owned).or(planner).or_else(|| dev.agents.first().cloned());
         let Some(agent) = agent else { return fail(format!("{} has no agents installed", dev.name)) };
         let cwd = args.get("cwd").and_then(Value::as_str).unwrap_or("").to_owned();
 
@@ -272,6 +274,7 @@ impl Daemon {
             Err(e) => return fail(e.to_string()),
         };
         let title: String = prompt.chars().take(60).collect();
+        let inherits = spec.agent.as_deref() == Some(agent.as_str());
         let open = Payload::SessionOpen {
             agent,
             cwd,
@@ -279,8 +282,15 @@ impl Daemon {
             prompt: prompt.to_owned(),
             origin: Some(TaskOrigin { task_id: spec.task_id.clone(), orchestrator_session: volery_core::id_hex(&osid), grant: spec.grant.clone() }),
             task: None,
-            // Coding: work on its own branch in a fresh worktree of the repository at `cwd`.
-            start: None,
+            // The settings picked for the task apply to its chats that use the same agent
+            // (a read-only task's chats are held read-only by the device, whatever their mode).
+            start: spec.start.clone().filter(|_| inherits).map(|mut s| {
+                if spec.read_only == Some(true) {
+                    s.mode = None;
+                    s.config.retain(|(k, _)| k != "mode");
+                }
+                s
+            }),
             read_only: spec.read_only.filter(|r| *r),
             schedule: None,
             workspace: args.get("branch").and_then(Value::as_str).filter(|b| !b.is_empty()).map(|b| volery_protocol::payload::WorkspaceRequest { id: String::new(), branch: b.to_owned(), base: None }),
